@@ -1,0 +1,11 @@
+*.log
+*.tmp
+logs/
+artifacts/
+reports/
+.allure/
+allure-results/
+.vscode/
+auth_token.txt
+env.txt
+node_modules/
