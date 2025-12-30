@@ -1,0 +1,361 @@
+import BaseController from './BaseController.js';
+
+class WithdrawalController extends BaseController {
+
+    static CONTROLLER_NAME = 'Withdrawal';
+
+    constructor() { 
+        super();
+    }
+
+    // --- Methods for AutoWithdrawal Management ---
+
+    /**
+     * Creates an AutoWithdrawal (POST /Withdrawal/Create).
+     * @param {object} payload - Object with MerchantId, CryptoCurrency, addresses, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async createAutoWithdrawal(payload) {
+        if (!payload?.MerchantId || !payload?.CryptoCurrency) throw new Error('MerchantId and CryptoCurrency are required.');
+        const result = await this.post('Create', payload);
+        this.saveArtifact('createAutoWithdrawal', result, payload.MerchantId);
+        return result;
+    }
+
+    /**
+     * Edits an AutoWithdrawal (POST /Withdrawal/Edit).
+     * @param {object} payload - Object with Id, CryptoCurrency, addresses, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async editAutoWithdrawal(payload) {
+        if (!payload?.Id) throw new Error('AutoWithdrawal Id is required.');
+        const result = await this.post('Edit', payload);
+        this.saveArtifact('editAutoWithdrawal', result, payload.Id);
+        return result;
+    }
+
+    /**
+     * Retrieves a list of AutoWithdrawals by filter (POST /Withdrawal/Get).
+     * @param {object} payload - Object with pagination, filters, and Token.
+     * @returns {object} API response.
+     */
+    async getAutoWithdrawals(payload) {
+        const result = await this.post('Get', payload);
+        this.saveArtifact('getAutoWithdrawals', result, 'list');
+        return result;
+    }
+
+    /**
+     * Deletes an AutoWithdrawal (POST /Withdrawal/Delete).
+     * @param {object} payload - Object with AutoWithdrawal Id, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async deleteAutoWithdrawal(payload) {
+        if (!payload?.Id) throw new Error('AutoWithdrawal Id is required.');
+        const result = await this.post('Delete', payload);
+        this.saveArtifact('deleteAutoWithdrawal', result, payload.Id);
+        return result;
+    }
+    
+    // --- Methods for Manual Withdrawal ---
+
+    /**
+     * Prepares a manual withdrawal (POST /Withdrawal/ManualWithdrawalPrepare).
+     * @param {object} payload - Object with Addresses, DestinationAddress, Amount, and Token.
+     * @returns {object} API response with WithdrawalId and fee/balance information.
+     */
+    async manualWithdrawalPrepare(payload) {
+        if (!payload?.DestinationAddress || !payload?.Amount) throw new Error('DestinationAddress and Amount are required.');
+        const result = await this.post('ManualWithdrawalPrepare', payload);
+        this.saveArtifact('manualWithdrawalPrepare', result, 'prepare');
+        return result;
+    }
+
+    /**
+     * Initiates a manual withdrawal (POST /Withdrawal/ManualWithdrawal).
+     * @param {object} payload - Object with prepared withdrawal Id, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async manualWithdrawal(payload) {
+        if (!payload?.Id) throw new Error('Prepared withdrawal Id is required.');
+        const result = await this.post('ManualWithdrawal', payload);
+        this.saveArtifact('manualWithdrawal', result, payload.Id);
+        return result;
+    }
+
+    /**
+     * Confirms a manual withdrawal (POST /Withdrawal/ManualWithdrawalConfirm).
+     * @param {object} payload - Object with prepared withdrawal Id, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async manualWithdrawalConfirm(payload) {
+        if (!payload?.Id) throw new Error('Prepared withdrawal Id is required.');
+        const result = await this.post('ManualWithdrawalConfirm', payload);
+        this.saveArtifact('manualWithdrawalConfirm', result, payload.Id);
+        return result;
+    }
+    
+    // --- Methods for Fees and Reports ---
+
+    /**
+     * Replaces a transaction with a higher fee (Replace By Fee) (POST /Withdrawal/ReplaceByFee).
+     * @param {object} payload - Object with TxId, new Commission, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async replaceByFee(payload) {
+        if (!payload?.TxId || !payload?.Commission) throw new Error('TxId and Commission are required.');
+        const result = await this.post('ReplaceByFee', payload);
+        this.saveArtifact('replaceByFee', result, payload.TxId);
+        return result;
+    }
+    
+    /**
+     * Calculates the commission for a withdrawal (POST /Withdrawal/CalculateCommission).
+     * @param {object} payload - Object with CryptoCurrency, Addresses, Amount, and Token.
+     * @returns {object} API response with CommissionInfo.
+     */
+    async calculateCommission(payload) {
+        if (!payload?.CryptoCurrency || !payload?.Amount) throw new Error('CryptoCurrency and Amount are required.');
+        const result = await this.post('CalculateCommission', payload);
+        this.saveArtifact('calculateCommission', result, payload.CryptoCurrency);
+        return result;
+    }
+
+    // --- Methods for Bulk Withdrawal ---
+
+    /**
+     * Validates and prepares data for a bulk withdrawal (POST /Withdrawal/BulkWithdrawalPrepare).
+     * @param {object} payload - Object with WithdrawalType, Withdrawals (array), and Token.
+     * @returns {object} API response with prepared data.
+     */
+    async bulkWithdrawalPrepare(payload) {
+        if (!payload?.Withdrawals || payload.Withdrawals.length === 0) throw new Error('Withdrawals are required.');
+        const result = await this.post('BulkWithdrawalPrepare', payload);
+        this.saveArtifact('bulkWithdrawalPrepare', result, 'prepare');
+        return result;
+    }
+
+    /**
+     * Performs a bulk withdrawal (POST /Withdrawal/BulklWithdrawal).
+     * NOTE: Endpoint name "BulklWithdrawal" is kept as in the original code.
+     * @param {object} payload - Object with prepared withdrawal Id (or Ids), PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async bulkWithdrawal(payload) {
+        if (!payload?.Id && (!payload?.Ids || payload.Ids.length === 0)) throw new Error('Id or Ids are required.');
+        const result = await this.post('BulklWithdrawal', payload);
+        this.saveArtifact('bulkWithdrawal', result, payload.Id ?? 'bulk');
+        return result;
+    }
+    
+    // --- Methods for Proxy Withdrawal ---
+
+    /**
+     * Validates and prepares data for a proxy withdrawal (POST /Withdrawal/ProxyWithdrawalPrepare).
+     * @param {object} payload - Object with Addresses, DestinationAddress, Amount, and Token.
+     * @returns {object} API response with ProxyWithdrawalPrepareResult.
+     */
+    async proxyWithdrawalPrepare(payload) {
+        if (!payload?.DestinationAddress || !payload?.Amount) throw new Error('DestinationAddress and Amount are required.');
+        const result = await this.post('ProxyWithdrawalPrepare', payload);
+        this.saveArtifact('proxyWithdrawalPrepare', result, 'prepare');
+        return result;
+    }
+
+    /**
+     * Confirms a proxy withdrawal (POST /Withdrawal/ProxyWithdrawalConfirm).
+     * @param {object} payload - Object with prepared proxy withdrawal Id, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async proxyWithdrawalConfirm(payload) {
+        if (!payload?.Id) throw new Error('Prepared withdrawal Id is required.');
+        const result = await this.post('ProxyWithdrawalConfirm', payload);
+        this.saveArtifact('proxyWithdrawalConfirm', result, payload.Id);
+        return result;
+    }
+
+    /**
+     * Cancels a proxy withdrawal (POST /Withdrawal/ProxyWithdrawalCancel).
+     * @param {object} payload - Object with Ids of withdrawals to cancel, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async proxyWithdrawalCancel(payload) {
+        if (!payload?.Ids || payload.Ids.length === 0) throw new Error('Ids of withdrawals to cancel are required.');
+        const result = await this.post('ProxyWithdrawalCancel', payload);
+        this.saveArtifact('proxyWithdrawalCancel', result, 'cancel');
+        return result;
+    }
+
+    /**
+     * Retrieves a list of proxy withdrawals (POST /Withdrawal/GetProxyWithdrawals).
+     * @param {object} payload - Object with filters, pagination, and Token.
+     * @returns {object} API response with a list of ProxyWithdrawals.
+     */
+    async getProxyWithdrawals(payload) {
+        const result = await this.post('GetProxyWithdrawals', payload);
+        this.saveArtifact('getProxyWithdrawals', result, 'list');
+        return result;
+    }
+
+    /**
+     * Retrieves proxy withdrawal details (POST /Withdrawal/GetProxyWithdrawal).
+     * @param {object} payload - Object with ProxyWithdrawalId and Token.
+     * @returns {object} API response with ProxyWithdrawal details.
+     */
+    async getProxyWithdrawal(payload) {
+        if (!payload?.ProxyWithdrawalId) throw new Error('ProxyWithdrawalId is required.');
+        const result = await this.post('GetProxyWithdrawal', payload);
+        this.saveArtifact('getProxyWithdrawal', result, payload.ProxyWithdrawalId);
+        return result;
+    }
+
+    /**
+     * Prepares to cover a proxy withdrawal shortfall (POST /Withdrawal/ProxyWithdrawalCoverShortfallPrepare).
+     * @param {object} payload - Object with ProxyWithdrawalId, Addresses, and Token.
+     * @returns {object} API response with ProxyWithdrawalPrepareResult.
+     */
+    async proxyWithdrawalCoverShortfallPrepare(payload) {
+        if (!payload?.ProxyWithdrawalId) throw new Error('ProxyWithdrawalId is required.');
+        const result = await this.post('ProxyWithdrawalCoverShortfallPrepare', payload);
+        this.saveArtifact('proxyWithdrawalCoverShortfallPrepare', result, payload.ProxyWithdrawalId);
+        return result;
+    }
+
+    /**
+     * Confirms covering a proxy withdrawal shortfall (POST /Withdrawal/ProxyWithdrawalCoverShortfallConfirm).
+     * @param {object} payload - Object with prepared withdrawal Id, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async proxyWithdrawalCoverShortfallConfirm(payload) {
+        if (!payload?.Id) throw new Error('Prepared withdrawal Id is required.');
+        const result = await this.post('ProxyWithdrawalCoverShortfallConfirm', payload);
+        this.saveArtifact('proxyWithdrawalCoverShortfallConfirm', result, payload.Id);
+        return result;
+    }
+
+    /**
+     * Retrieves proxy withdrawal statuses (POST /Withdrawal/ProxyWithdrawalsStatus).
+     * @param {object} payload - Object with Token.
+     * @returns {object} API response with InterventionRequired and SendingError.
+     */
+    async getProxyWithdrawalsStatus(payload) {
+        const result = await this.post('ProxyWithdrawalsStatus', payload);
+        this.saveArtifact('getProxyWithdrawalsStatus', result, 'status');
+        return result;
+    }
+    
+    /**
+     * Repeats a proxy transaction (POST /Withdrawal/RepeatProxyTransaction).
+     * @param {object} payload - Object with transaction Id and Token.
+     * @returns {object} API response.
+     */
+    async repeatProxyTransaction(payload) {
+        if (!payload?.Id) throw new Error('Transaction Id is required.');
+        const result = await this.post('RepeatProxyTransaction', payload);
+        this.saveArtifact('repeatProxyTransaction', result, payload.Id);
+        return result;
+    }
+
+    /**
+     * Retrieves a proxy withdrawal report (POST /Withdrawal/GetProxyWithdrawalReport).
+     * @param {object} payload - Object with filters, dates, Format, and Token.
+     * @returns {object} API response (file string data).
+     */
+    async getProxyWithdrawalReport(payload) {
+        const result = await this.post('GetProxyWithdrawalReport', payload);
+        this.saveArtifact('getProxyWithdrawalReport', result, 'report');
+        return result;
+    }
+
+    // --- Methods for Balance and Cancellation ---
+
+    /**
+     * Retrieves the available balance on merchants for auto-withdrawal (POST /Withdrawal/GetAutoWithdrawalMerchantBalance).
+     * NOTE: Field name "MerchantchId" is kept as in the original code.
+     * @param {object} payload - Object with MerchantchId, QuarantineFilter, and Token.
+     * @returns {object} API response with a list of Balance.
+     */
+    async getAutoWithdrawalMerchantBalance(payload) {
+        if (!payload?.MerchantchId) throw new Error('MerchantchId is required.');
+        const result = await this.post('GetAutoWithdrawalMerchantBalance', payload);
+        this.saveArtifact('getAutoWithdrawalMerchantBalance', result, payload.MerchantchId);
+        return result;
+    }
+
+    /**
+     * Cancels transactions with 'Processing' status (POST /Withdrawal/CancelTransactions).
+     * @param {object} payload - Object with TransactionIds, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async cancelTransactions(payload) {
+        if (!payload?.TransactionIds || payload.TransactionIds.length === 0) throw new Error('TransactionIds are required.');
+        const result = await this.post('CancelTransactions', payload);
+        this.saveArtifact('cancelTransactions', result, 'cancel');
+        return result;
+    }
+
+    /**
+     * Cancels prepared transactions and releases reserved balances (POST /Withdrawal/CancelWathdrawalPrepare).
+     * NOTE: Endpoint name "CancelWathdrawalPrepare" is kept as in the original code.
+     * @param {object} payload - Object with WithdrawalPreparedIds and Token.
+     * @returns {object} API response.
+     */
+    async cancelWithdrawalPrepare(payload) {
+        if (!payload?.WithdrawalPreparedIds || payload.WithdrawalPreparedIds.length === 0) throw new Error('WithdrawalPreparedIds are required.');
+        const result = await this.post('CancelWathdrawalPrepare', payload);
+        this.saveArtifact('cancelWithdrawalPrepare', result, 'cancel');
+        return result;
+    }
+
+    // --- Methods for Review ---
+
+    /**
+     * Creates a withdrawal review (single) (POST /Withdrawal/WithdrawalReview).
+     * @param {object} payload - Object with Id, IsApproved, Comment, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async withdrawalReview(payload) {
+        if (!payload?.Id) throw new Error('Withdrawal Id is required.');
+        const result = await this.post('WithdrawalReview', payload);
+        this.saveArtifact('withdrawalReview', result, payload.Id);
+        return result;
+    }
+
+    /**
+     * Creates a withdrawal review (bulk) (POST /Withdrawal/BulkWithdrawalReview).
+     * @param {object} payload - Object with Ids, IsApproved, Comment, PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async bulkWithdrawalReview(payload) {
+        if (!payload?.Ids || payload.Ids.length === 0) throw new Error('Withdrawal Ids are required.');
+        const result = await this.post('BulkWithdrawalReview', payload);
+        this.saveArtifact('bulkWithdrawalReview', result, 'bulk');
+        return result;
+    }
+
+    /**
+     * Retrieves withdrawal review details (POST /Withdrawal/WithdrawalReviewDetails).
+     * @param {object} payload - Object with withdrawal Id and Token.
+     * @returns {object} API response with WithdrawalReviewDetails.
+     */
+    async getWithdrawalReviewDetails(payload) {
+        if (!payload?.Id) throw new Error('Withdrawal Id is required.');
+        const result = await this.post('WithdrawalReviewDetails', payload);
+        this.saveArtifact('getWithdrawalReviewDetails', result, payload.Id);
+        return result;
+    }
+
+    /**
+     * Retrieves a list of withdrawal strategies (POST /Withdrawal/GetStrategies).
+     * Returns a list of strategies and the default strategy.
+     * @param {object} payload - Object with Token.
+     * @returns {object} API response with a list of withdrawal strategies.
+     */
+    async getStrategies(payload) {
+        const result = await this.post('GetStrategies', payload);
+        this.saveArtifact('getStrategies', result);
+        return result;
+    }
+}
+
+export default new WithdrawalController();

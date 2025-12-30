@@ -1,0 +1,20 @@
+{
+  "logging": {
+    "console": { "enabled": true, "level": "info", "format": "simple" },
+    "file": { "enabled": true, "path": "logs/test_log_{date}.log", "level": "debug", "maxSize": 10485760, "maxFiles": 5 },
+    "htmlReport": { "enabled": true, "outputPath": "reports/test_report_{date}.html", "includeDetails": true, "hierarchy": true }
+  },
+  "scenario": {
+    "autoPageDefaults": { "increment": 50, "maxCount": 200, "maxPages": 20 }
+  },
+  
+  "cleanup": {
+    "enabled": true,
+    "scope": "all",
+    "includeArtifacts": true,
+    "includeAllure": false,
+    "includeLogs": true,
+    "includeReportsHtml": true,
+    "removeLegacy": false
+  }
+}

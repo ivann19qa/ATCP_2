@@ -1,0 +1,2 @@
+# Добавляем сценарии с директории scenarios#
+scenarios/address-get1.yaml | true 

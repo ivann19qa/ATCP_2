@@ -1,0 +1,129 @@
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath, pathToFileURL } from 'url';
+import { getEndpointById } from './endpointRegistry.js';
+import { loadEnv, resolveFromRepo } from '../lib/common/env.js';
+import { writeJson } from '../lib/common/files.js';
+import { writeAttachment, writeTestResult } from './allureWriter.js';
+import { cleanupBySettings } from './cleanup.js';
+import { getSession } from '../lib/common/auth.js';
+
+function readSettings() {
+  try {
+    const p = resolveFromRepo('settings.json');
+    const raw = fs.readFileSync(p, 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+function parseArgs() {
+  const args = process.argv.slice(2);
+  let name = null;
+  const opts = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--name' || a === '--id') {
+      name = args[++i];
+    } else if (a.startsWith('--')) {
+      const k = a.replace(/^--/, '');
+      opts[k] = args[i + 1] && !args[i + 1].startsWith('--') ? args[++i] : true;
+    }
+  }
+  if (!name && args.length > 0) name = args[0];
+  return { name, opts };
+}
+
+export async function runEndpoint(name, opts = {}) {
+  if (!name) {
+    console.error('Endpoint ID not specified');
+    process.exit(2);
+  }
+
+  if (opts['env-file'] || opts.env) {
+    process.env.AUTO_ENV_FILE = String(opts['env-file'] || opts.env);
+  }
+
+  const env = loadEnv(undefined, { useCache: false });
+  const userKey = (opts.user || env.LOGIN_EMAIL || 'user').toString().trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '_');
+
+  const settings = readSettings();
+  if (process.env.CATALOG_RUN !== '1') {
+    cleanupBySettings(settings, { userKey });
+  }
+
+  const ep = await getEndpointById(name);
+  if (!ep) {
+    console.error(`Endpoint not found with ID: ${name}`);
+    process.exit(2);
+  }
+
+  const testName = ep.name;
+  try {
+    const started = Date.now();
+
+    // Получаем токен
+    const token = await getSession({ forceLogin: false });
+
+    // Подготовка аргумента для execute
+    let execArg = {};
+    if (ep.meta?.method?.toUpperCase() === 'POST') {
+      execArg.body = { Token: token };
+    }
+
+    const result = await ep.execute(execArg);
+
+    const artifactsDir = resolveFromRepo('artifacts', 'users', userKey, ep.domain || 'endpoint');
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    const artifactFile = path.join(artifactsDir, `${ep.id}.response.json`);
+    writeJson(artifactFile, result);
+
+    const reqAtt = writeAttachment('Request', result.request, 'application/json');
+    const respAtt = writeAttachment('Response', result, 'application/json');
+    const labels = [
+      { name: 'suite', value: 'Endpoints' },
+      { name: 'subSuite', value: ep.meta?.domain || (ep.meta?.name?.split('/')?.[0] || '') },
+      { name: 'ep', value: ep.meta?.name || ep.id },
+    ];
+    const parameters = [
+      { name: 'startedAt', value: new Date(started).toISOString() },
+      { name: 'endpoint', value: String(ep.meta?.name || ep.id) },
+    ];
+    writeTestResult({ name: testName, attachments: [reqAtt, respAtt], labels, parameters }, { startedAt: started, durationMs: Math.max(1, Date.now() - started) });
+
+    return { ...result, id: ep.id, name: testName, meta: ep.meta, duration: Math.max(1, Date.now() - started) };
+
+  } catch (error) {
+    const labels = [
+      { name: 'suite', value: 'Endpoints' },
+      { name: 'subSuite', value: ep?.meta?.domain || (ep?.meta?.name?.split('/')?.[0] || '') },
+      { name: 'ep', value: ep?.meta?.name || name },
+    ];
+
+    let respInfo = {};
+    if (error?.response) {
+      respInfo = { status: error.response.status, data: error.response.data };
+    } else if (error?.message) {
+      respInfo = { error: error.message };
+    }
+
+    try {
+      const artifactsDir = resolveFromRepo('artifacts', 'users', userKey, ep?.domain || 'endpoint');
+      fs.mkdirSync(artifactsDir, { recursive: true });
+      const artifactFile = path.join(artifactsDir, `${ep?.id || name}.response.json`);
+      writeJson(artifactFile, { request: { endpoint: ep?.meta?.name || name }, error: respInfo });
+    } catch {}
+
+    writeTestResult({ name: testName, labels, attachments: [writeAttachment('Error', respInfo, 'application/json')] }, { error, startedAt: Date.now(), durationMs: 1 });
+    console.error(`Error executing ${testName}: ${error?.message || ''}`);
+    process.exitCode = 1;
+    return null;
+  }
+}
+
+const __filename = fileURLToPath(import.meta.url);
+if (import.meta.url === pathToFileURL(__filename).href) {
+  const { name, opts } = parseArgs();
+  runEndpoint(name, opts);
+}

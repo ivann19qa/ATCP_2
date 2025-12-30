@@ -1,0 +1,90 @@
+scenario: address-get1
+
+variables: {}
+
+steps:
+  # 0. Сразу получаем транзакцию по ID = 58972
+  transaction_getTransactionById:
+    title: Transaction GetTransaction ID 58972
+    type: endpoint
+    use: TransactionController.getTransaction
+    request:
+      endpoint: /GetTransaction
+      body:
+        Token: "{{sessionToken}}"
+        Id: 58972
+    dependencies: []
+
+  # 1. Адреса (AddressController)
+  address_get_dynamic:
+    title: Address GetAddresses Dynamic
+    type: endpoint
+    use: AddressController.getAddresses
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [transaction_getTransactionById]
+
+  # 2. Блокчейны (BlockchainController)
+  blockchain_GetBlockchains:
+    title: Blockchain GetBlockchains
+    type: endpoint
+    use: BlockchainController.getBlockchains
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [transaction_getTransactionById]
+
+  # 3. Список мерчантов (MerchantController)
+  merchant_List:
+    title: Merchant List all
+    type: endpoint
+    use: MerchantController.list
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [transaction_getTransactionById]
+
+  # 4. Конкретный мерчант (MerchantController)
+  merchant_Get170:
+    title: Merchant Get Merchant ID 2
+    type: endpoint
+    use: MerchantController.getMerchant
+    request:
+      base: Merchant
+      endpoint: /GetMerchant
+      args: ["147"]
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [transaction_getTransactionById]
+
+  # 5. GasStation – берём MerchantId из предыдущего ответа
+  gasStation_GetByMerchant:
+    title: GasStation by Merchant Id (mapped)
+    type: endpoint
+    use: GasStationController.getGasStationsByMerchant
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 10
+        Search: ""
+        SortField: "MerchantCreated"
+        SortDirection: "DESC"
+        Filters:
+          - Field: "MerchantId"
+            Operator: "="
+            Value: ""
+      body_mapping:
+        Filters.0.Value:
+          dependency: merchant_Get170
+          path: response.Merchant.Id
+    dependencies: [merchant_Get170]
+
+execution_order:
+  - transaction_getTransactionById
+  - address_get_dynamic
+  - blockchain_GetBlockchains
+  - merchant_List
+  - merchant_Get170
+  - gasStation_GetByMerchant

@@ -1,0 +1,47 @@
+{
+  "name": "autotestb",
+  "version": "1.1.0",
+  "description": "API autotests for BHFront",
+  "type": "module",
+  "scripts": {
+    "test:endpoint": "node runner/runEndpoint.js --name",
+    "endpoint:run": "npm run test:endpoint",
+    "test:address-aml:scenario": "node tests/addressAml/runAll.js --scenario address-aml-smoke",
+    "test:address:get": "node tests/address/runGetAddresses.js",
+    "maintenance:cleanup": "node tools/cleanup.js",
+    "maintenance:cleanup:force": "node tools/cleanup.js --force",
+    "maintenance:sync-logs": "node tools/sync-xxx-logs.js",
+    "allure:clean": "npm run clean:results && npm run clean:report",
+    "allure:generate": "allure generate allure-results -o allure-report --clean",
+    "allure:serve": "allure serve allure-results",
+    "allure:open": "allure open allure-report",
+    "test:all-suite": "npm run clean:results && (npm run test:gasstation || true) && (npm run test:merchant) && npm run allure:generate",
+    "test:all-serve": "npm run clean:results && (npm run test:gasstation || true) && (npm run test:merchant) && npm run allure:serve",
+    "test:all-and-open": "npm run test:all-suite && npm run allure:open",
+    "test:e2e": "mocha --require tests/common/runner.js --reporter allure-mocha tests/**/*.js --timeout 30000",
+    "report:serve": "allure serve allure-results",
+    "report:generate": "allure generate allure-results -o allure-report --clean",
+    "report:open": "allure open allure-report",
+    "report:full": "npm run clean:results && npm run test:merchant && npm run report:generate && npm run report:open",
+    "clean:results": "rimraf allure-results",
+    "clean:report": "rimraf allure-report",
+    "controllers:run": "node runner/runControllerScenarioOnly.js --file", 
+    "controllers:run:catalog": "node runner/runControllerCatalog.js",
+    "version:patch": "node tools/updateVersion.js patch",
+    "version:minor": "node tools/updateVersion.js minor",
+    "version:major": "node tools/updateVersion.js major",
+    "version:current": "cat VERSION.txt"
+  },
+  "dependencies": {
+    "axios": "^1.6.7",
+    "dotenv": "^16.4.5",
+    "form-data": "^4.0.0",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "allure-commandline": "^2.27.0",
+    "allure-mocha": "^2.10.0",
+    "mocha": "^10.4.0",
+    "rimraf": "^5.0.5"
+  }
+}

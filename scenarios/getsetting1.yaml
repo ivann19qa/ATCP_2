@@ -1,0 +1,48 @@
+scenario: settings-get
+# получаем список настроек и получаем сами настройки
+                             
+steps:
+  getSettingsList:
+    # получам перечень всех настроек
+    title: Get all settings
+    type: endpoint
+    # используем контролер SettingsController и метод getSettingsList
+    use: SettingsController.getSettingsList
+    # сохраняем полученные данные в переменную settingsList
+    saveAs: settingsList
+    request:
+      body: {}
+
+  getSetting1:
+    title: Get 1 setting
+    type: endpoint
+    # используем SettingsController контролер и метод get
+    use: SettingsController.get
+    request:
+      body:
+        # используем ранее сохраненные данные из settingsList
+        Name: "{{settingsList.SettingsNames[4]}}"
+        # используем токен sessionToken
+        Token: "{{sessionToken}}"
+    dependencies: [getSettingsList]
+
+  getSetting2:
+    title: Get 2 setting
+    type: endpoint
+    # используем контролер и метод  
+    use: SettingsController.get
+    request:
+      body:
+        # используем ранее сохраненные данные из settingsList
+        Name: "{{settingsList.SettingsNames[1]}}"
+        # используем токен sessionToken
+        Token: "{{sessionToken}}"
+    dependencies: [getSettingsList]
+
+execution_order:
+  # получаем список настроек
+  - getSettingsList
+  # получаем первую настройку
+  - getSetting1
+  # получаем вторую настройку
+  - getSetting2
