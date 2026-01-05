@@ -12,7 +12,7 @@
     "enabled": true,
     "scope": "all",
     "includeArtifacts": true,
-    "includeAllure": false,
+    "includeAllure": true,
     "includeLogs": true,
     "includeReportsHtml": true,
     "removeLegacy": false
