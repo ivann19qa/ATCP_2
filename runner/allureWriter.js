@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { resolveFromRepo } from '../lib/common/env.js';
 import { ensureDirectory, writeText } from '../lib/common/files.js';
+import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
 let USER_SCOPE = null;
 function sanitize(name) { return String(name || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '_') || 'user'; }
@@ -29,10 +30,11 @@ export function writeAttachment(name, content, type = 'text/plain') {
   ensureAllureDir();
   const source = `${uuid()}-attachment` + (type.includes('json') ? '.json' : (type.includes('html') ? '.html' : '.txt'));
   const full = path.join(resultsDir(), source);
-  if (typeof content === 'object') {
-    writeText(full, JSON.stringify(content, null, 2));
+  const normalized = (content && typeof content === 'object') ? sanitizeForReporting(content) : content;
+  if (normalized && typeof normalized === 'object') {
+    writeText(full, JSON.stringify(normalized, null, 2));
   } else {
-    writeText(full, String(content));
+    writeText(full, String(normalized ?? ''));
   }
   return { name, type, source };
 }

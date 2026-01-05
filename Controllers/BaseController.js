@@ -7,6 +7,7 @@ import { loadStoredSession, FOLDER_NAMES, getApiBaseUrlByController } from '../t
 import { loadEnv, resolveFromRepo } from '../tests/common/env.js';
 import { formatForLog } from '../tests/common/date.js';
 import { getSettings } from '../tests/common/settings.js';
+import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 import crypto from 'crypto';
 import { initSync } from '../lib/logger.js';
 
@@ -34,15 +35,16 @@ function _uuid() {
 }
 
 function writeAttachmentSync(name, content, type = 'text/plain') {
-    ensureAllureDir();
-    const ext = type.includes('json') ? '.json' : (type.includes('html') ? '.html' : '.txt');
-    const filename = `${_uuid()}-attachment${ext}`;
-    const full = path.join(_allureResultsDir, filename);
-    try {
-        if (typeof content === 'object') fs.writeFileSync(full, JSON.stringify(content, null, 2), 'utf8');
-        else fs.writeFileSync(full, String(content), 'utf8');
-    } catch {}
-    return { name, type, source: filename };
+    ensureAllureDir();
+    const ext = type.includes('json') ? '.json' : (type.includes('html') ? '.html' : '.txt');
+    const filename = `${_uuid()}-attachment${ext}`;
+    const full = path.join(_allureResultsDir, filename);
+    try {
+        const normalized = (content && typeof content === 'object') ? sanitizeForReporting(content) : content;
+        if (normalized && typeof normalized === 'object') fs.writeFileSync(full, JSON.stringify(normalized, null, 2), 'utf8');
+        else fs.writeFileSync(full, String(normalized ?? ''), 'utf8');
+    } catch {}
+    return { name, type, source: filename };
 }
 
 function writeTestResultSync({ name, fullName, status, labels = [], attachments = [], parameters = [], description = '', steps = [] }, { error, startedAt, durationMs } = {}) {
@@ -214,16 +216,18 @@ class BaseController {
 
             console.debug(`[${this.controllerName}]: ${method} ${finalEndpoint} - Request:`, finalDataOrParams);
             console.debug(`[${this.controllerName}]: ${method} ${finalEndpoint} - Response Status: ${response.status}`);
-            console.debug(`[${this.controllerName}]: ${method} ${finalEndpoint} - Response Data:`, response.data);
+        console.debug(`[${this.controllerName}]: ${method} ${finalEndpoint} - Response Data:`, response.data);
 
-            if (!IS_CATALOG_RUN) {
-                const cleanResponse = response.data.response ?? response.data;
-                delete cleanResponse.request;
-                const reqAtt = writeAttachmentSync('Request', finalDataOrParams, 'application/json');
-                const respAtt = writeAttachmentSync('Response', cleanResponse, 'application/json');
-                const allureStatus = isLogicalError ? 'failed' : 'passed';
-                writeTestResultSync({
-                    name: `${this.controllerName}/${endpoint}`,
+        const responsePayload = response?.data?.response ?? response?.data;
+        const sanitizedResponsePayload = sanitizeForReporting(responsePayload);
+        if (sanitizedResponsePayload && typeof sanitizedResponsePayload === 'object') delete sanitizedResponsePayload.request;
+
+        if (!IS_CATALOG_RUN) {
+            const reqAtt = writeAttachmentSync('Request', finalDataOrParams, 'application/json');
+            const respAtt = writeAttachmentSync('Response', sanitizedResponsePayload ?? responsePayload, 'application/json');
+            const allureStatus = isLogicalError ? 'failed' : 'passed';
+            writeTestResultSync({
+                name: `${this.controllerName}/${endpoint}`,
                     fullName: `${this.controllerName}/${endpoint}`,
                     status: allureStatus,
                     labels: [
@@ -239,13 +243,13 @@ class BaseController {
                 });
             }
 
-            if (isLogicalError) {
-                this.saveArtifact(`error_logical_${method.toLowerCase()}`, response.data, finalEndpoint.replace(/\//g, '_'));
-                throw new Error(`API Logical Error at ${finalEndpoint}: ${errorMessage}`);
-            }
+        if (isLogicalError) {
+            this.saveArtifact(`error_logical_${method.toLowerCase()}`, sanitizeForReporting(response.data), finalEndpoint.replace(/\//g, '_'));
+            throw new Error(`API Logical Error at ${finalEndpoint}: ${errorMessage}`);
+        }
 
-            this.saveArtifact(`request_${method.toLowerCase()}`, finalDataOrParams, finalEndpoint.replace(/\//g, '_'));
-            this.saveArtifact(`response_${method.toLowerCase()}`, response.data.response ?? response.data, finalEndpoint.replace(/\//g, '_'));
+        this.saveArtifact(`request_${method.toLowerCase()}`, finalDataOrParams, finalEndpoint.replace(/\//g, '_'));
+        this.saveArtifact(`response_${method.toLowerCase()}`, sanitizedResponsePayload ?? responsePayload, finalEndpoint.replace(/\//g, '_'));
 
             ensureSuccess(response);
             return {
@@ -259,17 +263,17 @@ class BaseController {
             if (error?.response) {
                 const { status, statusText, data } = error.response;
                 console.error(`[${this.controllerName}]: ${method} ${finalEndpoint} - HTTP Error ${status}:`, data);
-                if (!IS_CATALOG_RUN) {
-                    const respAtt = writeAttachmentSync('Error response', data || error.response, 'application/json');
-                    writeTestResultSync({
-                        name: `${this.controllerName}/${endpoint}`,
+            if (!IS_CATALOG_RUN) {
+                const respAtt = writeAttachmentSync('Error response', sanitizeForReporting(data || error.response), 'application/json');
+                writeTestResultSync({
+                    name: `${this.controllerName}/${endpoint}`,
                         fullName: `${this.controllerName}/${endpoint}`,
                         status: 'failed',
                         labels: [{ name: 'controller', value: this.controllerName }],
                         attachments: [respAtt]
                     }, { error, startedAt: start, durationMs: duration });
                 }
-                this.saveArtifact(`error_${status}_${method.toLowerCase()}`, data, finalEndpoint.replace(/\//g, '_'));
+            this.saveArtifact(`error_${status}_${method.toLowerCase()}`, sanitizeForReporting(data), finalEndpoint.replace(/\//g, '_'));
                 throw new Error(`Error ${method} ${finalEndpoint}: ${status} ${statusText}`);
             }
             throw error;

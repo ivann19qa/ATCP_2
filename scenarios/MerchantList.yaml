@@ -1,0 +1,40 @@
+scenario: Merchant List
+
+variables:
+  merchantForcedId: null        # Зафиксируй Id, если нужен конкретный мерчант
+  merchantFilter: null          # Пример фильтра: { IsArchive: false, IsProxy: false } или { label: { $in: ["for exchange","WallfromFile"] } }
+
+steps:
+  # 0. Получениен списка мерчантов
+  Merchants_listMerchants:
+    title: Merchant List all
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchants_listMerchants
+    request:
+      endpoint: /MerchantList
+      body:
+        IsArchive: false
+        Token: "{{sessionToken}}"
+    dependencies: []
+
+  # 1. Получение мерчантов по ID 
+  Merchants_GetMerchant:
+    title: Merchant get by ID
+    type: endpoint
+    use: MerchantController.getMerchant
+    request:
+      endpoint: /GetMerchant
+      body:
+        # Примеры:
+        #   Конкретный Id:            merchantForcedId: 123
+        #   Фильтр по полям:          merchantFilter: { IsArchive: false, IsProxy: false }
+        #   Подстрока + массив:       merchantFilter: { Name: { $contains: "Test" }, label: { $in: ["for exchange","WallfromFile"] } }
+        #   По умолчанию — случайный Id из списка
+        Id: "{{ merchantForcedId || (merchantFilter ? findBy(Merchants_listMerchants?.Merchants || [], merchantFilter)?.Id : null) || pickRandom(Merchants_listMerchants?.Merchants || [])?.Id }}"
+        Token: "{{sessionToken}}"
+    dependencies: []
+
+execution_order:
+  -  Merchants_listMerchants
+  -  Merchants_GetMerchant

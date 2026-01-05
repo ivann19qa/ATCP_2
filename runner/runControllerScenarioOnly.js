@@ -11,8 +11,50 @@ import { writeJson } from './artifacts.js';
 import { getEndpointById } from './endpointRegistry.js';
 import { runnerLogin } from './login.js';
 import { writeTestResult, writeAttachment } from './allureWriter.js';
+import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
+
+function getByPath(source, path, defaultValue = undefined) {
+  if (!path) return source;
+  return String(path)
+    .split('.')
+    .reduce((acc, part) => (acc != null && part in Object(acc) ? acc[part] : undefined), source) ?? defaultValue;
+}
+
+function matchesCriteria(item, criteria = {}) {
+  if (!criteria || typeof criteria !== 'object') return true;
+  return Object.entries(criteria).every(([key, expected]) => {
+    const actual = getByPath(item, key);
+    if (typeof expected === 'function') return !!expected(actual, item);
+    if (Array.isArray(expected)) return expected.includes(actual);
+    if (expected && typeof expected === 'object' && !Array.isArray(expected)) {
+      if (Array.isArray(expected.$in)) return expected.$in.includes(actual);
+      if ('$ne' in expected) return actual !== expected.$ne;
+      if (expected.$contains) return typeof actual === 'string' && String(actual).includes(expected.$contains);
+      return actual === expected;
+    }
+    return actual === expected;
+  });
+}
+
+function filterBy(items = [], criteria = {}) {
+  if (!Array.isArray(items) || !criteria) return Array.isArray(items) ? items : [];
+  return items.filter(item => matchesCriteria(item, criteria));
+}
+
+function pickRandom(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const index = Math.floor(Math.random() * items.length);
+  return items[index] ?? null;
+}
+
+function findBy(items = [], criteria = {}) {
+  const [first] = filterBy(items, criteria);
+  return first ?? null;
+}
+
+const templateHelpers = { filterBy, pickRandom, findBy, getByPath };
 
 function parseArgs(argv) {
   const args = { file: null, user: 'user', envFile: null };
@@ -61,18 +103,35 @@ function getPinCodeFromEnvTxt() {
   return null;
 }
 
-function resolveTemplateVars(obj, vars) {
-  return JSON.parse(
-    JSON.stringify(obj).replace(/{{([A-Za-z0-9_.\[\]]+)}}/g, (_, expr) => {
-      try {
-        const fn = new Function('vars', `with (vars) { return ${expr} }`);
-        const val = fn(vars);
-        return val ?? '';
-      } catch (e) {
-        return '';
-      }
-    })
-  );
+function evaluateTemplate(expr, vars, helpers) {
+  try {
+    const fn = new Function('vars', 'helpers', `with (helpers) { with (vars) { return (${expr}); } }`);
+    return fn(vars, helpers);
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveTemplateVars(value, vars, helpers) {
+  if (typeof value === 'string') {
+    const full = value.match(/^{{\s*([^{}]+?)\s*}}$/);
+    if (full) {
+      const evaluated = evaluateTemplate(full[1], vars, helpers);
+      return evaluated === undefined ? '' : evaluated;
+    }
+    return value.replace(/{{\s*([^{}]+?)\s*}}/g, (_, expr) => {
+      const evaluated = evaluateTemplate(expr, vars, helpers);
+      if (evaluated === undefined || evaluated === null) return '';
+      return String(evaluated);
+    });
+  }
+  if (Array.isArray(value)) return value.map(v => resolveTemplateVars(v, vars, helpers));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = resolveTemplateVars(v, vars, helpers);
+    return out;
+  }
+  return value;
 }
 
 (async () => {
@@ -106,7 +165,12 @@ function resolveTemplateVars(obj, vars) {
   );
   fs.mkdirSync(artifactsDir, { recursive: true });
 
-  const ctx = { sessionToken, vars: {} };
+  const initialVars =
+    scen.variables && typeof scen.variables === 'object'
+      ? JSON.parse(JSON.stringify(scen.variables))
+      : {};
+  const ctx = { sessionToken, vars: { ...initialVars } };
+  ctx.vars.sessionToken = sessionToken;
 
   for (const stepName of scen.execution_order) {
     const step = scen.steps[stepName];
@@ -126,7 +190,7 @@ function resolveTemplateVars(obj, vars) {
     if (!payload.PinCode) payload.PinCode = getPinCodeFromEnvTxt() ?? '';
     if (!payload.Token) payload.Token = sessionToken;
 
-    payload = resolveTemplateVars(payload, ctx.vars);
+    payload = resolveTemplateVars(payload, ctx.vars, templateHelpers);
 
     const started = Date.now();
     let result, error;
@@ -139,6 +203,8 @@ function resolveTemplateVars(obj, vars) {
 
     const durationMs = Date.now() - started;
     const cleanRes = result?.response ?? result;
+    const sanitizedResponse = cleanRes !== undefined ? sanitizeForReporting(cleanRes) : cleanRes;
+    const responseForReports = sanitizedResponse ?? { error: error?.message };
 
     const varName = step.saveAs || stepName;
     ctx.vars[varName] = cleanRes;
@@ -147,11 +213,7 @@ function resolveTemplateVars(obj, vars) {
 
     if (step.title) {
       const reqAtt = writeAttachment('Request', cleanReq, 'application/json');
-      const respAtt = writeAttachment(
-        'Response',
-        cleanRes ?? { error: error?.message },
-        'application/json'
-      );
+      const respAtt = writeAttachment('Response', responseForReports, 'application/json');
 
       writeTestResult(
         {
@@ -164,10 +226,6 @@ function resolveTemplateVars(obj, vars) {
             { name: 'ep', value: step.use },
           ],
           attachments: [reqAtt, respAtt],
-          parameters: [
-            { name: 'startedAt', value: new Date(started).toISOString() },
-            { name: 'durationMs', value: durationMs },
-          ],
         },
         { startedAt: started, durationMs, error }
       );
@@ -175,7 +233,7 @@ function resolveTemplateVars(obj, vars) {
 
     writeJson(
       path.join(artifactsDir, `${stepName}_response.json`),
-      cleanRes ?? { error: error?.message }
+      responseForReports
     );
 
     logger.info(`✓ ${stepName} (${durationMs} мс)`);

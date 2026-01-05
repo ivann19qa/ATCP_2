@@ -1,0 +1,31 @@
+scenario: ActivityEvent
+
+steps:
+  # 0. Получениен списка ListDarkWing
+  ListDarkWing:
+    title: DarkWing List all
+    type: endpoint
+    use: ActivityEvent.list
+    saveAs: ListDarkWing
+    request:
+      endpoint: /ListDarkWing
+      body:
+        Limit: 100
+        Token: "{{sessionToken}}"
+    dependencies: []
+
+  # 1. Получение WalletReport
+  WalletReport:
+    title: WalletReport
+    type: endpoint
+    use: ActivityEvent.list
+    request:
+      endpoint: /WalletReport
+      body:
+        Date: "{{ pickRandom(ListDarkWing?.ActivityEvents || [])?.Date }}"
+        Token: "{{sessionToken}}"
+    dependencies: []
+
+execution_order:
+  -  ListDarkWing
+  -  WalletReport

@@ -7,6 +7,7 @@ import { writeJson } from '../lib/common/files.js';
 import { writeAttachment, writeTestResult } from './allureWriter.js';
 import { cleanupBySettings } from './cleanup.js';
 import { getSession } from '../lib/common/auth.js';
+import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
 function readSettings() {
   try {
@@ -77,7 +78,10 @@ export async function runEndpoint(name, opts = {}) {
     const artifactsDir = resolveFromRepo('artifacts', 'users', userKey, ep.domain || 'endpoint');
     fs.mkdirSync(artifactsDir, { recursive: true });
     const artifactFile = path.join(artifactsDir, `${ep.id}.response.json`);
-    writeJson(artifactFile, result);
+    const responseForStorage = result && typeof result === 'object'
+      ? { ...result, response: sanitizeForReporting(result?.response ?? result) }
+      : sanitizeForReporting(result);
+    writeJson(artifactFile, responseForStorage);
 
     const reqAtt = writeAttachment('Request', result.request, 'application/json');
     const respAtt = writeAttachment('Response', result, 'application/json');
@@ -86,11 +90,10 @@ export async function runEndpoint(name, opts = {}) {
       { name: 'subSuite', value: ep.meta?.domain || (ep.meta?.name?.split('/')?.[0] || '') },
       { name: 'ep', value: ep.meta?.name || ep.id },
     ];
-    const parameters = [
-      { name: 'startedAt', value: new Date(started).toISOString() },
-      { name: 'endpoint', value: String(ep.meta?.name || ep.id) },
-    ];
-    writeTestResult({ name: testName, attachments: [reqAtt, respAtt], labels, parameters }, { startedAt: started, durationMs: Math.max(1, Date.now() - started) });
+    writeTestResult(
+      { name: testName, attachments: [reqAtt, respAtt], labels },
+      { startedAt: started, durationMs: Math.max(1, Date.now() - started) }
+    );
 
     return { ...result, id: ep.id, name: testName, meta: ep.meta, duration: Math.max(1, Date.now() - started) };
 
@@ -108,14 +111,15 @@ export async function runEndpoint(name, opts = {}) {
       respInfo = { error: error.message };
     }
 
+    const sanitizedErrorInfo = sanitizeForReporting(respInfo);
     try {
       const artifactsDir = resolveFromRepo('artifacts', 'users', userKey, ep?.domain || 'endpoint');
       fs.mkdirSync(artifactsDir, { recursive: true });
       const artifactFile = path.join(artifactsDir, `${ep?.id || name}.response.json`);
-      writeJson(artifactFile, { request: { endpoint: ep?.meta?.name || name }, error: respInfo });
+      writeJson(artifactFile, { request: { endpoint: ep?.meta?.name || name }, error: sanitizedErrorInfo });
     } catch {}
 
-    writeTestResult({ name: testName, labels, attachments: [writeAttachment('Error', respInfo, 'application/json')] }, { error, startedAt: Date.now(), durationMs: 1 });
+    writeTestResult({ name: testName, labels, attachments: [writeAttachment('Error', sanitizedErrorInfo, 'application/json')] }, { error, startedAt: Date.now(), durationMs: 1 });
     console.error(`Error executing ${testName}: ${error?.message || ''}`);
     process.exitCode = 1;
     return null;
