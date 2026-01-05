@@ -1,0 +1,32 @@
+scenario: Merchant List
+
+variables: {}
+
+steps:
+  # 0. Получениен списка мерчантов
+  Merchants_listMerchants:
+    title: Merchant List all
+    type: endpoint
+    use: MerchantController.list
+    request:
+      endpoint: /MerchantList
+      body:
+        IsArchive: false
+        Token: "{{sessionToken}}"
+    dependencies: []
+
+  # 1. Получениен  мерчантов по ID 
+  Merchants_GetMerchant:
+    title: Merchant get by ID
+    type: endpoint
+    use: MerchantController.getMerchant
+    request:
+      endpoint: /GetMerchant
+      body:
+        Id: 1
+        Token: "{{sessionToken}}"
+    dependencies: []
+
+execution_order:
+  -  Merchants_listMerchants
+  -  Merchants_GetMerchant

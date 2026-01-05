@@ -11,6 +11,7 @@ import { writeJson } from './artifacts.js';
 import { getEndpointById } from './endpointRegistry.js';
 import { runnerLogin } from './login.js';
 import { writeTestResult, writeAttachment } from './allureWriter.js';
+import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -139,6 +140,8 @@ function resolveTemplateVars(obj, vars) {
 
     const durationMs = Date.now() - started;
     const cleanRes = result?.response ?? result;
+    const sanitizedResponse = cleanRes !== undefined ? sanitizeForReporting(cleanRes) : cleanRes;
+    const responseForReports = sanitizedResponse ?? { error: error?.message };
 
     const varName = step.saveAs || stepName;
     ctx.vars[varName] = cleanRes;
@@ -147,11 +150,7 @@ function resolveTemplateVars(obj, vars) {
 
     if (step.title) {
       const reqAtt = writeAttachment('Request', cleanReq, 'application/json');
-      const respAtt = writeAttachment(
-        'Response',
-        cleanRes ?? { error: error?.message },
-        'application/json'
-      );
+      const respAtt = writeAttachment('Response', responseForReports, 'application/json');
 
       writeTestResult(
         {
@@ -164,10 +163,6 @@ function resolveTemplateVars(obj, vars) {
             { name: 'ep', value: step.use },
           ],
           attachments: [reqAtt, respAtt],
-          parameters: [
-            { name: 'startedAt', value: new Date(started).toISOString() },
-            { name: 'durationMs', value: durationMs },
-          ],
         },
         { startedAt: started, durationMs, error }
       );
@@ -175,7 +170,7 @@ function resolveTemplateVars(obj, vars) {
 
     writeJson(
       path.join(artifactsDir, `${stepName}_response.json`),
-      cleanRes ?? { error: error?.message }
+      responseForReports
     );
 
     logger.info(`✓ ${stepName} (${durationMs} мс)`);
