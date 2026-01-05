@@ -91,19 +91,6 @@ function saveStatsToFile() {
 process.on('exit', () => {
     let summaryFilePath = null;
     try { summaryFilePath = saveStatsToFile(); } catch (e) { console.error('[BaseController] Error saving statistics:', e.message); }
-    if (summaryFilePath && fs.existsSync(summaryFilePath)) {
-        try {
-            const summaryContent = fs.readFileSync(summaryFilePath, 'utf8');
-            const att = writeAttachmentSync('Endpoints Summary (JSON)', summaryContent, 'application/json');
-            writeTestResultSync({
-                name: 'Endpoints Call Statistics',
-                fullName: 'System Stats / Endpoints Call Statistics',
-                status: 'passed',
-                labels: [{ name: 'suite', value: 'System Stats' }, { name: 'testType', value: 'stats' }],
-                attachments: [att]
-            }, { startedAt: Date.now(), durationMs: 10 });
-        } catch (e) { console.error('[Allure] Error attaching statistics:', e.message); }
-    }
     try { BaseController.printAllEndpoints(); } catch {}
     try {
         const reg = globalThis.__ALLURE_REGISTRY__ || { controllers: new Map() };
