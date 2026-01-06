@@ -1,0 +1,14 @@
+scenario: GetGasStationsByCurrency
+                            
+steps:
+  GetGasStationsByCurrency:
+    title: Get all settings
+    type: endpoint
+    use: GasStationController.getGasStationsByCurrency
+    request:
+      body: 
+        Token: "{{sessionToken}}"
+        CurrencyId: 2 
+
+execution_order:
+  - GetGasStationsByCurrency
