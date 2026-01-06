@@ -15,6 +15,11 @@ import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
+// Disable controller-level Allure noise when running scripted scenarios.
+if (process.env.CATALOG_RUN !== '1') {
+  process.env.CATALOG_RUN = '1';
+}
+
 function getByPath(source, path, defaultValue = undefined) {
   if (!path) return source;
   return String(path)
@@ -172,11 +177,14 @@ function resolveTemplateVars(value, vars, helpers) {
   const ctx = { sessionToken, vars: { ...initialVars } };
   ctx.vars.sessionToken = sessionToken;
 
+  let stepCounter = 0;
+
   for (const stepName of scen.execution_order) {
     const step = scen.steps[stepName];
     if (!step.use) continue;
 
     logger.info(`▶ ${stepName}`);
+    const orderIndex = ++stepCounter;
 
     const ep = await getEndpointById(step.use);
     if (!ep) throw new Error(`Endpoint не найден: ${step.use}`);
@@ -209,10 +217,11 @@ function resolveTemplateVars(value, vars, helpers) {
     const varName = step.saveAs || stepName;
     ctx.vars[varName] = cleanRes;
 
-    const cleanReq = { endpoint: step.use, body: payload };
+    const requestForReports = sanitizeForReporting(payload);
+    const executedAtIso = new Date(started).toISOString();
 
     if (step.title) {
-      const reqAtt = writeAttachment('Request', cleanReq, 'application/json');
+      const reqAtt = writeAttachment('Request', requestForReports, 'application/json');
       const respAtt = writeAttachment('Response', responseForReports, 'application/json');
 
       writeTestResult(
@@ -224,6 +233,12 @@ function resolveTemplateVars(value, vars, helpers) {
             { name: 'suite', value: scen.scenario },
             { name: 'subSuite', value: ep.meta?.domain || 'Unknown' },
             { name: 'ep', value: step.use },
+          ],
+          description: `Executed at ${executedAtIso} (UTC)`,
+          parameters: [
+            { name: 'Order', value: String(orderIndex) },
+            { name: 'Executed At (UTC)', value: executedAtIso },
+            { name: 'Endpoint', value: step.use },
           ],
           attachments: [reqAtt, respAtt],
         },
