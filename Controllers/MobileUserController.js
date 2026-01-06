@@ -71,6 +71,62 @@ export class MobileUserController extends BaseController {
         return result;
     }
 
+
+    /**
+     * Change state of grops and users in groups
+     */
+    async setStateByGroups(payload = {}, token = null) {
+        const result = await this.post('SetStateByGroups', payload, token);
+        this.saveArtifact('setStateByGroups', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Set mobile user archive status
+IsArchive = true make move user to archive
+IsArchive = false make user unarchive
+     */
+    async setArchiveStatus(payload = {}, token = null) {
+        const result = await this.post('SetArchiveStatus', payload, token);
+        this.saveArtifact('setArchiveStatus', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Получить всех пользователей
+     */
+    async getAllUsers(payload = {}, token = null) {
+        const result = await this.post('GetAllUsers', payload, token);
+        this.saveArtifact('getAllUsers', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Получить всех пользователей
+     */
+    async getAllUsersShort(payload = {}, token = null) {
+        const result = await this.post('GetAllUsersShort', payload, token);
+        this.saveArtifact('getAllUsersShort', result, 'auto');
+        return result;
+    }
+
+    /**
+     * AUTO-GENERATED FROM SWAGGER
+     */
+    async resetUserData(payload = {}, token = null) {
+        const result = await this.post('ResetUserData', payload, token);
+        this.saveArtifact('resetUserData', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Создание пользователя по списку из фронта.
+     */
+    async bulkUserCreate(payload = {}, token = null) {
+        const result = await this.post('BulkUserCreate', payload, token);
+        this.saveArtifact('bulkUserCreate', result, 'auto');
+        return result;
+    }
 }
 
 export default new MobileUserController();

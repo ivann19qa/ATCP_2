@@ -182,6 +182,24 @@ class AddressController extends BaseController {
         this.saveArtifact('bulkNewAddressesRecentLog', result, payload.RecentName);
         return result;
     }
+
+    /**
+     * AUTO-GENERATED FROM SWAGGER
+     */
+    async calculateAddressActivation(payload = {}, token = null) {
+        const result = await this.post('CalculateAddressActivation', payload, token);
+        this.saveArtifact('calculateAddressActivation', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Get light version of crypto address data with minimal sorting/filtering options.
+     */
+    async getAddressesLight(payload = {}, token = null) {
+        const result = await this.post('GetAddressesLight', payload, token);
+        this.saveArtifact('getAddressesLight', result, 'auto');
+        return result;
+    }
 }
 
 export default new AddressController();

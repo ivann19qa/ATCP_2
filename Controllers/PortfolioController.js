@@ -60,6 +60,15 @@ export class PortfolioController extends BaseController {
 
         return result;
     }
+
+    /**
+     * Get all portfolio outdated and unchecked addresses
+     */
+    async getAllRequiredAmlAddresses(payload = {}, token = null) {
+        const result = await this.post('GetAllRequiredAmlAddresses', payload, token);
+        this.saveArtifact('getAllRequiredAmlAddresses', result, 'auto');
+        return result;
+    }
 }
 
 export default new PortfolioController();

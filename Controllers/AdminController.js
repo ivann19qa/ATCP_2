@@ -229,6 +229,24 @@ class AdminController extends BaseController {
         this.saveArtifact('changeInterfaceLanguage', result, payload.Language);
         return result;
     }
+
+    /**
+     * Get gui settings for current user
+     */
+    async getGuiSettings(payload = {}, token = null) {
+        const result = await this.post('GetGuiSettings', payload, token);
+        this.saveArtifact('getGuiSettings', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Set current user gui settings
+     */
+    async setGuiSettings(payload = {}, token = null) {
+        const result = await this.post('SetGuiSettings', payload, token);
+        this.saveArtifact('setGuiSettings', result, 'auto');
+        return result;
+    }
 }
 
 export default new AdminController();

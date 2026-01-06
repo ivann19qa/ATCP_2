@@ -356,6 +356,98 @@ class WithdrawalController extends BaseController {
         this.saveArtifact('getStrategies', result);
         return result;
     }
+
+    /**
+     * Retrieves payment requests.
+     */
+    async getPaymentRequests(payload = {}, token = null) {
+        const result = await this.post('GetPaymentRequests', payload, token);
+        this.saveArtifact('getPaymentRequests', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Retrieves Pending AML Check Addresses.
+     */
+    async getAmlPendingAddresses(payload = {}, token = null) {
+        const result = await this.post('GetAmlPendingAddresses', payload, token);
+        this.saveArtifact('getAmlPendingAddresses', result, 'auto');
+        return result;
+    }
+
+    /**
+     * AUTO-GENERATED FROM SWAGGER
+     */
+    async proxyWithdrawalForce(payload = {}, token = null) {
+        const result = await this.post('ProxyWithdrawalForce', payload, token);
+        this.saveArtifact('proxyWithdrawalForce', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Method to withdrawal review details by request id.
+     */
+    async withdrawalReviewRequestDetails(payload = {}, token = null) {
+        const result = await this.post('WithdrawalReviewRequestDetails', payload, token);
+        this.saveArtifact('withdrawalReviewRequestDetails', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Method to withdrawal review details for many orders by requestids
+Limited to 200 items
+     */
+    async bulkWithdrawalReviewRequestDetails(payload = {}, token = null) {
+        const result = await this.post('BulkWithdrawalReviewRequestDetails', payload, token);
+        this.saveArtifact('bulkWithdrawalReviewRequestDetails', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Method to withdrawal review details for many orders
+Limited to 200 items
+     */
+    async bulkWithdrawalReviewDetails(payload = {}, token = null) {
+        const result = await this.post('BulkWithdrawalReviewDetails', payload, token);
+        this.saveArtifact('bulkWithdrawalReviewDetails', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Calculates the safety level high commission based on the provided request data.
+     */
+    async calculateSafetyLevelGrossAmount(payload = {}, token = null) {
+        const result = await this.post('CalculateSafetyLevelGrossAmount', payload, token);
+        this.saveArtifact('calculateSafetyLevelGrossAmount', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Calculating payment options.
+     */
+    async calculate(payload = {}, token = null) {
+        const result = await this.post('Calculate', payload, token);
+        this.saveArtifact('calculate', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Preparing withdrawal.
+     */
+    async prepare(payload = {}, token = null) {
+        const result = await this.post('Prepare', payload, token);
+        this.saveArtifact('prepare', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Confirmation of withdrawal.
+     */
+    async confirm(payload = {}, token = null) {
+        const result = await this.post('Confirm', payload, token);
+        this.saveArtifact('confirm', result, 'auto');
+        return result;
+    }
 }
 
 export default new WithdrawalController();

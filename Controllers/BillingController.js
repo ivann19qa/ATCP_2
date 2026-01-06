@@ -124,6 +124,15 @@ class BillingController extends BaseController {
         this.saveArtifact('buyAmlPackage', result, payload.AmlPackageId);
         return result;
     }
+
+    /**
+     * Gets PDF invoice for top up order with given parameters
+     */
+    async getTopUpInvoice(payload = {}, token = null) {
+        const result = await this.post('GetTopUpInvoice', payload, token);
+        this.saveArtifact('getTopUpInvoice', result, 'auto');
+        return result;
+    }
 }
 
 export default new BillingController();
