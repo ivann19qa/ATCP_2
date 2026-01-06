@@ -5,7 +5,13 @@
     "htmlReport": { "enabled": true, "outputPath": "reports/test_report_{date}.html", "includeDetails": true, "hierarchy": true }
   },
   "scenario": {
-    "autoPageDefaults": { "increment": 50, "maxCount": 200, "maxPages": 20 }
+    "autoPageDefaults": { "increment": 50, "maxCount": 200, "maxPages": 20 },
+    "helperReporting": {
+      "ScenarioHelper": {
+        "enabled": true,
+        "useTargetLabels": true
+      }
+    }
   },
   
   "cleanup": {

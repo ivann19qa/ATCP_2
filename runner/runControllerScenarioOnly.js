@@ -13,6 +13,7 @@ import { runnerLogin } from './login.js';
 import { writeTestResult, writeAttachment } from './allureWriter.js';
 import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 import { saveHtmlReport } from './htmlReporter.js';
+import { getSettings } from '../tests/common/settings.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -61,6 +62,28 @@ function findBy(items = [], criteria = {}) {
 }
 
 const templateHelpers = { filterBy, pickRandom, findBy, getByPath };
+const settings = getSettings();
+const helperReportingConfigMap =
+  settings?.scenario?.helperReporting && typeof settings.scenario.helperReporting === 'object'
+    ? settings.scenario.helperReporting
+    : {};
+
+function getHelperReportingConfig(domain) {
+  const normalizedDomain =
+    typeof domain === 'string' && domain.length ? domain : String(domain || '');
+  const defaultCfg = helperReportingConfigMap.default || {};
+  const domainCfg =
+    (typeof normalizedDomain === 'string' && helperReportingConfigMap[normalizedDomain]) ||
+    (typeof normalizedDomain === 'string' &&
+      helperReportingConfigMap[normalizedDomain.toLowerCase()]) ||
+    {};
+  return {
+    enabled: true,
+    useTargetLabels: true,
+    ...defaultCfg,
+    ...domainCfg,
+  };
+}
 
 function parseArgs(argv) {
   const args = { file: null, user: null, envFile: null };
@@ -217,6 +240,23 @@ function resolveTemplateVars(value, vars, helpers) {
 
     payload = resolveTemplateVars(payload, ctx.vars, templateHelpers);
 
+    const isScenarioHelperCall = ep.meta?.domain === 'ScenarioHelper';
+    const helperCfg = getHelperReportingConfig(ep.meta?.domain);
+    const helperEnabled = helperCfg.enabled !== false;
+    const helperControllerName =
+      isScenarioHelperCall && helperEnabled ? payload?.controller || null : null;
+    const helperMethodName =
+      isScenarioHelperCall && helperEnabled ? payload?.method || null : null;
+    const helperEndpointLabel = helperControllerName
+      ? helperMethodName
+        ? `${helperControllerName}.${helperMethodName}`
+        : helperControllerName
+      : null;
+
+    const displayEndpoint = step.use;
+    const targetEndpointLabel = helperEndpointLabel;
+    const targetControllerLabel = helperControllerName;
+
     const started = Date.now();
     let result, error;
 
@@ -238,10 +278,15 @@ function resolveTemplateVars(value, vars, helpers) {
     const executedAtIso = new Date(started).toISOString();
     const stepStatus = error ? 'failed' : 'passed';
 
+    const controllerLabel = targetControllerLabel || ep.meta?.domain || 'Unknown';
+
     htmlReportEntries.push({
       order: orderIndex,
       title: step.title || stepName,
-      endpoint: step.use,
+      endpoint: displayEndpoint,
+      targetEndpoint: targetEndpointLabel,
+      targetController: targetControllerLabel || null,
+      targetPath: ep.meta?.path || null,
       status: stepStatus,
       startedAtIso: executedAtIso,
       durationMs,
@@ -254,6 +299,24 @@ function resolveTemplateVars(value, vars, helpers) {
       const reqAtt = writeAttachment('Request', requestForReports, 'application/json');
       const respAtt = writeAttachment('Response', responseForReports, 'application/json');
 
+      const allureParameters = [
+        { name: 'Порядок', value: String(orderIndex) },
+        { name: 'Исполнен (UTC)', value: executedAtIso },
+        { name: 'Endpoint', value: displayEndpoint },
+      ];
+      if (targetEndpointLabel) {
+        allureParameters.push({ name: 'Целевой endpoint', value: targetEndpointLabel });
+      }
+      if (controllerLabel) {
+        allureParameters.push({ name: 'Контроллер', value: controllerLabel });
+      }
+      if (isScenarioHelperCall && payload?.listPath) {
+        allureParameters.push({ name: 'Путь списка', value: String(payload.listPath) });
+      }
+      if (ep.meta?.path) {
+        allureParameters.push({ name: 'API path', value: ep.meta.path });
+      }
+
       writeTestResult(
         {
           name: step.title,
@@ -261,15 +324,12 @@ function resolveTemplateVars(value, vars, helpers) {
           status: stepStatus,
           labels: [
             { name: 'suite', value: scen.scenario },
-            { name: 'subSuite', value: ep.meta?.domain || 'Unknown' },
-            { name: 'ep', value: step.use },
+            { name: 'subSuite', value: scen.scenario },
+            { name: 'ep', value: displayEndpoint },
+            { name: 'controller', value: controllerLabel },
           ],
           description: `Executed at ${executedAtIso} (UTC)`,
-          parameters: [
-            { name: 'Order', value: String(orderIndex) },
-            { name: 'Executed At (UTC)', value: executedAtIso },
-            { name: 'Endpoint', value: step.use },
-          ],
+          parameters: allureParameters,
           attachments: [reqAtt, respAtt],
         },
         { startedAt: started, durationMs, error }
@@ -285,8 +345,9 @@ function resolveTemplateVars(value, vars, helpers) {
   }
 
   const runFinishedAt = Date.now();
+  let htmlReportPath = null;
   try {
-    const htmlReportPath = saveHtmlReport({
+    htmlReportPath = saveHtmlReport({
       scenarioName: scen.scenario || scenName,
       entries: htmlReportEntries,
       startedAt: runStartedAt,
@@ -301,6 +362,12 @@ function resolveTemplateVars(value, vars, helpers) {
   }
 
   logger.info('ГОТОВО: ' + artifactsDir);
+  if (htmlReportPath) {
+    const normalized = htmlReportPath.replace(/\\/g, '/');
+    logger.info(`HTML отчет: file:///${normalized}`);
+  } else {
+    logger.info('HTML отчет: отключен или не был создан.');
+  }
 })().catch(err => {
   console.error('ОШИБКА:', err);
   process.exitCode = 1;

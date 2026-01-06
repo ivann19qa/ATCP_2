@@ -80,6 +80,14 @@ function renderHierarchy(entries, includeDetails) {
         : '';
       const requestBlock = includeDetails ? buildDetailsBlock('Запрос', entry.request) : '';
       const responseBlock = includeDetails ? buildDetailsBlock('Ответ', entry.response) : '';
+      const endpointLabel = entry.endpoint || 'n/a';
+      const endpointCombined = entry.targetEndpoint
+        ? `${endpointLabel} -> ${entry.targetEndpoint}`
+        : endpointLabel;
+      const controllerLine = entry.targetController
+        ? `<span>Контроллер: ${escapeHtml(entry.targetController)}</span>`
+        : '';
+      const pathLine = entry.targetPath ? `<span>API: ${escapeHtml(entry.targetPath)}</span>` : '';
       return `
         <article class="step-card ${statusClass}">
           <header>
@@ -88,9 +96,11 @@ function renderHierarchy(entries, includeDetails) {
             <span class="status">${escapeHtml(entry.status.toUpperCase())}</span>
           </header>
           <div class="meta">
-            <span>Endpoint: ${escapeHtml(entry.endpoint || 'n/a')}</span>
+            <span>Endpoint: ${escapeHtml(endpointCombined)}</span>
             <span>Начало: ${escapeHtml(entry.startedAtIso || '')}</span>
             <span>Длительность: ${formatDuration(entry.durationMs)}</span>
+            ${controllerLine}
+            ${pathLine}
           </div>
           ${errorBlock}
           ${requestBlock}
@@ -112,11 +122,19 @@ function renderTable(entries, includeDetails) {
         ? `<td>${buildDetailsBlock('Запрос', entry.request)}${buildDetailsBlock('Ответ', entry.response)}</td>`
         : '';
       const errorCell = entry.errorMessage ? escapeHtml(entry.errorMessage) : '';
+      const endpointLabel = entry.endpoint || 'n/a';
+      const endpointCombined = entry.targetEndpoint
+        ? `${endpointLabel} -> ${entry.targetEndpoint}`
+        : endpointLabel;
+      const controllerCell = entry.targetController ? escapeHtml(entry.targetController) : '';
+      const pathCell = entry.targetPath ? escapeHtml(entry.targetPath) : '';
       return `
         <tr class="${statusClass}">
           <td>#${entry.order}</td>
           <td>${escapeHtml(entry.title)}</td>
-          <td>${escapeHtml(entry.endpoint || 'n/a')}</td>
+          <td>${escapeHtml(endpointCombined)}</td>
+          <td>${controllerCell}</td>
+          <td>${pathCell}</td>
           <td>${escapeHtml(entry.startedAtIso || '')}</td>
           <td>${formatDuration(entry.durationMs)}</td>
           <td>${escapeHtml(entry.status.toUpperCase())}</td>
@@ -136,6 +154,8 @@ function renderTable(entries, includeDetails) {
           <th>#</th>
           <th>Шаг</th>
           <th>Endpoint</th>
+          <th>Контроллер</th>
+          <th>API</th>
           <th>Начало</th>
           <th>Длительность</th>
           <th>Статус</th>

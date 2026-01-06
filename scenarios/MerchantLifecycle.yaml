@@ -1,0 +1,391 @@
+scenario: Merchant lifecycle
+
+variables:
+  merchantName: null
+  merchantLabel: null
+
+steps:
+  Merchant_Create:
+    title: Создание мерчанта для проверки цикла
+    type: endpoint
+    use: MerchantController.create
+    saveAs: Merchant_Create
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Name: "{{ merchantName = merchantName || ('AutoMerchant_' + Date.now()) }}"
+        Label: "{{ merchantLabel = merchantLabel || ('AutoLabel_' + Date.now()) }}"
+        IsReusableMode: false
+        PublicWithdrawalAllowed: true
+        PublicWithdrawalIPs: "10.0.0.1"
+        IsReviewPublicApi: false
+        CallBackLink: "https://merchant-auto.example/callback"
+        CallBackToken: "auto-callback-token"
+        Logo: null
+        AmlAllow: true
+
+  Merchant_GetDetails:
+    title: Читаем мерчанта по Id
+    type: endpoint
+    use: MerchantController.getMerchant
+    saveAs: Merchant_GetDetails
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ Merchant_Create?.Merchant?.Id }}"
+    dependencies: [Merchant_Create]
+
+  Merchant_ListActive:
+    title: Проверяем мерчанта в списке активных (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_ListActive
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+    dependencies: [Merchant_Create]
+
+  Merchant_GetFiltered:
+    title: Поиск мерчанта по фильтру (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_GetFiltered
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Search: "{{ merchantName }}"
+          IsArchive: false
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        startPage: 1
+        pageSize: 25
+        maxPages: 20
+    dependencies: [Merchant_Create]
+
+  Merchant_SetFavoriteTrue:
+    title: Помещаем мерчанта в избранные
+    type: endpoint
+    use: MerchantController.setFavoriteMerchant
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
+        IsFavorite: true
+    dependencies: [Merchant_Create]
+
+  Merchant_GetFavoriteListing:
+    title: Получаем список с мерчантом в избранном (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_GetFavoriteListing
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Search: "{{ merchantName }}"
+          IsFavoriteOnTop: true
+          IsArchive: false
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+          IsFavorite: true
+        startPage: 1
+        pageSize: 25
+        maxPages: 20
+    dependencies: [Merchant_SetFavoriteTrue]
+
+  Merchant_Edit:
+    title: Редактируем данные мерчанта
+    type: endpoint
+    use: MerchantController.editMerchant
+    saveAs: Merchant_Edit
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        Name: "{{ merchantName = merchantName + '_updated' }}"
+        Label: "{{ merchantLabel = merchantLabel + '_updated' }}"
+        IsReusableMode: true
+        PublicWithdrawalAllowed: false
+        PublicWithdrawalIPs: "10.10.0.5"
+        IsReviewPublicApi: true
+        CallBackLink: "https://merchant-auto.example/updated"
+        CallBackToken: "auto-callback-token-updated"
+        Logo: null
+        AmlAllow: false
+    dependencies: [Merchant_SetFavoriteTrue]
+
+  Merchant_GetAfterEdit:
+    title: Проверяем мерчанта после редактирования (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_GetAfterEdit
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Search: "{{ merchantName }}"
+          IsArchive: false
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+          Name: "{{ merchantName }}"
+        startPage: 1
+        pageSize: 25
+        maxPages: 20
+    dependencies: [Merchant_Edit]
+
+  Merchant_SetFavoriteFalse:
+    title: Убираем мерчанта из избранных
+    type: endpoint
+    use: MerchantController.setFavoriteMerchant
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
+        IsFavorite: false
+    dependencies: [Merchant_Edit]
+
+  Merchant_ListAfterFavoriteCleanup:
+    title: Проверяем список после снятия избранного (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Search: "{{ merchantName }}"
+          IsArchive: false
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+          IsFavorite: false
+        startPage: 1
+        pageSize: 25
+        maxPages: 20
+    dependencies: [Merchant_SetFavoriteFalse]
+
+  Address_CreateForMerchant:
+    title: Добавляем новый адрес мерчанту
+    type: endpoint
+    use: AddressController.create
+    saveAs: Address_CreateForMerchant
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
+        Currency: "BTC"
+    dependencies: [Merchant_SetFavoriteFalse]
+
+  Merchant_GetAddressCount:
+    title: Читаем количество адресов мерчанта
+    type: endpoint
+    use: MerchantController.getAddressCountByMerchant
+    saveAs: Merchant_GetAddressCount
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
+        QuarantineFilter: false
+    dependencies: [Address_CreateForMerchant]
+
+  Merchant_GetBalance:
+    title: Получаем суммарный баланс мерчанта
+    type: endpoint
+    use: MerchantController.getBalance
+    saveAs: Merchant_GetBalance
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantchIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
+        IsArchive: false
+        QuarantineFilter: false
+    dependencies: [Merchant_GetAddressCount]
+
+  Merchant_GetBalanceGroupByCurrency:
+    title: Получаем баланс по валютам
+    type: endpoint
+    use: MerchantController.getBalanceGroupByCurrency
+    saveAs: Merchant_GetBalanceGroupByCurrency
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
+        QuarantineFilter: false
+    dependencies: [Merchant_GetBalance]
+
+  Merchant_GetBalanceByMerchants:
+    title: Получаем баланс мерчанта в списке (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_GetBalanceByMerchants
+    request:
+      body:
+        controller: "MerchantController"
+        method: "getBalanceByMerchants"
+        listPath: "Items"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Search: "{{ merchantName }}"
+          SortField: "MerchantId"
+          SortDirection: "DESC"
+          QuarantineFilter: false
+        match:
+          MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
+        startPage: 1
+        pageSize: 25
+        maxPages: 20
+    dependencies: [Merchant_GetBalanceGroupByCurrency]
+
+  Merchant_SetArchiveTrue:
+    title: Архивируем мерчанта одиночным запросом
+    type: endpoint
+    use: MerchantController.setArchiveStatus
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        IsArchive: true
+    dependencies: [Merchant_GetBalanceByMerchants]
+
+  Merchant_ListArchived:
+    title: Проверяем мерчанта в списке архивных (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_ListArchived
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: true
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+    dependencies: [Merchant_SetArchiveTrue]
+
+  Merchant_SetArchiveBulkFalse:
+    title: Разархивируем мерчанта массовым запросом
+    type: endpoint
+    use: MerchantController.setMerchantsArchiveStatus
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Merchants:
+          - Id: "{{ Merchant_Create?.Merchant?.Id }}"
+            IsArchive: false
+    dependencies: [Merchant_ListArchived]
+
+  Merchant_ListActiveAfterBulk:
+    title: Проверяем активный список после массового разархива (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_ListActiveAfterBulk
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+    dependencies: [Merchant_SetArchiveBulkFalse]
+
+  Merchant_ReArchiveBeforeDelete:
+    title: Повторно архивируем перед удалением
+    type: endpoint
+    use: MerchantController.setArchiveStatus
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        IsArchive: true
+    dependencies: [Merchant_ListActiveAfterBulk]
+
+  Merchant_Delete:
+    title: Удаляем мерчанта
+    type: endpoint
+    use: MerchantController.delete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_Create?.Merchant?.Id }}"
+    dependencies: [Merchant_ReArchiveBeforeDelete]
+
+  Merchant_ListAfterDelete:
+    title: Проверяем список после удаления (с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+        match:
+          Id: "{{ Merchant_Create?.Merchant?.Id }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+    dependencies: [Merchant_Delete]
+
+execution_order:
+  - Merchant_Create
+  - Merchant_GetDetails
+  - Merchant_ListActive
+  - Merchant_GetFiltered
+  - Merchant_SetFavoriteTrue
+  - Merchant_GetFavoriteListing
+  - Merchant_Edit
+  - Merchant_GetAfterEdit
+  - Merchant_SetFavoriteFalse
+  - Merchant_ListAfterFavoriteCleanup
+  - Address_CreateForMerchant
+  - Merchant_GetAddressCount
+  - Merchant_GetBalance
+  - Merchant_GetBalanceGroupByCurrency
+  - Merchant_GetBalanceByMerchants
+  - Merchant_SetArchiveTrue
+  - Merchant_ListArchived
+  - Merchant_SetArchiveBulkFalse
+  - Merchant_ListActiveAfterBulk
+  - Merchant_ReArchiveBeforeDelete
+  - Merchant_Delete
+  - Merchant_ListAfterDelete
