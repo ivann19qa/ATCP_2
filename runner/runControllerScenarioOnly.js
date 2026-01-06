@@ -6,12 +6,13 @@ import { fileURLToPath } from 'url';
 
 import { createLogger } from './logger.js';
 import { loadControllers } from './controllerLoader.js';
-import { resolveFromRepo } from '../lib/common/env.js';
+import { resolveFromRepo, loadEnv } from '../lib/common/env.js';
 import { writeJson } from './artifacts.js';
 import { getEndpointById } from './endpointRegistry.js';
 import { runnerLogin } from './login.js';
 import { writeTestResult, writeAttachment } from './allureWriter.js';
 import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
+import { saveHtmlReport } from './htmlReporter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -62,7 +63,7 @@ function findBy(items = [], criteria = {}) {
 const templateHelpers = { filterBy, pickRandom, findBy, getByPath };
 
 function parseArgs(argv) {
-  const args = { file: null, user: 'user', envFile: null };
+  const args = { file: null, user: null, envFile: null };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--file' || a === '-f') args.file = argv[++i];
@@ -161,10 +162,11 @@ function resolveTemplateVars(value, vars, helpers) {
   const scen = normalizeScenario(raw);
   const scenName = scen.scenario || path.basename(scenFile, '.yaml');
 
+  const userArtifactsKey = (args.user || 'user').trim() || 'user';
   const artifactsDir = resolveFromRepo(
     'artifacts',
     'users',
-    args.user,
+    userArtifactsKey,
     'controllerRuns',
     `${scenName}_${new Date().toISOString().replace(/[:.]/g, '-')}`
   );
@@ -177,6 +179,21 @@ function resolveTemplateVars(value, vars, helpers) {
   const ctx = { sessionToken, vars: { ...initialVars } };
   ctx.vars.sessionToken = sessionToken;
 
+  const envVars = loadEnv(undefined, { useCache: true }) || {};
+  const envLoginEmail = envVars.LOGIN_EMAIL || envVars.login_email;
+
+  const cliUser = (args.user || '').trim() || null;
+  const userScopeForReports =
+    cliUser ||
+    login.loginResponse?.User?.Email ||
+    login.loginResponse?.Email ||
+    login.loginResponse?.UserName ||
+    envLoginEmail ||
+    process.env.AUTO_USER_KEY ||
+    'session';
+
+  const runStartedAt = Date.now();
+  const htmlReportEntries = [];
   let stepCounter = 0;
 
   for (const stepName of scen.execution_order) {
@@ -219,6 +236,19 @@ function resolveTemplateVars(value, vars, helpers) {
 
     const requestForReports = sanitizeForReporting(payload);
     const executedAtIso = new Date(started).toISOString();
+    const stepStatus = error ? 'failed' : 'passed';
+
+    htmlReportEntries.push({
+      order: orderIndex,
+      title: step.title || stepName,
+      endpoint: step.use,
+      status: stepStatus,
+      startedAtIso: executedAtIso,
+      durationMs,
+      request: requestForReports,
+      response: responseForReports,
+      errorMessage: error?.message || null,
+    });
 
     if (step.title) {
       const reqAtt = writeAttachment('Request', requestForReports, 'application/json');
@@ -228,7 +258,7 @@ function resolveTemplateVars(value, vars, helpers) {
         {
           name: step.title,
           fullName: `${scen.scenario} / ${step.title}`,
-          status: error ? 'failed' : 'passed',
+          status: stepStatus,
           labels: [
             { name: 'suite', value: scen.scenario },
             { name: 'subSuite', value: ep.meta?.domain || 'Unknown' },
@@ -252,6 +282,22 @@ function resolveTemplateVars(value, vars, helpers) {
     );
 
     logger.info(`✓ ${stepName} (${durationMs} мс)`);
+  }
+
+  const runFinishedAt = Date.now();
+  try {
+    const htmlReportPath = saveHtmlReport({
+      scenarioName: scen.scenario || scenName,
+      entries: htmlReportEntries,
+      startedAt: runStartedAt,
+      finishedAt: runFinishedAt,
+      userScope: userScopeForReports,
+    });
+    if (htmlReportPath) {
+      logger.info(`[report] HTML сохранен: ${htmlReportPath}`);
+    }
+  } catch (reportError) {
+    logger.warn(`[report] Ошибка сохранения HTML отчета: ${reportError.message}`);
   }
 
   logger.info('ГОТОВО: ' + artifactsDir);
