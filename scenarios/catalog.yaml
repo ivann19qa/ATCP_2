@@ -1,4 +1,4 @@
 # Добавляем сценарии с директории scenarios#
 scenarios/address-get1.yaml | false
-scenarios/MerchantList.yaml | false
+scenarios/MerchantList.yaml | true
 scenarios/ActivityEvent.yaml | true
