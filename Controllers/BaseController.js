@@ -196,18 +196,34 @@ class BaseController {
         return { fullRoute: `${this.controllerName}/${cleanEndpoint}`, stepName: `${this.controllerName}.${cleanEndpoint}` };
     }
 
-    async _executeRequest(method, endpoint, dataOrParams, token, isPost) {
-        const start = performance.now();
-        const { fullRoute } = this._registerEndpoint(endpoint, method);
-        const finalDataOrParams = this._prepareAuthParams(dataOrParams, token);
-        const finalEndpoint = this._buildEndpoint(endpoint);
-        const headers = { 'Accept': 'application/json' };
-        if (isPost) headers['Content-Type'] = 'application/json';
+  async _executeRequest(method, endpoint, dataOrParams, token, isPost) {
+    let requestMeta = null;
+    if (
+      dataOrParams &&
+      typeof dataOrParams === 'object' &&
+      Object.prototype.hasOwnProperty.call(dataOrParams, '__meta')
+    ) {
+      const metaSource = dataOrParams.__meta;
+      if (metaSource && typeof metaSource === 'object') {
+        requestMeta = { ...metaSource };
+      }
+      delete dataOrParams.__meta;
+    }
+    const start = performance.now();
+    const { fullRoute } = this._registerEndpoint(endpoint, method);
+    const finalDataOrParams = this._prepareAuthParams(dataOrParams, token);
+    const finalEndpoint = this._buildEndpoint(endpoint);
+    const headers = { 'Accept': 'application/json' };
+    if (isPost) headers['Content-Type'] = 'application/json';
+    const axiosOptions = { headers };
+    if (requestMeta?.responseType) {
+      axiosOptions.responseType = requestMeta.responseType;
+    }
 
-        try {
-            const response = isPost
-                ? await this.httpClient.post(finalEndpoint, finalDataOrParams, { headers })
-                : await this.httpClient.get(finalEndpoint, { headers, params: finalDataOrParams });
+    try {
+      const response = isPost
+        ? await this.httpClient.post(finalEndpoint, finalDataOrParams, axiosOptions)
+        : await this.httpClient.get(finalEndpoint, { ...axiosOptions, params: finalDataOrParams });
 
             const duration = performance.now() - start;
             const isLogicalError = String(response?.data?.Status).toLowerCase() === 'error';

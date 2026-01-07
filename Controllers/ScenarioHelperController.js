@@ -63,6 +63,8 @@ export class ScenarioHelperController {
       stopOnShortPage = true,
       stopWhenFound = true,
       includeRawResponses = false,
+      retryAttempts = 1,
+      retryDelayMs = 1000,
     } = payload || {};
 
     if (!controller) throw new Error('controller field is required.');
@@ -82,36 +84,64 @@ export class ScenarioHelperController {
         ? Number(baseBody[countField])
         : 20;
     const maxIterations = Math.max(1, Number(maxPages) || 1);
+    const normalizedAttempts = Math.max(1, Number(retryAttempts) || 1);
+    const attemptDelay = Math.max(0, Number(retryDelayMs) || 0);
+    let attemptsUsed = 0;
     let currentPage = Number(startPage) || 1;
     let iterations = 0;
     let matchedItem = null;
     const aggregatedItems = [];
     const collectedResponses = includeRawResponses ? [] : undefined;
 
-    while (iterations < maxIterations) {
-      const requestBody = deepClone(baseBody);
-      if (pageField) requestBody[pageField] = currentPage;
-      if (countField && perPage) requestBody[countField] = perPage;
+    for (let attempt = 1; attempt <= normalizedAttempts; attempt++) {
+      attemptsUsed = attempt;
+      currentPage = Number(startPage) || 1;
+      let itemsOnAttempt = [];
+      let matchedOnAttempt = null;
+      let pagesOnAttempt = 0;
+      const attemptResponses = includeRawResponses ? [] : undefined;
 
-      const response = await callable.call(targetController, requestBody);
-      if (includeRawResponses) collectedResponses.push({ page: currentPage, response });
+      while (pagesOnAttempt < maxIterations) {
+        const requestBody = deepClone(baseBody);
+        if (pageField) requestBody[pageField] = currentPage;
+        if (countField && perPage) requestBody[countField] = perPage;
 
-      const pageItems = this._extractItems(response, listPath);
-      if (Array.isArray(pageItems)) {
-        aggregatedItems.push(...pageItems);
-        if (!matchedItem && match) {
-          matchedItem = pageItems.find(item => matchesCriteria(item, match)) || null;
+        const response = await callable.call(targetController, requestBody);
+        if (includeRawResponses) {
+          attemptResponses.push({ attempt, page: currentPage, response });
         }
+
+        const pageItems = this._extractItems(response, listPath);
+        if (Array.isArray(pageItems)) {
+          itemsOnAttempt = itemsOnAttempt.concat(pageItems);
+          if (!matchedOnAttempt && match) {
+            matchedOnAttempt = pageItems.find(item => matchesCriteria(item, match)) || null;
+          }
+        }
+
+        iterations++;
+        pagesOnAttempt++;
+        const reachedEnd =
+          !Array.isArray(pageItems) || perPage <= 0 || pageItems.length < perPage;
+
+        if ((matchedOnAttempt && stopWhenFound) || (reachedEnd && stopOnShortPage)) break;
+        currentPage++;
       }
 
-      iterations++;
-      const reachedEnd =
-        !Array.isArray(pageItems) ||
-        perPage <= 0 ||
-        pageItems.length < perPage;
+      aggregatedItems.length = 0;
+      aggregatedItems.push(...itemsOnAttempt);
+      if (!matchedItem && matchedOnAttempt) {
+        matchedItem = matchedOnAttempt;
+      }
 
-      if ((matchedItem && stopWhenFound) || (reachedEnd && stopOnShortPage)) break;
-      currentPage++;
+      if (includeRawResponses && attemptResponses) {
+        collectedResponses.push(...attemptResponses);
+      }
+
+      if (matchedItem) break;
+      if (attempt < normalizedAttempts && attemptDelay > 0) {
+        await new Promise(resolve => setTimeout(resolve, attemptDelay));
+      }
     }
 
     return {
@@ -123,14 +153,23 @@ export class ScenarioHelperController {
       ItemsCount: aggregatedItems.length,
       PagesFetched: iterations,
       PageSizeUsed: perPage,
+      AttemptsUsed: attemptsUsed,
+      AttemptsLimit: normalizedAttempts,
       Responses: collectedResponses,
     };
   }
 
   _extractItems(response, listPath) {
     if (!response) return [];
-    const data = getByPath(response, listPath);
-    if (Array.isArray(data)) return data;
+    const roots = [response];
+    if (response && typeof response === 'object') {
+      if (response.response) roots.push(response.response);
+      if (response.data) roots.push(response.data);
+    }
+    for (const root of roots) {
+      const data = getByPath(root, listPath);
+      if (Array.isArray(data)) return data;
+    }
     return [];
   }
 

@@ -7,9 +7,7 @@ const DEFAULT_TEMPLATE = 'reports/test_report_{date}.html';
 const STATUS_ORDER = ['passed', 'failed', 'skipped', 'broken'];
 
 function sanitizeUserScope(value) {
-  const raw = String(value || process.env.AUTO_USER_KEY || 'session')
-    .trim()
-    .toLowerCase();
+  const raw = String(value || process.env.AUTO_USER_KEY || 'session').trim().toLowerCase();
   const cleaned = raw.replace(/[^a-z0-9._@-]+/g, '_').replace(/_+/g, '_');
   return cleaned || 'session';
 }
@@ -54,8 +52,8 @@ function formatJson(data) {
 
 function formatDuration(milliseconds) {
   if (!milliseconds || !isFinite(milliseconds)) return 'n/a';
-  if (milliseconds < 1000) return `${milliseconds} ms`;
-  return `${(milliseconds / 1000).toFixed(2)} s`;
+  if (milliseconds < 1000) return `${milliseconds} мс`;
+  return `${(milliseconds / 1000).toFixed(2)} с`;
 }
 
 function buildDetailsBlock(label, data) {
@@ -88,6 +86,9 @@ function renderHierarchy(entries, includeDetails) {
         ? `<span>Контроллер: ${escapeHtml(entry.targetController)}</span>`
         : '';
       const pathLine = entry.targetPath ? `<span>API: ${escapeHtml(entry.targetPath)}</span>` : '';
+      const downloadLine = entry.downloadFile
+        ? `<span>Файл: ${escapeHtml(entry.downloadFile)}</span>`
+        : '';
       return `
         <article class="step-card ${statusClass}">
           <header>
@@ -101,6 +102,7 @@ function renderHierarchy(entries, includeDetails) {
             <span>Длительность: ${formatDuration(entry.durationMs)}</span>
             ${controllerLine}
             ${pathLine}
+            ${downloadLine}
           </div>
           ${errorBlock}
           ${requestBlock}
@@ -128,6 +130,7 @@ function renderTable(entries, includeDetails) {
         : endpointLabel;
       const controllerCell = entry.targetController ? escapeHtml(entry.targetController) : '';
       const pathCell = entry.targetPath ? escapeHtml(entry.targetPath) : '';
+      const downloadCell = entry.downloadFile ? escapeHtml(entry.downloadFile) : '';
       return `
         <tr class="${statusClass}">
           <td>#${entry.order}</td>
@@ -139,13 +142,14 @@ function renderTable(entries, includeDetails) {
           <td>${formatDuration(entry.durationMs)}</td>
           <td>${escapeHtml(entry.status.toUpperCase())}</td>
           <td>${errorCell}</td>
+          <td>${downloadCell}</td>
           ${includeDetails ? detailsCell : ''}
         </tr>
       `;
     })
     .join('\n');
 
-  const detailsHeader = includeDetails ? '<th>Данные</th>' : '';
+  const detailsHeader = includeDetails ? '<th>Детали</th>' : '';
 
   return `
     <table class="steps-table">
@@ -156,10 +160,11 @@ function renderTable(entries, includeDetails) {
           <th>Endpoint</th>
           <th>Контроллер</th>
           <th>API</th>
-          <th>Начало</th>
+          <th>Начало (UTC)</th>
           <th>Длительность</th>
           <th>Статус</th>
           <th>Ошибка</th>
+          <th>Файл</th>
           ${detailsHeader}
         </tr>
       </thead>
@@ -197,7 +202,7 @@ function buildHtml({ scenarioName, entries, startedAt, finishedAt, userScope, in
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <title>Отчет по сценарию ${escapeHtml(scenarioName)}</title>
+  <title>Сценарий автотестов: ${escapeHtml(scenarioName)}</title>
   <style>
     body { font-family: Arial, Helvetica, sans-serif; margin: 20px; background: #f8f9fa; color: #222; }
     header { margin-bottom: 20px; }
@@ -231,16 +236,16 @@ function buildHtml({ scenarioName, entries, startedAt, finishedAt, userScope, in
 </head>
 <body>
   <header>
-    <h1>Отчет по сценарию: ${escapeHtml(scenarioName)}</h1>
+    <h1>Сценарий автотестов: ${escapeHtml(scenarioName)}</h1>
     <div class="meta">
       <span>Пользователь: ${escapeHtml(userScope)}</span>
       <span>Начало: ${escapeHtml(startedIso || 'n/a')}</span>
-      <span>Окончание: ${escapeHtml(finishedIso || 'n/a')}</span>
-      <span>Длительность: ${formatDuration(totalDuration)}</span>
+      <span>Завершение: ${escapeHtml(finishedIso || 'n/a')}</span>
+      <span>Общая длительность: ${formatDuration(totalDuration)}</span>
       <span>Шагов: ${total}</span>
     </div>
     <div class="summary">
-      ${summaryItems || '<span class="summary-item">Нет данных</span>'}
+      ${summaryItems || '<span class="summary-item">Нет шагов</span>'}
     </div>
   </header>
   ${content}
@@ -274,7 +279,10 @@ export function saveHtmlReport({ scenarioName, entries, startedAt, finishedAt, u
   const baseDir = path.dirname(filledTemplate);
   let fileName = path.basename(filledTemplate);
   const templateLower = normalizedTemplate.toLowerCase();
-  const templateUsesTime = templateLower.includes('{time}') || templateLower.includes('{datetime}') || templateLower.includes('{date_time}');
+  const templateUsesTime =
+    templateLower.includes('{time}') ||
+    templateLower.includes('{datetime}') ||
+    templateLower.includes('{date_time}');
   if (!templateUsesTime) {
     fileName = fileName.replace(/(\.html?)$/i, `_${placeholders.time}$1`);
   }
@@ -284,7 +292,7 @@ export function saveHtmlReport({ scenarioName, entries, startedAt, finishedAt, u
   fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
 
   const html = buildHtml({
-    scenarioName: scenarioName || 'Без названия',
+    scenarioName: scenarioName || 'Сценарий',
     entries,
     startedAt,
     finishedAt,

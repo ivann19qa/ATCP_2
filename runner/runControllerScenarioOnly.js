@@ -61,7 +61,14 @@ function findBy(items = [], criteria = {}) {
   return first ?? null;
 }
 
-const templateHelpers = { filterBy, pickRandom, findBy, getByPath };
+function ensureValue(value, message = 'Не найдено требуемое значение') {
+  if (value === undefined || value === null || value === '') {
+    throw new Error(message);
+  }
+  return value;
+}
+
+const templateHelpers = { filterBy, pickRandom, findBy, getByPath, ensure: ensureValue };
 const settings = getSettings();
 const helperReportingConfigMap =
   settings?.scenario?.helperReporting && typeof settings.scenario.helperReporting === 'object'
@@ -83,6 +90,91 @@ function getHelperReportingConfig(domain) {
     ...defaultCfg,
     ...domainCfg,
   };
+}
+
+function sanitizeUserScopeValue(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  const cleaned = raw.replace(/[^a-z0-9._@-]+/g, '_').replace(/_+/g, '_');
+  return cleaned || 'session';
+}
+
+function sanitizeSegment(value, fallback = 'value') {
+  const raw = String(value || '').trim();
+  return raw.replace(/[^a-z0-9._-]+/gi, '_') || fallback;
+}
+
+function formatDateSegment(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+function formatTimeSegment(date) {
+  return date.toISOString().slice(11, 19).replace(/:/g, '-');
+}
+
+function formatDateTimeStamp(date) {
+  return `${formatDateSegment(date)}_${formatTimeSegment(date)}`;
+}
+
+function fillTemplateString(template, values) {
+  if (!template) return '';
+  return template.replace(/\{([a-z0-9_]+)\}/gi, (_, key) => values[key.toLowerCase()] ?? '');
+}
+
+function ensureDir(targetDir) {
+  fs.mkdirSync(targetDir, { recursive: true });
+}
+
+function writeResponseFileIfNeeded({ step, cleanResponse, scenarioSafeName, userScope, executedAt, stepName }) {
+  const fileCfg = step?.responseFile;
+  if (!fileCfg || cleanResponse == null) return null;
+  const cfg = typeof fileCfg === 'string' ? { name: fileCfg } : { ...fileCfg };
+  if (!cfg.name) return null;
+
+  const executionDate = executedAt ? new Date(executedAt) : new Date();
+  const values = {
+    date: formatDateSegment(executionDate),
+    time: formatTimeSegment(executionDate),
+    datetime: formatDateTimeStamp(executionDate),
+    scenario: scenarioSafeName,
+    step: sanitizeSegment(stepName, stepName),
+  };
+
+  const sanitizedUser = sanitizeUserScopeValue(userScope);
+  const downloadsBase = resolveFromRepo('reports', sanitizedUser, 'downloads', scenarioSafeName);
+  ensureDir(downloadsBase);
+
+  const normalizedName = sanitizeSegment(
+    fillTemplateString(cfg.name, values),
+    `${values.step}_${values.datetime}`
+  );
+  const targetPath = path.join(downloadsBase, normalizedName);
+
+  let bufferData = null;
+  if (Buffer.isBuffer(cleanResponse)) {
+    bufferData = Buffer.from(cleanResponse);
+  } else if (cleanResponse instanceof ArrayBuffer) {
+    bufferData = Buffer.from(new Uint8Array(cleanResponse));
+  } else if (ArrayBuffer.isView(cleanResponse)) {
+    bufferData = Buffer.from(
+      cleanResponse.buffer,
+      cleanResponse.byteOffset || 0,
+      cleanResponse.byteLength
+    );
+  } else if (typeof cleanResponse === 'string') {
+    const encoding = cfg.encoding || 'binary';
+    const safeEncoding = ['base64', 'binary', 'utf8'].includes(encoding) ? encoding : 'binary';
+    bufferData = Buffer.from(cleanResponse, safeEncoding);
+  } else if (cleanResponse && typeof cleanResponse === 'object' && cleanResponse.type === 'Buffer' && Array.isArray(cleanResponse.data)) {
+    bufferData = Buffer.from(cleanResponse.data);
+  } else if (cleanResponse && typeof cleanResponse === 'object') {
+    bufferData = Buffer.from(JSON.stringify(cleanResponse, null, 2), 'utf8');
+  } else if (Array.isArray(cleanResponse)) {
+    bufferData = Buffer.from(JSON.stringify(cleanResponse, null, 2), 'utf8');
+  }
+
+  if (!bufferData) return null;
+  fs.writeFileSync(targetPath, bufferData);
+  return targetPath;
 }
 
 function parseArgs(argv) {
@@ -184,6 +276,8 @@ function resolveTemplateVars(value, vars, helpers) {
   const raw = YAML.parse(fs.readFileSync(scenFile, 'utf8'));
   const scen = normalizeScenario(raw);
   const scenName = scen.scenario || path.basename(scenFile, '.yaml');
+  const scenarioNameSafe =
+    sanitizeSegment(scen.scenario || scenName || 'scenario', 'scenario');
 
   const userArtifactsKey = (args.user || 'user').trim() || 'user';
   const artifactsDir = resolveFromRepo(
@@ -215,16 +309,59 @@ function resolveTemplateVars(value, vars, helpers) {
     process.env.AUTO_USER_KEY ||
     'session';
 
+  const sanitizedUserScopeValue = sanitizeUserScopeValue(userScopeForReports);
+
   const runStartedAt = Date.now();
   const htmlReportEntries = [];
   let stepCounter = 0;
+  let failureOccurred = false;
 
   for (const stepName of scen.execution_order) {
     const step = scen.steps[stepName];
     if (!step.use) continue;
 
-    logger.info(`▶ ${stepName}`);
+    const alwaysRun = step?.alwaysRun === true;
     const orderIndex = ++stepCounter;
+
+    if (failureOccurred && !alwaysRun) {
+      logger.warn(`[skip] ${stepName} пропущен из-за предыдущей ошибки`);
+      htmlReportEntries.push({
+        order: orderIndex,
+        title: step.title || stepName,
+        endpoint: step.use || stepName,
+        status: 'skipped',
+        startedAtIso: null,
+        durationMs: 0,
+        request: null,
+        response: null,
+        errorMessage: 'Пропущено из-за предыдущей ошибки',
+        downloadFile: null,
+        skipReason: 'Пропущено из-за предыдущей ошибки',
+      });
+
+      if (step.title) {
+        writeTestResult(
+          {
+            name: step.title,
+            fullName: `${scen.scenario} / ${step.title}`,
+            status: 'skipped',
+            labels: [
+              { name: 'suite', value: scen.scenario },
+              { name: 'subSuite', value: scen.scenario },
+              { name: 'ep', value: step.use || stepName },
+            ],
+            description: 'Шаг пропущен из-за предыдущей ошибки',
+            attachments: [],
+          },
+          { startedAt: Date.now(), durationMs: 0 }
+        );
+      }
+
+      ctx.vars[step.saveAs || stepName] = null;
+      continue;
+    }
+
+    logger.info(`▶ ${stepName}`);
 
     const ep = await getEndpointById(step.use);
     if (!ep) throw new Error(`Endpoint не найден: ${step.use}`);
@@ -234,9 +371,25 @@ function resolveTemplateVars(value, vars, helpers) {
       : {};
 
     payload = substitute(payload, { sessionToken });
+    const injectedFields = new Set();
+    const hasMeaningfulValue = value =>
+      !(value === undefined || value === null || value === '');
 
-    if (!payload.PinCode) payload.PinCode = getPinCodeFromEnvTxt() ?? '';
-    if (!payload.Token) payload.Token = sessionToken;
+    const pinProvided =
+      Object.prototype.hasOwnProperty.call(payload, 'PinCode') && hasMeaningfulValue(payload.PinCode);
+    if (!pinProvided) {
+      const pinFromEnv = getPinCodeFromEnvTxt() ?? '';
+      if (pinFromEnv !== '') {
+        payload.PinCode = pinFromEnv;
+        injectedFields.add('PinCode');
+      }
+    }
+    const tokenProvided =
+      Object.prototype.hasOwnProperty.call(payload, 'Token') && hasMeaningfulValue(payload.Token);
+    if (!tokenProvided) {
+      payload.Token = sessionToken;
+      injectedFields.add('Token');
+    }
 
     payload = resolveTemplateVars(payload, ctx.vars, templateHelpers);
 
@@ -260,10 +413,31 @@ function resolveTemplateVars(value, vars, helpers) {
     const started = Date.now();
     let result, error;
 
+    let metaApplied = false;
+    const canAttachMeta = payload && typeof payload === 'object' && !Array.isArray(payload);
+    if (canAttachMeta && step.responseFile) {
+      const rfCfg =
+        typeof step.responseFile === 'object' && step.responseFile !== null
+          ? step.responseFile
+          : {};
+      const desiredResponseType =
+        rfCfg.responseType || (rfCfg.encoding === 'binary' ? 'arraybuffer' : null);
+      if (desiredResponseType) {
+        const meta = payload.__meta && typeof payload.__meta === 'object' ? payload.__meta : {};
+        meta.responseType = meta.responseType || desiredResponseType;
+        payload.__meta = meta;
+        metaApplied = true;
+      }
+    }
+
     try {
       result = await ep.execute(payload);
     } catch (err) {
       error = err;
+    } finally {
+      if (metaApplied && payload && typeof payload === 'object') {
+        delete payload.__meta;
+      }
     }
 
     const durationMs = Date.now() - started;
@@ -275,9 +449,48 @@ function resolveTemplateVars(value, vars, helpers) {
     ctx.vars[varName] = cleanRes;
 
     const requestForReports = sanitizeForReporting(payload);
+    for (const injectedField of injectedFields) {
+      if (requestForReports && typeof requestForReports === 'object') {
+        delete requestForReports[injectedField];
+      }
+    }
     const executedAtIso = new Date(started).toISOString();
-    const stepStatus = error ? 'failed' : 'passed';
 
+    if (!error && cleanRes && typeof cleanRes === 'object') {
+      const hasMatchFlag =
+        Object.prototype.hasOwnProperty.call(cleanRes, 'Matched') ||
+        Object.prototype.hasOwnProperty.call(cleanRes, 'matched');
+      if (hasMatchFlag) {
+        const matchRaw =
+          Object.prototype.hasOwnProperty.call(cleanRes, 'Matched')
+            ? cleanRes.Matched
+            : cleanRes.matched;
+        const matchedValue = typeof matchRaw === 'boolean' ? matchRaw : Boolean(matchRaw);
+        const expectedMatch = step.expect?.matched;
+        const requireMatch = step.requireMatch ?? expectedMatch === undefined;
+        if (expectedMatch === true && !matchedValue) {
+          error = new Error('Ожидалось, что объект появится в выдаче, но этого не произошло.');
+        } else if (expectedMatch === false && matchedValue) {
+          error = new Error('Ожидалось отсутствие объекта в выдаче, но он найден.');
+        } else if (expectedMatch === undefined && requireMatch && !matchedValue) {
+          error = new Error('Целевой объект не найден в списке при постраничном поиске.');
+        }
+      }
+    }
+
+    const downloadFilePath = writeResponseFileIfNeeded({
+      step,
+      cleanResponse: cleanRes,
+      scenarioSafeName: scenarioNameSafe,
+      userScope: sanitizedUserScopeValue,
+      executedAt: executedAtIso,
+      stepName,
+    });
+    if (downloadFilePath) {
+      logger.info(`[download] ${stepName}: ${downloadFilePath}`);
+    }
+
+    const stepStatus = error ? 'failed' : 'passed';
     const controllerLabel = targetControllerLabel || ep.meta?.domain || 'Unknown';
 
     htmlReportEntries.push({
@@ -293,6 +506,8 @@ function resolveTemplateVars(value, vars, helpers) {
       request: requestForReports,
       response: responseForReports,
       errorMessage: error?.message || null,
+      downloadFile: downloadFilePath ? downloadFilePath.replace(/\\/g, '/') : null,
+      skipReason: null,
     });
 
     if (step.title) {
@@ -342,6 +557,10 @@ function resolveTemplateVars(value, vars, helpers) {
     );
 
     logger.info(`✓ ${stepName} (${durationMs} мс)`);
+
+    if (error) {
+      failureOccurred = true;
+    }
   }
 
   const runFinishedAt = Date.now();

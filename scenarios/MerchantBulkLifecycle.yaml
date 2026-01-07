@@ -1,0 +1,164 @@
+﻿scenario: Merchant bulk lifecycle
+
+variables:
+  bulkMerchantName: null
+  bulkMerchantLabel: null
+  bulkMerchantId: null
+
+steps:
+  Merchant_BulkPrepare:
+    title: Подготавливаем пакет для bulk-создания мерчанта
+    type: endpoint
+    use: MerchantController.bulkCreateMerchantPrepare
+    saveAs: Merchant_BulkPrepare
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Merchants:
+          - RowId: 1
+            Name: "{{ bulkMerchantName = bulkMerchantName || ('BulkAuto_' + Date.now()) }}"
+            Label: "{{ bulkMerchantLabel = bulkMerchantLabel || ('BulkAutoLabel_' + Date.now()) }}"
+            CallBackLink: "https://merchant-bulk.example/callback"
+            CallBackToken: "098Bulktoken123"
+            GasStationCount: 1
+            PublicWithdrawalAllowed: "yes"
+            IsReviewPublicApi: "no"
+            PublicWithdrawalIPs: "10.0.0.5"
+            Users: ""
+
+  Merchant_BulkCreate:
+    title: Запускаем bulk операцию создания подготовленного мерчанта
+    type: endpoint
+    use: MerchantController.bulkCreateMerchant
+    saveAs: Merchant_BulkCreate
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: ""
+        Id: "{{ Merchant_BulkPrepare?.Id }}"
+    dependencies: [Merchant_BulkPrepare]
+
+  Merchant_BulkFetchCreated:
+    title: Проверяем появление созданного мерчанта через поиск и пагинацию
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_BulkFetchCreated
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Search: "{{ bulkMerchantName }}"
+        match:
+          Name: "{{ bulkMerchantName }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+        retryAttempts: 12
+        retryDelayMs: 4000
+    dependencies: [Merchant_BulkCreate]
+    expect:
+      matched: true
+
+  Merchant_BulkRecentList:
+    title: Получаем список последних bulk-операций
+    type: endpoint
+    use: MerchantController.bulkCreateMerchantRecentList
+    saveAs: Merchant_BulkRecentList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_BulkCreate]
+
+  Merchant_BulkRecentLog:
+    title: Скачиваем лог выбранной bulk-операции
+    type: endpoint
+    use: MerchantController.bulkCreateMerchantRecentLog
+    saveAs: Merchant_BulkRecentLog
+    responseFile:
+      name: "{order}_bulk_operation_log_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        RecentName: "{{ ensure(((Merchant_BulkRecentList?.Data || []).find(item => (item?.Name || '').includes(String(Merchant_BulkPrepare?.Id)))?.Name) || (Merchant_BulkRecentList?.Data || [])[0]?.Name, 'Не удалось определить имя bulk-операции в списке Merchant_BulkRecentList') }}"
+    dependencies: [Merchant_BulkRecentList]
+
+  Merchant_BulkReport:
+    title: Формируем отчёт по мерчантам с новым именем
+    type: endpoint
+    use: MerchantController.getMerchantsReport
+    saveAs: Merchant_BulkReport
+    responseFile:
+      name: "{order}_merchant_report_{datetime}.xlsx"
+      encoding: binary
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Format: 1
+        Search: "{{ bulkMerchantName }}"
+        IsArchive: false
+    dependencies: [Merchant_BulkCreate]
+
+  Merchant_BulkArchive:
+    title: Переводим созданного мерчанта в архив
+    type: endpoint
+    use: MerchantController.setArchiveStatus
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: ""
+        Id: "{{ ensure(bulkMerchantId = bulkMerchantId || Merchant_BulkFetchCreated?.MatchedItem?.Id, 'Не удалось получить Id созданного мерчанта из шага Merchant_BulkFetchCreated') }}"
+        IsArchive: true
+    dependencies: [Merchant_BulkFetchCreated]
+
+  Merchant_BulkDelete:
+    title: Удаляем созданного мерчанта после проверки
+    type: endpoint
+    use: MerchantController.delete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: ""
+        Id: "{{ ensure(bulkMerchantId || Merchant_BulkFetchCreated?.MatchedItem?.Id, 'Не удалось получить Id мерчанта для удаления') }}"
+    dependencies: [Merchant_BulkArchive]
+
+  Merchant_BulkVerifyCleanup:
+    title: Убеждаемся, что мерчанта нет в выдаче (поиск с пагинацией)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    alwaysRun: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Search: "{{ bulkMerchantName }}"
+        match:
+          Name: "{{ bulkMerchantName }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+        retryAttempts: 8
+        retryDelayMs: 4000
+    expect:
+      matched: false
+    dependencies: [Merchant_BulkDelete]
+
+execution_order:
+  - Merchant_BulkPrepare
+  - Merchant_BulkCreate
+  - Merchant_BulkFetchCreated
+  - Merchant_BulkRecentList
+  - Merchant_BulkRecentLog
+  - Merchant_BulkReport
+  - Merchant_BulkArchive
+  - Merchant_BulkDelete
+  - Merchant_BulkVerifyCleanup

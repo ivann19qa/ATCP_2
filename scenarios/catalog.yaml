@@ -2,4 +2,5 @@
 scenarios/address-get1.yaml | false
 scenarios/MerchantList.yaml | true
 scenarios/MerchantLifecycle.yaml | true
+scenarios/MerchantBulkLifecycle.yaml | true
 scenarios/ActivityEvent.yaml | false
