@@ -76,7 +76,7 @@ function normalizeScenario(obj) {
       continue;
     }
 
-    logger.info(`▶ ${stepName}`);
+    logger.info(`[run] ${stepName}`);
     const started = Date.now();
 
     const ep = await getEndpointById(step.use);
@@ -110,7 +110,7 @@ function normalizeScenario(obj) {
     const out = path.join(artifactsDir, `${stepName}_response.json`);
     writeJson(out, clean);
 
-    logger.info(`  ✓ ${stepName} → ${out} (${durationMs} мс)`);
+    logger.info(`[done] ${stepName} -> ${out} (${durationMs} мс)`);
   }
 
   logger.info('Готово. Артефакты: ' + artifactsDir);

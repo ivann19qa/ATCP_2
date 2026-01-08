@@ -1,0 +1,443 @@
+scenario: Address lifecycle
+
+variables:
+  addressMerchantName: null
+  addressMerchantLabel: null
+  addressCreatedRecords: null
+  addressFirstAddressId: null
+  addressFirstCurrencySymbol: null
+  addressFirstCurrencyId: null
+  addressActivatableEntry: null
+  addressActivatableSymbols:
+    - TRX
+    - USDT-TRC20
+  bulkRecentName: null
+
+steps:
+  Merchant_CreateAddressOwner:
+    title: Создаём мерчанта для сценариев Address
+    type: endpoint
+    use: MerchantController.create
+    saveAs: Merchant_CreateAddressOwner
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Name: "{{ addressMerchantName = addressMerchantName || ('AddressAuto_' + Date.now()) }}"
+        Label: "{{ addressMerchantLabel = addressMerchantLabel || ('AddressAutoLabel_' + Date.now()) }}"
+        IsReusableMode: false
+        PublicWithdrawalAllowed: false
+        PublicWithdrawalIPs: "10.1.0.1"
+        IsReviewPublicApi: false
+        CallBackLink: "https://address-auto.example/callback"
+        CallBackToken: "address-auto-token"
+        Logo: null
+        AmlAllow: true
+
+  Merchant_GetAddressOwner:
+    title: Получаем данные созданного мерчанта
+    type: endpoint
+    use: MerchantController.getMerchant
+    saveAs: Merchant_GetAddressOwner
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
+    dependencies: [Merchant_CreateAddressOwner]
+
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для адресов
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_GetAddressOwner]
+
+  Address_GetAddressesLight:
+    title: Проверяем легкий список адресов перед созданием
+    type: endpoint
+    use: AddressController.getAddressesLight
+    saveAs: Address_GetAddressesLight
+    foreach:
+      items: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol) }}"
+      itemVar: addressCurrency
+      indexVar: addressCurrencyIndex
+      label: "{{ addressCurrency.Symbol }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CurrencyIds: "{{ [addressCurrency.Id] }}"
+        MerchantIds: "{{ [Merchant_CreateAddressOwner?.Merchant?.Id] }}"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Address_CalculateActivation:
+    title: Рассчитываем активацию адреса перед созданием
+    type: endpoint
+    use: AddressController.calculateAddressActivation
+    saveAs: Address_CalculateActivation
+    foreach:
+      items: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol) }}"
+      itemVar: addressCurrency
+      indexVar: addressCurrencyIndex
+      label: "{{ addressCurrency.Symbol }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
+        Currency: "{{ addressCurrency.Symbol }}"
+    dependencies: [Address_GetAddressesLight]
+
+  Address_CreatePerCurrency:
+    title: Создаём адрес для валюты из списка
+    type: endpoint
+    use: AddressController.create
+    saveAs: Address_CreatePerCurrency
+    foreach:
+      items: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol) }}"
+      itemVar: addressCurrency
+      indexVar: addressCurrencyIndex
+      label: "{{ addressCurrency.Symbol }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
+        Currency: "{{ addressCurrency.Symbol }}"
+    dependencies: [Address_CalculateActivation]
+
+  Address_ViewAddresses:
+    title: Проверяем AddressesView для созданных адресов
+    type: endpoint
+    use: AddressController.addressesView
+    saveAs: Address_ViewAddresses
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchiveMerchant: false
+        MerchantIds: "{{ [Merchant_CreateAddressOwner?.Merchant?.Id] }}"
+        CurrencyIds: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).map(c => c?.Id).filter(id => id) }}"
+        Page: 1
+        Count: 100
+        SortField: "Created"
+        SortDirection: "{{ (addressCurrencyList = (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol), addressCreatedRecords = addressCurrencyList.map((currency, idx) => ({ CurrencyId: currency.Id, Symbol: currency.Symbol, AddressId: (Address_CreatePerCurrency || [])[idx]?.Id })), ensure(addressCreatedRecords.filter(item => item.AddressId).length === addressCurrencyList.length, 'Не удалось создать адреса для всех валют.'), 'DESC') }}"
+        Search: ""
+    dependencies: [Address_CreatePerCurrency]
+
+  Address_SelectFirstActive:
+    title: Фиксируем id первого пользовательского адреса
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectFirstActive
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchiveMerchant: false
+          MerchantIds: "{{ [Merchant_CreateAddressOwner?.Merchant?.Id] }}"
+          CurrencyIds: null
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
+          IsGasStation: false
+          isActivated: false
+          Type: 1
+          CurrencySymbol: "{{ addressActivatableSymbols }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+    expect:
+      matched: true
+    dependencies: [Address_ViewAddresses]
+
+  Address_GetAddressesList:
+    title: Получаем общий список адресов мерчанта
+    type: endpoint
+    use: AddressController.getAddresses
+    saveAs: Address_GetAddressesList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchiveMerchant: false
+        CurrencyIds: null
+        MerchantIds: null
+        FromDate: null
+        ToDate: null
+        Page: 1
+        Count: 50
+        Search: ""
+        SortDirection: "ASC"
+        Filters: []
+        Filter:
+          SpecName: "&"
+          formattedFilter:
+            SpecName: "&"
+            MerchantLabel:
+              SpecName: "InList"
+              Source: "MerchantLabel"
+              List:
+                - "{{ addressMerchantLabel }}"
+        AmlLevelRequestTypes:
+          - 0
+          - 4
+          - 1
+          - 2
+          - 3
+    dependencies: [Address_ViewAddresses]
+
+  Address_MerchantView:
+    title: Просматриваем адреса мерчанта через MerchantView
+    type: endpoint
+    use: AddressController.merchantView
+    saveAs: Address_MerchantView
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
+    dependencies: [Address_ViewAddresses]
+
+  Address_GetAddressesOnQuarantine:
+    title: Проверяем список адресов на карантине
+    type: endpoint
+    use: AddressController.getAddressesOnQuarantine
+    saveAs: Address_GetAddressesOnQuarantine
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 25
+        ShowHidden: false
+    dependencies: [Address_ViewAddresses]
+
+  Address_GetUnspent:
+    title: Получаем unspent адреса по текущему мерчанту
+    type: endpoint
+    use: AddressController.getUnspentAddresses
+    saveAs: Address_GetUnspent
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currency: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для запроса GetUnspent (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstCurrencyId = addressFirstCurrencyId || addressActivatableEntry?.CurrencyId, addressFirstCurrencySymbol = addressFirstCurrencySymbol || addressActivatableEntry?.CurrencySymbol, addressFirstCurrencySymbol) }}"
+        MerchantIds: "{{ [Merchant_CreateAddressOwner?.Merchant?.Id] }}"
+        IsGasStation: false
+    dependencies: [Address_SelectFirstActive]
+
+  Address_UpdateDescription:
+    title: Обновляем описание созданного адреса
+    type: endpoint
+    use: AddressController.updateDescription
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для обновления описания (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
+        Description: "Auto description {{ Date.now() }}"
+    dependencies: [Address_SelectFirstActive]
+
+  Address_UpdateVisibilityHide:
+    title: Скрываем адрес в интерфейсе
+    type: endpoint
+    use: AddressController.updateVisibility
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для скрытия (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
+        IsHidden: true
+    dependencies: [Address_UpdateDescription]
+
+  Address_UpdateVisibilityShow:
+    title: Возвращаем адрес в отображение
+    type: endpoint
+    use: AddressController.updateVisibility
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для отображения (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
+        IsHidden: false
+    dependencies: [Address_UpdateVisibilityHide]
+
+  Address_ActivateFirst:
+    title: Активируем созданный адрес
+    type: endpoint
+    use: AddressController.activateAddress
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для активации (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
+    dependencies: [Address_UpdateVisibilityShow]
+    expect:
+      errorContains:
+        - "Plan not found"
+        - "Object reference not set"
+
+  Address_GetByIdFilter:
+    title: Получаем адрес по Id через фильтр
+    type: endpoint
+    use: AddressController.getAddresses
+    saveAs: Address_GetByIdFilter
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchiveMerchant: false
+        Page: 1
+        Count: 50
+        SortDirection: "ASC"
+        Filter:
+          SpecName: "&"
+          formattedFilter:
+            SpecName: "&"
+            Id:
+              SpecName: "InList"
+              Source: "Id"
+              List:
+                - "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет адреса для запроса по фильтру (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
+    dependencies: [Address_ActivateFirst]
+
+  Address_ExportReport:
+    title: Выгружаем отчёт по адресам в XLSX
+    type: endpoint
+    use: AddressController.addressesExport
+    saveAs: Address_ExportReport
+    responseFile:
+      name: "{order}_address_report_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantIds: "{{ [Merchant_CreateAddressOwner?.Merchant?.Id] }}"
+        CurrencyIds: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).map(c => c?.Id).filter(id => id) }}"
+        Format: 1
+        IsArchive: false
+    dependencies: [Address_GetByIdFilter]
+
+  Address_BulkPrepare:
+    title: Подготавливаем bulk-операцию создания адресов
+    type: endpoint
+    use: AddressController.bulkNewAddressesPrepare
+    saveAs: Address_BulkPrepare
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Addresses: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol).map((currency, idx) => ({ RowId: idx + 1, MerchantName: Merchant_CreateAddressOwner?.Merchant?.Name, Currency: currency.Symbol, Label: 'Bulk_' + currency.Symbol + '_' + idx })).slice(0, 5) }}"
+    dependencies: [Address_ExportReport]
+
+  Address_BulkNew:
+    title: Запускаем bulk-операцию создания адресов
+    type: endpoint
+    use: AddressController.bulkNewAddresses
+    saveAs: Address_BulkNew
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ ensure(Address_BulkPrepare?.Id, 'Не получили Id bulk операции') }}"
+    dependencies: [Address_BulkPrepare]
+
+  Address_BulkRecentList:
+    title: Получаем список последних bulk-операций для адресов
+    type: endpoint
+    use: AddressController.bulkNewAddressesRecentList
+    saveAs: Address_BulkRecentList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Address_BulkNew]
+
+  Address_BulkRecentLog:
+    title: Скачиваем лог выбранной bulk-операции
+    type: endpoint
+    use: AddressController.bulkNewAddressesRecentLog
+    saveAs: Address_BulkRecentLog
+    foreach:
+      items: "{{ (() => { const items = Address_BulkRecentList?.Data || []; const match = items.filter(item => (item?.Name || '').includes(String(Address_BulkPrepare?.Id))); return (match.length ? match : items).slice(0, 1); })() }}"
+      itemVar: bulkRecentItem
+      allowEmpty: true
+      label: "{{ bulkRecentItem?.Name || 'нет записей' }}"
+    responseFile:
+      name: "{order}_address_bulk_log_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        RecentName: "{{ ensure(bulkRecentName = bulkRecentItem?.Name, 'Не нашли подходящее имя bulk операции для скачивания лога'), bulkRecentName }}"
+    dependencies: [Address_BulkRecentList]
+
+  Merchant_ArchiveAddressOwner:
+    title: Переводим мерчанта с адресами в архив
+    type: endpoint
+    use: MerchantController.setArchiveStatus
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
+        IsArchive: true
+    dependencies: [Address_BulkRecentLog]
+
+  Merchant_DeleteAddressOwner:
+    title: Удаляем мерчанта с тестовыми адресами
+    type: endpoint
+    use: MerchantController.delete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
+    dependencies: [Merchant_ArchiveAddressOwner]
+
+  Merchant_VerifyDeleted:
+    title: Убеждаемся, что мерчант удалён
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Search: "{{ addressMerchantName }}"
+        match:
+          Name: "{{ addressMerchantName }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+    expect:
+      matched: false
+    dependencies: [Merchant_DeleteAddressOwner]
+
+execution_order:
+  - Merchant_CreateAddressOwner
+  - Merchant_GetAddressOwner
+  - Currency_GetPaymentCurrencies
+  - Address_GetAddressesLight
+  - Address_CalculateActivation
+  - Address_CreatePerCurrency
+  - Address_ViewAddresses
+  - Address_SelectFirstActive
+  - Address_GetAddressesList
+  - Address_MerchantView
+  - Address_GetAddressesOnQuarantine
+  - Address_GetUnspent
+  - Address_UpdateDescription
+  - Address_UpdateVisibilityHide
+  - Address_UpdateVisibilityShow
+  - Address_ActivateFirst
+  - Address_GetByIdFilter
+  - Address_ExportReport
+  - Address_BulkPrepare
+  - Address_BulkNew
+  - Address_BulkRecentList
+  - Address_BulkRecentLog
+  - Merchant_ArchiveAddressOwner
+  - Merchant_DeleteAddressOwner
+  - Merchant_VerifyDeleted

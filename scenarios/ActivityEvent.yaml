@@ -5,7 +5,7 @@ steps:
   ListDarkWing:
     title: DarkWing List all
     type: endpoint
-    use: ActivityEvent.list
+    use: ActivityEventController.listDarkWing
     saveAs: ListDarkWing
     request:
       endpoint: /ListDarkWing
@@ -18,11 +18,19 @@ steps:
   WalletReport:
     title: WalletReport
     type: endpoint
-    use: ActivityEvent.list
+    use: ActivityEventController.walletReport
     request:
       endpoint: /WalletReport
       body:
-        Date: "{{ pickRandom(ListDarkWing?.ActivityEvents || [])?.Date }}"
+        # Пример фиксированной даты/времени:
+        # Date: "{{ new Date('2025-12-31T21:00:00Z').toISOString() }}"
+        # Пример рандомной даты из прошлого (последние 30 дней):
+        # Date: "{{ new Date(Date.now() - Math.floor(Math.random() * 30) * 24 * 60 * 60 * 1000).toISOString() }}"
+        # Пример использования данных из предыдущего шага:
+        # Date:"{{ findBy(ListDarkWing?.ActivityEvents || [], { Status: 'Success' })?.Date }}"
+        # Пример использования данных за дату случайного события из ответа ListDarkWing, а при отсутствии данных подставляет текущий момент
+        # Date:"{{ pickRandom(ListDarkWing?.ActivityEvents || [])?.Date || new Date().toISOString() }}"
+        Date: "{{ new Date(Date.now() - Math.floor(Math.random() * 30) * 24 * 60 * 60 * 1000).toISOString() }}"
         Token: "{{sessionToken}}"
     dependencies: []
 
