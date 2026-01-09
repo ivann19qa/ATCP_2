@@ -64,18 +64,6 @@ class BillingController extends BaseController {
     // --- Payment Address Methods ---
 
     /**
-     * Get all payment addresses for top-up (POST /Billing/GetPaymentAddresses).
-     * @param {object} payload - Object with Token.
-     * @returns {object} API response.
-     */
-    async getPaymentAddresses(payload) {
-        if (!payload?.Token) throw new Error('Token is required.');
-        const result = await this.post('GetPaymentAddresses', payload);
-        this.saveArtifact('getPaymentAddresses', result, 'list');
-        return result;
-    }
-
-    /**
      * Get a payment address for the selected currency and product (POST /Billing/GetPaymentAddress).
      * @param {object} payload - Object with Currency, ProductType, ProductId, and Token.
      * @returns {object} API response.

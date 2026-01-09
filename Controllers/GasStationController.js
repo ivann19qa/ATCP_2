@@ -38,19 +38,6 @@ class GasStationController extends BaseController {
     }
 
     /**
-     * Retrieves a list of GasStations (POST /GasStation/List).
-     * @param {object} payload - Object with Token.
-     * @returns {object} API response.
-     */
-    async list(payload) {
-        if (!payload?.Token) throw new Error('Token is required');
-        
-        const result = await this.post('List', payload);
-        this.saveArtifact('list', result, 'list');
-        return result;
-    }
-
-    /**
      * Edits a GasStation (POST /GasStation/Edit).
      * @param {object} payload - Object with Id, Name, and Token.
      * @returns {object} API response.
