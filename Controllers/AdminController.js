@@ -54,10 +54,6 @@ class AdminController extends BaseController {
         }
     }
 
-    async getQuotes(payload) {
-        return this.post('Cryptocurrency/GetQuotes', payload); 
-    }
-
     // ===============================================
     // --- Методы управления пользователями (CRUD) ---
     // ===============================================
