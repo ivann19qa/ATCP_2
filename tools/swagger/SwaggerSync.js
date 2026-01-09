@@ -6,30 +6,34 @@ import { scanControllers } from './ControllerScanner.js';
 import { diffSwaggerWithControllers } from './SwaggerDiff.js';
 
 const FIX_MODE = process.argv.includes('--fix');
-const STRICT_MODE = process.argv.includes('--strict') || FIX_MODE;
+const STRICT_MODE = process.argv.includes('--strict');
 const BACKUP_MODE = process.argv.includes('--backup');
+const DEBUG_MODE = process.argv.includes('--debug');
+const REMOVE_MODE = FIX_MODE; 
+
 const BACKUP_DIR = path.join(process.cwd(), 'artifacts/backups');
 
 const sleep = promisify(setTimeout);
 
-// Правила исправления известных опечаток в Swagger
-const ACTION_NAME_MAPPING = {
-    'BulkNewAdresses': 'BulkNewAddresses',
-    'BulkNewAdressesPrepare': 'BulkNewAddressesPrepare',
-    'BulklWithdrawal': 'BulkWithdrawal'
-};
-
 export async function run() {
+    if (DEBUG_MODE) {
+        console.log('[DEBUG] INIT: Mode active, args:', process.argv.slice(2).join(' '));
+    }
+
     console.log('\n>>> Swagger Sync - Controller Check');
     console.log('========================================');
-    // Удалено упоминание (PURGE) в режиме
-    console.log(`Mode: ${FIX_MODE ? 'FIX' : 'CHECK'}${STRICT_MODE ? ' (STRICT)' : ''}${BACKUP_MODE ? ' (BACKUP)' : ''}`);
+
+    const modeString = FIX_MODE ? 'FIX (Add/Update + REMOVE)' : 'CHECK';
+    console.log(`Mode: ${modeString}${STRICT_MODE ? ' (STRICT)' : ''}${BACKUP_MODE ? ' (BACKUP)' : ''}${DEBUG_MODE ? ' (DEBUG)' : ''}`);
 
     const swagger = await loadSwagger();
-    const swaggerPaths = swagger?.raw?.paths || swagger?.swagger?.paths;
+    // Извлекаем полный объект Swagger для передачи в resolveRef
+    const fullSwaggerObj = swagger.swagger || swagger.raw || swagger; 
+    const swaggerPaths = fullSwaggerObj.paths;
     
     if (!swaggerPaths) {
         console.error('[ERROR] Invalid Swagger data - no paths found');
+        return;
     }
 
     console.log(`[Swagger] Loaded: ${Object.keys(swaggerPaths).length} paths`);
@@ -45,14 +49,14 @@ export async function run() {
 
     const { report } = diffSwaggerWithControllers({
         swagger: swaggerPaths,
+        fullSwagger: fullSwaggerObj,
         controllers
     });
-
+    
     console.log('\n===========================================');
     console.log('CONTROLLER CHANGES');
     console.log('===========================================');
 
-    // === ОТСУТСТВУЮЩИЕ КОНТРОЛЛЕРЫ ===
     const missingControllers = new Set(
         report.new.filter(i => i.action === '**CONTROLLER_MISSING**').map(i => i.controller)
     );
@@ -64,7 +68,7 @@ export async function run() {
         if (FIX_MODE && !STRICT_MODE) {
             console.log('\n[WARNING] Creating new controllers from Swagger (business logic will be missing!)');
             for (const ctrlName of missingControllers) {
-                await createControllerFromSwagger(ctrlName, swaggerPaths);
+                await createControllerFromSwagger(ctrlName, swaggerPaths, fullSwaggerObj); 
                 console.log(`[CREATE] ${ctrlName}Controller.js`);
                 await sleep(200);
             }
@@ -76,7 +80,6 @@ export async function run() {
         }
     }
 
-    // === НОВЫЕ МЕТОДЫ ===
     const newMethods = report.new.filter(i => !i.isNewController);
     if (newMethods.length > 0) {
         console.log(`\nNEW METHODS: ${newMethods.length}\n`);
@@ -96,11 +99,10 @@ export async function run() {
         }
 
         if (FIX_MODE) {
-            await addMissingMethods(grouped, controllers, swaggerPaths);
+            await addMissingMethods(grouped, controllers, swaggerPaths, fullSwaggerObj); 
         }
     }
 
-    // === УДАЛЕННЫЕ МЕТОДЫ (ТОЛЬКО ЛОГИРОВАНИЕ) ===
     if (report.removed.length > 0) {
         console.log(`\nREMOVED METHODS: ${report.removed.length}\n`);
         const grouped = {};
@@ -112,13 +114,20 @@ export async function run() {
             console.log(`${controller}Controller:`);
             actions.forEach(action => console.log(`    - ${action}`));
         }
-        console.log('\n[NOTE] Method removal is permanently disabled.');
+
+        if (REMOVE_MODE) { 
+            console.log('\n[WARNING] Removing methods from controller files...');
+            for (const [controllerName, actions] of Object.entries(grouped)) {
+                await removeMethodsFromController(controllerName, actions);
+            }
+        } else {
+            console.log('\n[NOTE] Method removal is disabled. Use --fix to enable removal.');
+        }
     }
-    // ===========================================
 
     console.log('\n--- Statistics ---');
     console.log(`New: ${report.stats.new}`);
-    console.log(`Changed: ${report.stats.changed}`);
+    console.log(`Changed: 0 (Manual update logic removed)`); 
     console.log(`Removed: ${report.removed.length}`);
 
     const reportPath = path.join(process.cwd(), 'artifacts/common/swagger-sync-report.json');
@@ -127,7 +136,7 @@ export async function run() {
     console.log(`\nReport saved: ${reportPath}`);
 
     if (FIX_MODE && newMethods.length > 0) {
-        console.log('\n[IMPORTANT] Review the changes and test thoroughly!');
+        console.log('\n[IMPORTANT] Review the newly added changes and test thoroughly!');
     }
 
     console.log('\n===========================================');
@@ -135,8 +144,48 @@ export async function run() {
     console.log('===========================================');
 }
 
-// === Создание нового контроллера из Swagger (с валидацией) ===
-async function createControllerFromSwagger(controllerName, swaggerPaths) {
+function generateMethodCode(controllerName, action, httpMethod, description, validationFields) {
+    const methodName = action.charAt(0).toLowerCase() + action.slice(1);
+    
+    // Формирование JSDoc
+    const requiredNames = validationFields.join(', ');
+    const paramText = validationFields.length > 0 
+        ? `Object with required fields: ${requiredNames}` 
+        : 'Request payload (optional or bodyless)';
+        
+    let jsDoc = `
+    /**
+     * ${description} (${httpMethod.toUpperCase()} /${controllerName}/${action})
+     * @param {object} payload - ${paramText}
+     * @returns {object} API response
+     */`;
+
+    // Логика Валидации
+    const validationChecks = validationFields.map(field => 
+        `!payload?.${field}`
+    );
+    const validationErrors = validationFields;
+    
+    let validationCode = '';
+    if (validationChecks.length > 0) {
+        const validationConditions = validationChecks.join(' || ');
+        const errorMessage = validationErrors.join(', ') + (validationErrors.length > 1 ? ' are required.' : ' is required.');
+
+        validationCode = `\n\t\tif (${validationConditions}) {\n\t\t\tthrow new Error('${errorMessage}');\n\t\t}`;
+    }
+    
+    // Логика saveArtifact
+    const artifactKey = validationFields.includes('Id') || validationFields.includes('Name') ? 'id_or_name' : 'auto';
+
+    return `${jsDoc}
+    async ${methodName}(payload) {${validationCode}
+        const result = await this.${httpMethod.toLowerCase()}('${action}', payload);
+        this.saveArtifact('${methodName}', result, '${artifactKey}');
+        return result;
+    }`;
+}
+
+async function createControllerFromSwagger(controllerName, swaggerPaths, fullSwagger) {
     const controllersDir = path.resolve(process.cwd(), 'Controllers');
     const filePath = path.join(controllersDir, `${controllerName}Controller.js`);
 
@@ -146,47 +195,20 @@ async function createControllerFromSwagger(controllerName, swaggerPaths) {
         if (ctrl !== controllerName) continue;
         
         for (const [httpMethod, def] of Object.entries(methods)) {
-            const fixedAction = ACTION_NAME_MAPPING[action] || action;
+            const fixedAction = action;
+            const validationFields = extractRequiredFieldsFromDef(def, httpMethod.toLowerCase(), ctrl, fixedAction, fullSwagger); 
+
             actions.push({
                 action: fixedAction,
                 httpMethod,
                 description: def.summary || def.description || 'AUTO-GENERATED',
-                requiredFields: extractRequiredFieldsFromDef(def)
+                validationFields: validationFields
             });
         }
     }
 
-    const methodsCode = actions.map(({ action, httpMethod, description, requiredFields }) => {
-        const methodName = action.charAt(0).toLowerCase() + action.slice(1);
-        
-        // --- Логика Валидации: Проверяем только обязательные поля И исключаем PinCode ---
-        const requiredCheckFields = requiredFields.filter(f => f !== 'PinCode');
-        
-        let validationConditions = requiredCheckFields
-            .map(f => `!payload?.${f}`)
-            .join(' || ');
-
-        const requiredNames = requiredFields.join(', ');
-        
-        let validationCode = '';
-        if (validationConditions) {
-            validationCode = `\n\t\tif (${validationConditions}) {\n\t\t\tthrow new Error('${requiredCheckFields.join(', ')} are required.');\n\t\t}`;
-        }
-            
-        // --- Логика saveArtifact: Упрощение ключа артефакта ---
-        const artifactKey = requiredFields.includes('Id') || requiredFields.includes('Name') ? 'id_or_name' : 'list_or_status';
-
-        return `
-    /**
-     * ${description} (POST /${controllerName}/${action})
-     * @param {object} payload - Object with ${requiredNames || 'Token'}
-     * @returns {object} API response
-     */
-    async ${methodName}(payload) {${validationCode}
-        const result = await this.${httpMethod.toLowerCase()}('${action}', payload);
-        this.saveArtifact('${methodName}', result, '${artifactKey}');
-        return result;
-    }`;
+    const methodsCode = actions.map(({ action, httpMethod, description, validationFields }) => {
+        return generateMethodCode(controllerName, action, httpMethod, description, validationFields);
     }).join('\n');
 
     const template = `import BaseController from './BaseController.js';
@@ -196,18 +218,18 @@ export class ${controllerName}Controller extends BaseController {
 
     constructor() {
         super();
-    }${methodsCode}
+    }
+${methodsCode}
 }
 
 export default new ${controllerName}Controller();
 `;
 
     await fs.mkdir(controllersDir, { recursive: true });
-    await fs.writeFile(filePath, template.trim(), 'utf8');
+    await fs.writeFile(filePath, template.trim() + '\n', 'utf8');
 }
 
-// === Добавление новых методов в существующие контроллеры ===
-async function addMissingMethods(grouped, controllers, swaggerPaths) {
+async function addMissingMethods(grouped, controllers, swaggerPaths, fullSwagger) {
     for (const [controllerName, items] of Object.entries(grouped)) {
         const ctrl = controllers[controllerName];
         if (!ctrl) {
@@ -215,7 +237,6 @@ async function addMissingMethods(grouped, controllers, swaggerPaths) {
             continue;
         }
 
-        // Создаем бэкап перед изменениями
         if (BACKUP_MODE) {
             await createBackup(ctrl.filePath);
         }
@@ -224,7 +245,7 @@ async function addMissingMethods(grouped, controllers, swaggerPaths) {
         let addedCount = 0;
 
         for (const item of items) {
-            const action = ACTION_NAME_MAPPING[item.action] || item.action;
+            const action = item.action;
             const methodName = action.charAt(0).toLowerCase() + action.slice(1);
             
             const methodExists = new RegExp(`async\\s+${methodName}\\s*\\(`).test(content);
@@ -239,36 +260,9 @@ async function addMissingMethods(grouped, controllers, swaggerPaths) {
             const httpMethod = Object.keys(swaggerEndpoint)[0];
             const def = swaggerEndpoint[httpMethod];
             const description = def.summary || def.description || 'AUTO-GENERATED';
-            const requiredFields = extractRequiredFieldsFromDef(def);
-
-            // --- Логика Валидации ---
-            const requiredCheckFields = requiredFields.filter(f => f !== 'PinCode');
             
-            let validationConditions = requiredCheckFields
-                .map(f => `!payload?.${f}`)
-                .join(' || ');
-
-            const requiredNames = requiredFields.join(', ');
-
-            let validationCode = '';
-            if (validationConditions) {
-                validationCode = `\n\t\tif (${validationConditions}) {\n\t\t\tthrow new Error('${requiredCheckFields.join(', ')} are required.');\n\t\t}`;
-            }
-
-            // --- Логика saveArtifact ---
-            const artifactKey = requiredFields.includes('Id') || requiredFields.includes('Name') ? 'id_or_name' : 'list_or_status';
-            
-            const methodCode = `
-    /**
-     * ${description} (POST /${controllerName}/${action})
-     * @param {object} payload - Object with ${requiredNames || 'Token'}
-     * @returns {object} API response
-     */
-    async ${methodName}(payload) {${validationCode}
-        const result = await this.${httpMethod.toLowerCase()}('${action}', payload);
-        this.saveArtifact('${methodName}', result, '${artifactKey}');
-        return result;
-    }`;
+            const validationFields = extractRequiredFieldsFromDef(def, httpMethod.toLowerCase(), controllerName, action, fullSwagger); 
+            const methodCode = generateMethodCode(controllerName, action, httpMethod, description, validationFields);
 
             const lastBraceIndex = content.lastIndexOf('}');
             if (lastBraceIndex === -1) {
@@ -276,21 +270,129 @@ async function addMissingMethods(grouped, controllers, swaggerPaths) {
                 continue;
             }
 
-            content = content.slice(0, lastBraceIndex) + methodCode + '\n' + content.slice(lastBraceIndex);
+            // Вставляем метод с разделителями, чтобы избежать склеивания
+            content = content.slice(0, lastBraceIndex) + '\n' + methodCode + '\n' + content.slice(lastBraceIndex);
             addedCount++;
             ctrl.apiActions.add(action);
             console.log(`[ADD] ${controllerName}.${methodName}()`);
         }
 
         if (addedCount > 0) {
-            await fs.writeFile(ctrl.filePath, content, 'utf8');
+            
+            // Удаляем все множественные пустые строки
+            content = content.replace(/\n{3,}/g, '\n\n');
+            
+            // Удаляем лишние пустые строки перед экспортом
+            content = content.replace(/}\n{2,}export default/s, '}\n\nexport default');
+            
+            // Убеждаемся, что файл заканчивается одной новой строкой
+            await fs.writeFile(ctrl.filePath, content.trim() + '\n', 'utf8');
             ctrl.source = content;
             console.log(`[UPDATE] ${controllerName}Controller: ${addedCount} methods added`);
         }
     }
 }
 
-// === Создание бэкапа файла ===
+async function removeMethodsFromController(controllerName, actionsToRemove) {
+    const controllersDir = path.resolve(process.cwd(), 'Controllers');
+    const filePath = path.join(controllersDir, `${controllerName}Controller.js`);
+    
+    let content = await fs.readFile(filePath, 'utf8');
+    
+    if (BACKUP_MODE) {
+        await createBackup(filePath);
+    }
+    
+    let removedCount = 0;
+    
+    // Разбиваем на строки для точного удаления
+    const lines = content.split('\n');
+    
+    for (const action of actionsToRemove) {
+        const methodName = action.charAt(0).toLowerCase() + action.slice(1);
+        
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            
+            // Нашли сигнатуру метода
+            if (line.trim().startsWith(`async ${methodName}(`)) {
+                
+                // Ищем конец метода по скобкам (endIdx)
+                let braceCount = 0;
+                let foundOpen = false;
+                let endIdx = i;
+                
+                for (let j = i; j < lines.length; j++) {
+                    const currLine = lines[j];
+                    
+                    // Считаем скобки
+                    for (const char of currLine) {
+                        if (char === '{') {
+                            braceCount++;
+                            foundOpen = true;
+                        } else if (char === '}') {
+                            braceCount--;
+                        }
+                    }
+                    
+                    if (foundOpen && braceCount === 0) {
+                        endIdx = j;
+                        break;
+                    }
+                }
+                
+                // Ищем начало блока (JSDoc или сигнатура метода) (startIdx)
+                let startIdx = i;
+                
+                // Смотрим назад на JSDoc
+                if (i > 0 && lines[i - 1].trim() === '*/') {
+                    for (let j = i - 1; j >= 0; j--) {
+                        if (lines[j].trim().startsWith('/**')) {
+                            startIdx = j;
+                            break;
+                        }
+                    }
+                }
+                
+                const finalStartIdx = startIdx; 
+
+                // Ищем конец блока, включая все последующие пустые строки
+                let finalEndIdx = endIdx; 
+                
+                for (let j = endIdx + 1; j < lines.length; j++) {
+                    if (lines[j].trim() === '') {
+                        finalEndIdx = j;
+                    } else {
+                        break;
+                    }
+                }
+                
+                // Удаляем диапазон: от finalStartIdx до finalEndIdx включительно
+                if (endIdx >= finalStartIdx) {
+                    
+                    // Количество удаляемых элементов = (finalEndIdx - finalStartIdx) + 1
+                    const spliceCount = finalEndIdx - finalStartIdx + 1;
+                    
+                    lines.splice(finalStartIdx, spliceCount); 
+                    removedCount++;
+                    console.log(`  [REMOVE] ${controllerName}.${methodName}()`);
+                    break;
+                }
+            }
+        }
+    }
+    
+    // Собираем строки обратно
+    content = lines.join('\n');
+    
+    // Удаляем лишние пустые строки (более двух, оставшиеся после удаления)
+    content = content.replace(/\n{3,}/g, '\n\n');
+    
+    // Обеспечиваем наличие EOL в конце файла
+    await fs.writeFile(filePath, content.trim() + '\n', 'utf8');
+    console.log(`[UPDATE] ${controllerName}Controller: ${removedCount} methods removed`);
+}
+
 async function createBackup(filePath) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const backupName = `${path.basename(filePath)}.${timestamp}.backup`;
@@ -302,24 +404,115 @@ async function createBackup(filePath) {
     return backupPath;
 }
 
-// === Извлечение обязательных полей из Swagger ===
-function extractRequiredFieldsFromDef(def) {
-    const required = [];
-    if (def.requestBody?.content?.['application/json']?.schema) {
-        const schema = def.requestBody.content['application/json'].schema;
-        if (schema.required && Array.isArray(schema.required)) {
-            return schema.required;
-        }
-        if (schema.properties) {
-            for (const [key, prop] of Object.entries(schema.properties)) {
-                if (prop.required) required.push(key);
-            }
+function resolveRef(ref, fullSwagger) {
+    if (!ref || !fullSwagger) return null;
+    
+    // Определяем корневой объект для поиска, учитывая обертки
+    let root = fullSwagger.swagger || fullSwagger.raw || fullSwagger;
+    
+    const pathSegments = ref.replace(/^#\//, '').split('/'); 
+    let current = root;
+
+    for (const segment of pathSegments) {
+        const key = decodeURIComponent(segment);
+        if (current && current[key]) {
+            current = current[key];
+        } else {
+            return null;
         }
     }
-    return required;
+    return current;
 }
 
-// === ЗАПУСК ===
+function extractRequiredFieldsFromDef(def, httpMethod, controllerName = '', actionName = '', fullSwagger = {}) {
+    if (DEBUG_MODE) {
+        console.log(`\n[DEBUG] ENTRY: ${controllerName}/${actionName}`);
+    }
+    
+    let validationFields = [];
+    const isPostOrPut = ['post', 'put', 'patch'].includes(httpMethod);
+    
+    if (def.requestBody?.content?.['application/json']?.schema) {
+        let schema = def.requestBody.content['application/json'].schema;
+        
+        if (schema?.$ref) {
+            if (DEBUG_MODE) {
+                console.log('[DEBUG] REF:', schema.$ref);
+            }
+            const resolvedSchema = resolveRef(schema.$ref, fullSwagger);
+            if (resolvedSchema) {
+                schema = resolvedSchema;
+            } else if (DEBUG_MODE) {
+                console.log('[DEBUG] REF: Failed to resolve');
+            }
+        }
+        
+        let allProperties = schema.properties || {};
+        
+        // Обработка случая, когда схема — это сами свойства
+        if (Object.keys(allProperties).length === 0 && Object.keys(schema).length > 0) {
+            allProperties = schema;
+        } else if (schema.allOf && Array.isArray(schema.allOf)) {
+            // Обработка allOf (слияние свойств)
+            for (const item of schema.allOf) {
+                if (item.properties) {
+                    Object.assign(allProperties, item.properties);
+                } else if (!item.$ref && Object.keys(item).length > 0) {
+                    Object.assign(allProperties, item);
+                }
+            }
+        }
+        
+        const propKeys = Object.keys(allProperties).filter(key => 
+            key !== '$ref' && key !== 'type' && key !== 'format' && key !== 'description'
+        );
+        
+        // Собираем поля из массива 'required' на уровне схемы
+        if (schema.required && Array.isArray(schema.required)) {
+            validationFields.push(...schema.required);
+        }
+        
+        // Собираем обязательные поля из свойств (required: true)
+        for (const key of propKeys) {
+            const prop = allProperties[key];
+            if (prop?.required) {
+                validationFields.push(key);
+            }
+        }
+
+        if (isPostOrPut) {
+            // Token и PinCode
+            if (propKeys.includes('Token') && !validationFields.includes('Token')) {
+                validationFields.push('Token');
+            }
+            if (propKeys.includes('PinCode') && !validationFields.includes('PinCode')) {
+                validationFields.push('PinCode');
+            }
+        }
+
+        validationFields = Array.from(new Set(validationFields));
+        const customOrder = ['Token', 'PinCode', 'MerchantId', 'Currency'];
+        validationFields.sort((a, b) => {
+            const indexA = customOrder.indexOf(a);
+            const indexB = customOrder.indexOf(b);
+            
+            if (indexA === -1 && indexB === -1) return a.localeCompare(b); // Оба не специальные
+            if (indexA === -1) return 1; 
+            if (indexB === -1) return -1;
+            return indexA - indexB; // Оба специальные
+        });
+
+    } else if (DEBUG_MODE) {
+        console.log('[DEBUG] SKIP: No schema for', `${controllerName}/${actionName}`);
+    }
+    
+    if (DEBUG_MODE) {
+        console.log('[DEBUG] RESULT:', `${controllerName}/${actionName} →`, validationFields);
+    }
+    
+    return validationFields;
+}
+
 if (process.argv[1] && path.basename(process.argv[1]) === 'SwaggerSync.js') {
     run().catch(err => {
         console.error('\nFatal error:', err.message);
