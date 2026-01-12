@@ -27,6 +27,7 @@ import { writeTestResult, writeAttachment } from './allureWriter.js';
 import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
 import { saveHtmlReport } from './htmlReporter.js';
+import { formatStepTitle } from './titleFormatter.js';
 
 import { getSettings } from '../tests/common/settings.js';
 
@@ -143,12 +144,12 @@ const templateHelpers = { filterBy, pickRandom, findBy, getByPath, ensure: ensur
 const settings = getSettings();
 
 const helperReportingConfigMap =
-
   settings?.scenario?.helperReporting && typeof settings.scenario.helperReporting === 'object'
-
     ? settings.scenario.helperReporting
-
     : {};
+
+const LARGE_RESPONSE_THRESHOLD_BYTES = 1024 * 1024; // 1 MB
+const repoRoot = resolveFromRepo('.');
 
 
 
@@ -227,6 +228,180 @@ function formatTimeSegment(date) {
 function formatDateTimeStamp(date) {
 
   return `${formatDateSegment(date)}_${formatTimeSegment(date)}`;
+
+}
+
+
+
+function measureSizeInBytes(payload, { pretty = false } = {}) {
+  if (payload === undefined || payload === null) return 0;
+  try {
+    const serialized = JSON.stringify(payload, null, pretty ? 2 : 0);
+    return Buffer.byteLength(serialized, 'utf8');
+  } catch {
+    return 0;
+  }
+}
+
+function getFileSizeBytes(filePath) {
+  try {
+    const stats = fs.statSync(filePath);
+    return stats?.size ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex++;
+  }
+  let formatted = value >= 10 ? value.toFixed(1) : value.toFixed(2);
+  if (formatted.includes('.')) {
+    formatted = formatted.replace(/\.?0+$/, '');
+  }
+  formatted = formatted.replace('.', ',');
+  return `${formatted} ${units[unitIndex]}`;
+}
+
+
+function createLargeResponseAttachmentContent({ filePath, folderPath, fileSizeLabel }) {
+  const escapeHtmlInline = value =>
+    String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  const escapeForJs = value =>
+    JSON.stringify(String(value ?? '')).replace(/</g, '\\u003C').replace(/>/g, '\\u003E');
+  const folderDir = folderPath || path.dirname(filePath);
+  try {
+    const fileName = path.basename(filePath);
+    const folderPathJs = escapeForJs(folderDir);
+    const filePathJs = escapeForJs(filePath);
+    const fileSizePart = fileSizeLabel ? `&nbsp;&nbsp;${escapeHtmlInline(fileSizeLabel)}` : '';
+    return `<html><head><style>
+body { font-family: Arial, Helvetica, sans-serif; margin: 12px; font-size: 14px; line-height: 1.4; }
+.copy-btn { padding: 8px 12px; border: 1px solid #0d6efd; background: #0d6efd; color: #fff; border-radius: 4px; cursor: pointer; width: fit-content; font-size: 13px; margin-top: 10px; }
+.copy-notice { margin-top: 6px; font-size: 13px; color: #0a6; min-height: 18px; }
+</style></head><body><p>Ответ сохранён как файл-артефакт.</p><p>Файл: <strong>${escapeHtmlInline(
+      fileName
+    )}</strong>${fileSizePart}</p><p>Путь: ${escapeHtmlInline(
+      filePath
+    )}</p><button class="copy-btn" onclick="copyResponsePath()">Скопировать путь к директории</button><div id="copy-status" class="copy-notice">&nbsp;</div><script>
+function adjustFrameHeight() {
+  try {
+    const height = document.documentElement.scrollHeight + 20;
+    if (window.frameElement) {
+      window.frameElement.style.height = height + 'px';
+    }
+  } catch {}
+}
+window.addEventListener('load', adjustFrameHeight);
+const responseFolderPath = ${folderPathJs};
+const responseFilePath = ${filePathJs};
+function copyResponsePath() {
+  const target = responseFolderPath || responseFilePath;
+  if (!target) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(target).then(() => showCopyStatus('Путь скопирован: ' + target)).catch(() => fallbackCopy(target));
+  } else {
+    fallbackCopy(target);
+  }
+}
+function fallbackCopy(text) {
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textarea);
+    showCopyStatus('Путь скопирован: ' + text);
+  } catch (err) {
+    showCopyStatus('Скопируйте путь вручную: ' + text);
+  }
+}
+function showCopyStatus(message) {
+  const box = document.getElementById('copy-status');
+  if (box) box.textContent = message;
+}
+adjustFrameHeight();
+</script></body></html>`;
+  } catch (err) {
+    console.warn('[large-response] Failed to render attachment:', err?.message || err);
+    return `Response saved to: ${filePath}`;
+  }
+}
+
+
+
+function detectStatusError(response) {
+
+  if (!response || typeof response !== 'object') return null;
+
+  const hasProp = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+  const rawStatus = hasProp(response, 'Status')
+
+    ? response.Status
+
+    : hasProp(response, 'status')
+
+    ? response.status
+
+    : undefined;
+
+  const normalized = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : null;
+
+  if (normalized === 'error') {
+
+    const candidates = [
+
+      response.ErrorMessage,
+
+      response.errorMessage,
+
+      response.Message,
+
+      response.message,
+
+      response.ErrorDescription,
+
+      response.error_description,
+
+      response.Error,
+
+      response.error,
+
+    ];
+
+    const message =
+
+      candidates.find(value => typeof value === 'string' && value.trim().length > 0) ||
+
+      'API вернул Status=Error.';
+
+    return { message };
+
+  }
+
+  if (response.response && response.response !== response && typeof response.response === 'object') {
+
+    return detectStatusError(response.response);
+
+  }
+
+  return null;
 
 }
 
@@ -723,10 +898,15 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
     if (failureOccurred && !alwaysRun) {
       const orderIndex = ++stepCounter;
+      const skipTitleSource = step.title || stepName;
+      const formattedSkipTitle = formatStepTitle(skipTitleSource);
+      const skipTitleText = formattedSkipTitle.text || skipTitleSource;
+      const skipTitleHtml = formattedSkipTitle.html || skipTitleText;
       logger.warn(`[skip] ${stepName} пропущен из-за предыдущей ошибки`);
       htmlReportEntries.push({
         order: orderIndex,
-        title: step.title || stepName,
+        title: skipTitleText,
+        titleHtml: formattedSkipTitle.html || skipTitleText,
         endpoint: step.use || stepName,
         status: 'skipped',
         startedAtIso: null,
@@ -741,8 +921,8 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       if (step.title) {
         writeTestResult(
           {
-            name: step.title,
-            fullName: `${scen.scenario} / ${step.title}`,
+            name: `[${String(orderIndex).padStart(3, '0')}] ${skipTitleText}`,
+            fullName: `${scen.scenario} / ${skipTitleText}`,
             status: 'skipped',
             labels: [
               { name: 'suite', value: scen.scenario },
@@ -796,6 +976,19 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       const iterationStepName = foreachPlan ? `${stepName}[${iterationLabel}]` : stepName;
       const iterationTitle =
         step.title && foreachPlan ? `${step.title} [${iterationLabel}]` : step.title;
+
+      const iterationFileSegment = foreachPlan
+        ? `${stepName}_${sanitizeSegment(iterationLabel || `iter_${index + 1}`, `iter_${index + 1}`)}`
+        : stepName;
+      const responseArtifactPath = path.join(artifactsDir, `${iterationFileSegment}_response.json`);
+      const responseArtifactInfo = {
+        absolutePath: responseArtifactPath,
+        relativePath: path.relative(repoRoot, responseArtifactPath).replace(/\\/g, '/'),
+        folderPath: path.dirname(responseArtifactPath),
+        fileName: path.basename(responseArtifactPath),
+        sizeBytes: 0,
+        sizeLabel: '',
+      };
 
       logger.info(`[run] ${iterationStepName}`);
 
@@ -874,8 +1067,28 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
       const durationMs = Date.now() - started;
       const cleanRes = result?.response ?? result;
-      const sanitizedResponse = cleanRes !== undefined ? sanitizeForReporting(cleanRes) : cleanRes;
-      const responseForReports = sanitizedResponse ?? { error: error?.message };
+      const responseSizeBytes = measureSizeInBytes(cleanRes, { pretty: true });
+      const responseTooLarge = responseSizeBytes > LARGE_RESPONSE_THRESHOLD_BYTES;
+      const sanitizedResponse =
+        !responseTooLarge && cleanRes !== undefined ? sanitizeForReporting(cleanRes) : null;
+      const responseForReports =
+        !responseTooLarge && sanitizedResponse !== undefined
+          ? sanitizedResponse
+          : responseTooLarge
+          ? null
+          : { error: error?.message };
+      writeJson(responseArtifactPath, cleanRes ?? {});
+      const responseFileSizeBytes = getFileSizeBytes(responseArtifactPath);
+      const responseFileSizeLabel = formatBytes(responseFileSizeBytes);
+      responseArtifactInfo.sizeBytes = responseFileSizeBytes;
+      responseArtifactInfo.sizeLabel = responseFileSizeLabel;
+      if (responseTooLarge) {
+        logger.info(
+          `[response] ${iterationStepName}: response ${responseSizeBytes} bytes saved to ${responseArtifactPath}`
+        );
+      }
+      const responseLinkInfo = responseTooLarge ? responseArtifactInfo : null;
+      let forcedStepStatus = null;
       const rawErrorMessage =
         (error && (error.message || error?.response?.data?.ErrorMessage || error?.response?.data?.error)) ||
         '';
@@ -947,12 +1160,28 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         logger.info(`[download] ${iterationStepName}: ${downloadFilePath}`);
       }
 
-      const stepStatus = expectedErrorNote ? 'skipped' : error ? 'failed' : 'passed';
+      if (!error) {
+        const logicalStatus = detectStatusError(cleanRes);
+        if (logicalStatus) {
+          forcedStepStatus = 'broken';
+          expectedErrorNote = null;
+          error = new Error(logicalStatus.message);
+        }
+      }
+
+      const stepStatus =
+        forcedStepStatus || (expectedErrorNote ? 'skipped' : error ? 'failed' : 'passed');
       const controllerLabel = targetControllerLabel || ep.meta?.domain || 'Unknown';
+
+      const displayTitleSource = iterationTitle || iterationStepName;
+      const formattedTitle = formatStepTitle(displayTitleSource);
+      const resolvedTitleText = formattedTitle.text || displayTitleSource;
+      const resolvedTitleHtml = formattedTitle.html || resolvedTitleText;
 
       htmlReportEntries.push({
         order: orderIndex,
-        title: iterationTitle || stepName,
+        title: resolvedTitleText,
+        titleHtml: resolvedTitleHtml,
         endpoint: displayEndpoint,
         targetEndpoint: targetEndpointLabel,
         targetController: targetControllerLabel || null,
@@ -961,7 +1190,8 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         startedAtIso: executedAtIso,
         durationMs,
         request: requestForReports,
-        response: responseForReports,
+        response: responseTooLarge ? null : responseForReports,
+        responseLink: responseLinkInfo,
         errorMessage: expectedErrorNote || error?.message || null,
         downloadFile: downloadFilePath ? downloadFilePath.replace(/\\/g, '/') : null,
         skipReason: expectedErrorNote || null,
@@ -969,7 +1199,17 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
       if (step.title) {
         const reqAtt = writeAttachment('Request', requestForReports, 'application/json');
-        const respAtt = writeAttachment('Response', responseForReports, 'application/json');
+        const respAtt = responseTooLarge
+          ? writeAttachment(
+              'Response (large)',
+              createLargeResponseAttachmentContent({
+                filePath: responseArtifactPath,
+                folderPath: responseArtifactInfo.folderPath,
+                fileSizeLabel: responseArtifactInfo.sizeLabel,
+              }),
+              'text/html'
+            )
+          : writeAttachment('Response', responseForReports, 'application/json');
 
         const allureParameters = [
           { name: 'Порядок', value: String(orderIndex) },
@@ -989,10 +1229,14 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
           allureParameters.push({ name: 'API path', value: ep.meta.path });
         }
 
+        const orderLabel = String(orderIndex).padStart(3, '0');
+        const allureNameBase = resolvedTitleText || iterationStepName;
+        const allureName = `[${orderLabel}] ${allureNameBase}`;
+        const allureFullName = `${scen.scenario} / [${orderLabel}] ${resolvedTitleText || iterationStepName}`;
         writeTestResult(
           {
-            name: iterationTitle || step.title,
-            fullName: `${scen.scenario} / ${iterationTitle || step.title}`,
+            name: allureName,
+            fullName: allureFullName,
             status: stepStatus,
             labels: [
               { name: 'suite', value: scen.scenario },
@@ -1007,14 +1251,6 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
           { startedAt: started, durationMs, error: expectedErrorNote ? new Error(expectedErrorNote) : error }
         );
       }
-
-      const iterationFileSegment = foreachPlan
-        ? `${stepName}_${sanitizeSegment(iterationLabel || `iter_${index + 1}`, `iter_${index + 1}`)}`
-        : stepName;
-      writeJson(
-        path.join(artifactsDir, `${iterationFileSegment}_response.json`),
-        responseForReports
-      );
 
       logger.info(`[done] ${iterationStepName} (${durationMs} ms)`);
 

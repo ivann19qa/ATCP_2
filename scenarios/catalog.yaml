@@ -1,7 +1,9 @@
 # Добавляем сценарии с директории scenarios#
-scenarios/address-get1.yaml | false
 scenarios/MerchantList.yaml | false
 scenarios/MerchantLifecycle.yaml | false
 scenarios/MerchantBulkLifecycle.yaml | false
 scenarios/ActivityEvent.yaml | false
-scenarios/AddressLifecycle.yaml | true
+scenarios/AddressLifecycle.yaml | false
+scenarios/AddressAmlLifecycle.yaml | true 
+scenarios/CurrencyLifecycle.yaml | false
+scenarios/BlockchainSmoke.yaml | false

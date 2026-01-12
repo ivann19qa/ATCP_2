@@ -1,0 +1,73 @@
+scenario: Currency lifecycle
+
+variables:
+  currencySymbolsList: null
+
+steps:
+  Currency_GetList:
+    title: Получаем общий список криптовалют
+    type: endpoint
+    use: CurrencyController.get
+    saveAs: Currency_GetList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Currency_GetBlockchains:
+    title: Получаем справочник блокчейнов
+    type: endpoint
+    use: CurrencyController.getBlockchains
+    saveAs: Currency_GetBlockchains
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetList]
+
+  Currency_GetAvailableCommissions:
+    title: Узнаём доступные комиссии
+    type: endpoint
+    use: CurrencyController.getAvailableCommissions
+    saveAs: Currency_GetAvailableCommissions
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetList]
+
+  Currency_GetPaymentCurrencies:
+    title: Получаем валюты, доступные для платежей
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetAvailableCommissions]
+
+  Currency_GetCommissionsSettings:
+    title: Получаем настройки комиссий для выбранных валют
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currencies: "{{ (currencySymbolsList = (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).map(c => c?.Symbol).filter(symbol => !!symbol), ensure(currencySymbolsList?.length, 'Не удалось собрать перечень символов для запросов комиссий'), currencySymbolsList.slice(0, 5)) }}"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Currency_GetQuotes:
+    title: Запрашиваем актуальные котировки
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+execution_order:
+  - Currency_GetList
+  - Currency_GetBlockchains
+  - Currency_GetAvailableCommissions
+  - Currency_GetPaymentCurrencies
+  - Currency_GetCommissionsSettings
+  - Currency_GetQuotes

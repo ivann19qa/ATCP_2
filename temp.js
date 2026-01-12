@@ -1,0 +1,21 @@
+const fs = require('fs');
+const data = JSON.parse(fs.readFileSync('artifacts/users/user/controllerRuns/Address AML lifecycle_2026-01-12T22-47-06-753Z/Address_FindLegacyAddress_response.json','utf8'));
+const items = data.Items || [];
+const MerchantId = 999999;
+const today = new Date();
+const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+const existing = items.filter(item => {
+  if (!item) return false;
+  if (!item.Address || !item.CurrencySymbol) return false;
+  if (item.MerchantId === MerchantId) return false;
+  const createdAt = item.Created ? new Date(item.Created) : null;
+  if (!createdAt || !(createdAt < start)) return false;
+  const balanceUsd = Number(item.BalanceUSD ?? item.BalanceUsd ?? 0);
+  if (!(balanceUsd > 0)) return false;
+  const lastCheckDate = item.LastCheckDate ? new Date(item.LastCheckDate) : null;
+  const isOutdated = !item.IsActualAml || (lastCheckDate && (today - lastCheckDate) / (1000 * 60 * 60 * 24) > 30);
+  if (!isOutdated) return false;
+  return true;
+});
+console.log('found', existing.length);
+console.log(existing.slice(0,3));

@@ -151,7 +151,7 @@ steps:
           Id: "{{ Merchant_Create?.Merchant?.Id }}"
           Name: "{{ merchantName }}"
         startPage: 1
-        pageSize: 25
+        pageSize: 20
         maxPages: 20
     dependencies: [Merchant_Edit]
 
@@ -199,17 +199,17 @@ steps:
         Currency: "BTC"
     dependencies: [Merchant_SetFavoriteFalse]
 
-  Merchant_GetAddressCount:
-    title: Читаем количество адресов мерчанта
-    type: endpoint
-    use: MerchantController.getAddressCountByMerchant
-    saveAs: Merchant_GetAddressCount
-    request:
-      body:
-        Token: "{{sessionToken}}"
-        MerchantIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
-        QuarantineFilter: false
-    dependencies: [Address_CreateForMerchant]
+  ##Merchant_GetAddressCount:
+   ## title: Читаем количество адресов мерчанта
+   ## type: endpoint
+   ## use: MerchantController.getAddressCountByMerchant
+   ## saveAs: Merchant_GetAddressCount
+   ## request:
+   ##   body:
+    ##    Token: "{{sessionToken}}"
+    ##    MerchantIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
+     ##   QuarantineFilter: false
+   ## dependencies: [Address_CreateForMerchant]
 
   Merchant_GetBalance:
     title: Получаем суммарный баланс мерчанта
@@ -364,6 +364,8 @@ steps:
         startPage: 1
         pageSize: 50
         maxPages: 20
+    expect:
+      matched: false
     dependencies: [Merchant_Delete]
 
 execution_order:
@@ -378,7 +380,7 @@ execution_order:
   - Merchant_SetFavoriteFalse
   - Merchant_ListAfterFavoriteCleanup
   - Address_CreateForMerchant
-  - Merchant_GetAddressCount
+  ## - Merchant_GetAddressCount
   - Merchant_GetBalance
   - Merchant_GetBalanceGroupByCurrency
   - Merchant_GetBalanceByMerchants

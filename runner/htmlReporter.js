@@ -3,7 +3,7 @@ import path from 'path';
 import { resolveFromRepo } from '../lib/common/env.js';
 import { getSettings } from '../tests/common/settings.js';
 
-const DEFAULT_TEMPLATE = 'reports/test_report_{date}.html';
+const DEFAULT_TEMPLATE = 'reports/{scenario}_{date}.html';
 const STATUS_ORDER = ['passed', 'failed', 'skipped', 'broken'];
 
 function sanitizeUserScope(value) {
@@ -12,12 +12,21 @@ function sanitizeUserScope(value) {
   return cleaned || 'session';
 }
 
+function sanitizeScenarioName(value) {
+  const raw = String(value || 'scenario').trim();
+  if (!raw) return 'scenario';
+  const collapsed = raw.replace(/\s+/g, '');
+  const cleaned = collapsed.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/_+/g, '_');
+  return cleaned || 'scenario';
+}
+
 function formatDate(date) {
   return date.toISOString().slice(0, 10);
 }
 
 function formatTime(date) {
-  return date.toISOString().slice(11, 16).replace(':', '-');
+  // Включаем секунды и миллисекунды, чтобы имена файлов были уникальными даже при частых запусках
+  return date.toISOString().slice(11, 23).replace(/[:.]/g, '-');
 }
 
 function formatDateTimeStamp(date) {
@@ -56,6 +65,53 @@ function formatDuration(milliseconds) {
   return `${(milliseconds / 1000).toFixed(2)} с`;
 }
 
+function resolveResponseAbsolutePath(info) {
+  if (!info) return null;
+  if (info.absolutePath && path.isAbsolute(info.absolutePath)) return info.absolutePath;
+  if (info.absolutePath) return path.resolve(info.absolutePath);
+  if (info.relativePath) return resolveFromRepo(info.relativePath);
+  return null;
+}
+
+function renderResponseLink(linkInfo, inline = false) {
+  const absolutePath = resolveResponseAbsolutePath(linkInfo);
+  if (!absolutePath) return '';
+  let folderPath = linkInfo?.folderPath || path.dirname(absolutePath);
+  if (folderPath && !path.isAbsolute(folderPath)) {
+    folderPath = resolveFromRepo(folderPath);
+  }
+  const fileName = linkInfo?.fileName || path.basename(absolutePath);
+  const sizeLabel = linkInfo?.sizeLabel ? String(linkInfo.sizeLabel) : '';
+  const sizeSegment = sizeLabel
+    ? `&nbsp;&nbsp;<span class="response-artifact-size">${escapeHtml(sizeLabel)}</span>`
+    : '';
+  const containerClass = inline ? 'response-artifact-inline' : 'response-artifact-block';
+  const copyTarget = folderPath || absolutePath;
+  const blockContent = `
+    <div class="${containerClass}">
+      <p>Ответ сохранён как файл-артефакт.</p>
+      <p>Файл: <strong>${escapeHtml(fileName)}</strong>${sizeSegment}</p>
+      <p>Путь: ${escapeHtml(absolutePath)}</p>
+      <button type="button"
+        class="response-copy-button"
+        data-copy-path="${escapeHtml(copyTarget)}"
+        onclick="return copyResponseArtifact(event);">
+        Скопировать путь к директории
+      </button>
+      <span class="response-copy-notice"></span>
+    </div>
+  `;
+  if (inline) {
+    return blockContent;
+  }
+  return `
+    <details class="response-artifact-details">
+      <summary>Ответ</summary>
+      ${blockContent}
+    </details>
+  `;
+}
+
 function buildDetailsBlock(label, data) {
   if (data === undefined || data === null || data === '') return '';
   return `
@@ -77,7 +133,12 @@ function renderHierarchy(entries, includeDetails) {
         ? `<div class="error">Ошибка: ${escapeHtml(entry.errorMessage)}</div>`
         : '';
       const requestBlock = includeDetails ? buildDetailsBlock('Запрос', entry.request) : '';
-      const responseBlock = includeDetails ? buildDetailsBlock('Ответ', entry.response) : '';
+      const responseBlock = entry.responseLink
+        ? renderResponseLink(entry.responseLink)
+        : includeDetails
+        ? buildDetailsBlock('Ответ', entry.response)
+        : '';
+      const titleHtml = entry.titleHtml || escapeHtml(entry.title);
       const endpointLabel = entry.endpoint || 'n/a';
       const endpointCombined = entry.targetEndpoint
         ? `${endpointLabel} -> ${entry.targetEndpoint}`
@@ -93,7 +154,7 @@ function renderHierarchy(entries, includeDetails) {
         <article class="step-card ${statusClass}">
           <header>
             <span class="order">#${entry.order}</span>
-            <span class="title">${escapeHtml(entry.title)}</span>
+             <span class="title">${titleHtml}</span>
             <span class="status">${escapeHtml(entry.status.toUpperCase())}</span>
           </header>
           <div class="meta">
@@ -120,8 +181,12 @@ function renderTable(entries, includeDetails) {
   const rows = entries
     .map(entry => {
       const statusClass = `status-${entry.status}`;
+      const titleHtml = entry.titleHtml || escapeHtml(entry.title);
+      const responseDetailsBlock = entry.responseLink
+        ? renderResponseLink(entry.responseLink, true)
+        : buildDetailsBlock('Ответ', entry.response);
       const detailsCell = includeDetails
-        ? `<td>${buildDetailsBlock('Запрос', entry.request)}${buildDetailsBlock('Ответ', entry.response)}</td>`
+        ? `<td>${buildDetailsBlock('Запрос', entry.request)}${responseDetailsBlock}</td>`
         : '';
       const errorCell = entry.errorMessage ? escapeHtml(entry.errorMessage) : '';
       const endpointLabel = entry.endpoint || 'n/a';
@@ -130,11 +195,14 @@ function renderTable(entries, includeDetails) {
         : endpointLabel;
       const controllerCell = entry.targetController ? escapeHtml(entry.targetController) : '';
       const pathCell = entry.targetPath ? escapeHtml(entry.targetPath) : '';
-      const downloadCell = entry.downloadFile ? escapeHtml(entry.downloadFile) : '';
+      const downloadParts = [];
+      if (entry.downloadFile) downloadParts.push(`<span>${escapeHtml(entry.downloadFile)}</span>`);
+      if (entry.responseLink) downloadParts.push(renderResponseLink(entry.responseLink, true));
+      const downloadCell = downloadParts.join('<br/>');
       return `
         <tr class="${statusClass}">
           <td>#${entry.order}</td>
-          <td>${escapeHtml(entry.title)}</td>
+          <td>${titleHtml}</td>
           <td>${escapeHtml(endpointCombined)}</td>
           <td>${controllerCell}</td>
           <td>${pathCell}</td>
@@ -221,15 +289,43 @@ function buildHtml({ scenarioName, entries, startedAt, finishedAt, userScope, in
     .step-card.status-passed .status { background: #d4edda; color: #155724; }
     .step-card.status-failed .status { background: #f8d7da; color: #721c24; }
     .step-card.status-skipped .status { background: #fff3cd; color: #856404; }
+    .step-card.status-broken .status { background: #f5c6cb; color: #721c24; }
     .step-card .meta { gap: 8px; font-size: 13px; margin-bottom: 8px; }
     .step-card details { margin-top: 6px; }
     .step-card pre { background: #f1f3f5; padding: 8px; border-radius: 4px; overflow-x: auto; }
     .error { color: #c0392b; font-weight: 600; }
+    .response-artifact-block, .response-artifact-inline {
+      margin-top: 6px;
+      font-size: 13px;
+      background: #f8f9fa;
+      border: 1px solid #dee2e6;
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .response-artifact-inline { display: block; margin-top: 6px; }
+    .response-artifact-details { margin-top: 6px; }
+    .response-artifact-details summary { cursor: pointer; font-weight: 600; }
+    .response-artifact-block p,
+    .response-artifact-inline p { margin: 4px 0; }
+    .response-artifact-size { color: #495057; font-weight: 500; }
+    .response-copy-button {
+      margin-top: 8px;
+      padding: 6px 12px;
+      border: 1px solid #0d6efd;
+      background: #0d6efd;
+      color: #fff;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .response-copy-button:focus { outline: none; box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.3); }
+    .response-copy-notice { display: block; margin-top: 6px; font-size: 12px; color: #155724; min-height: 18px; }
     .steps-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; }
     .steps-table th, .steps-table td { padding: 8px 10px; border-bottom: 1px solid #dee2e6; text-align: left; vertical-align: top; }
     .steps-table tr.status-failed { background: #f8d7da; }
     .steps-table tr.status-passed { background: #d4edda; }
     .steps-table tr.status-skipped { background: #fff3cd; }
+    .steps-table tr.status-broken { background: #f5c6cb; }
     .steps-table pre { margin: 0; }
     .empty { font-style: italic; color: #6c757d; }
   </style>
@@ -249,6 +345,57 @@ function buildHtml({ scenarioName, entries, startedAt, finishedAt, userScope, in
     </div>
   </header>
   ${content}
+  <script>
+    function copyTextToClipboard(text) {
+      if (!text) return Promise.reject();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      }
+      return fallbackCopy(text);
+    }
+    function fallbackCopy(text) {
+      return new Promise((resolve, reject) => {
+        try {
+          const textarea = document.createElement('textarea');
+          textarea.value = text;
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.focus();
+          textarea.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(textarea);
+          if (ok) resolve();
+          else reject();
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }
+    function showCopyNotice(container, text) {
+      if (!container) return;
+      let notice = container.querySelector('.response-copy-notice');
+      if (!notice) {
+        notice = document.createElement('span');
+        notice.className = 'response-copy-notice';
+        container.appendChild(notice);
+      }
+      notice.textContent = 'Путь скопирован: ' + text;
+    }
+    function copyResponseArtifact(event) {
+      event.preventDefault();
+      const button = event.currentTarget;
+      if (!button) return false;
+      const targetText = button.getAttribute('data-copy-path') || '';
+      if (!targetText) return false;
+      const noticeContainer =
+        button.closest('.response-artifact-block') || button.closest('.response-artifact-inline');
+      copyTextToClipboard(targetText)
+        .then(() => showCopyNotice(noticeContainer, targetText))
+        .catch(() => showCopyNotice(noticeContainer, targetText));
+      return false;
+    }
+  </script>
 </body>
 </html>`;
 }
@@ -264,12 +411,13 @@ export function saveHtmlReport({ scenarioName, entries, startedAt, finishedAt, u
   const now = finishedAt ? new Date(finishedAt) : new Date();
   const template = (htmlCfg.outputPath || DEFAULT_TEMPLATE).trim() || DEFAULT_TEMPLATE;
 
+  const scenarioSegment = sanitizeScenarioName(scenarioName);
   const placeholders = {
     date: formatDate(now),
     time: formatTime(now),
     datetime: formatDateTimeStamp(now),
     date_time: formatDateTimeStamp(now),
-    scenario: (scenarioName || 'scenario').replace(/\s+/g, '_').toLowerCase(),
+    scenario: scenarioSegment,
     user: sanitizedUser,
     user_session: sanitizedUser,
   };

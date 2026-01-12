@@ -1,0 +1,406 @@
+scenario: Address AML lifecycle
+
+variables:
+  addressMerchantName: null
+  addressMerchantLabel: null
+  amlAddressTargets: null
+  amlRecentCheckItem: null
+  amlHistoryFrom: null
+  amlHistoryTo: null
+  amlLegacyAddress: null
+
+steps:
+  Merchant_CreateAmlOwner:
+    title: Создаем мерчанта для AML-проверок адресов
+    type: endpoint
+    use: MerchantController.create
+    saveAs: Merchant_CreateAmlOwner
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Name: "{{ addressMerchantName = addressMerchantName || ('AddressAuto_' + Date.now()) }}"
+        Label: "{{ addressMerchantLabel = addressMerchantLabel || ('AddressAutoLabel_' + Date.now()) }}"
+        IsReusableMode: false
+        PublicWithdrawalAllowed: false
+        PublicWithdrawalIPs: "10.1.0.1"
+        IsReviewPublicApi: false
+        CallBackLink: "https://address-aml.example/callback"
+        CallBackToken: "address-aml-token"
+        Logo: null
+        AmlAllow: true
+
+  Merchant_GetAmlOwner:
+    title: Проверяем созданного мерчанта
+    type: endpoint
+    use: MerchantController.getMerchant
+    saveAs: Merchant_GetAmlOwner
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
+    dependencies: [Merchant_CreateAmlOwner]
+
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для создания адресов
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_GetAmlOwner]
+
+  Address_GetAddressesLight:
+    title: Получаем лёгкий список адресов по каждой валюте
+    type: endpoint
+    use: AddressController.getAddressesLight
+    saveAs: Address_GetAddressesLight
+    foreach:
+      items: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol) }}"
+      itemVar: addressCurrency
+      indexVar: addressCurrencyIndex
+      label: "{{ addressCurrency.Symbol }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CurrencyIds: "{{ [addressCurrency.Id] }}"
+        MerchantIds: "{{ [Merchant_CreateAmlOwner?.Merchant?.Id] }}"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Address_CalculateActivation:
+    title: Считаем стоимость активации адресов по валютам
+    type: endpoint
+    use: AddressController.calculateAddressActivation
+    saveAs: Address_CalculateActivation
+    foreach:
+      items: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol) }}"
+      itemVar: addressCurrency
+      indexVar: addressCurrencyIndex
+      label: "{{ addressCurrency.Symbol }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
+        Currency: "{{ addressCurrency.Symbol }}"
+    dependencies: [Address_GetAddressesLight]
+
+  Address_CreatePerCurrency:
+    title: Создаем адреса по всем валютам
+    type: endpoint
+    use: AddressController.create
+    saveAs: Address_CreatePerCurrency
+    foreach:
+      items: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol) }}"
+      itemVar: addressCurrency
+      indexVar: addressCurrencyIndex
+      label: "{{ addressCurrency.Symbol }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
+        Currency: "{{ addressCurrency.Symbol }}"
+    dependencies: [Address_CalculateActivation]
+
+  Address_VerifyInView:
+    title: Проверяем создание адресов через AddressesView
+    type: endpoint
+    use: AddressController.addressesView
+    saveAs: Address_VerifyInView
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchiveMerchant: false
+        MerchantIds: "{{ [Merchant_CreateAmlOwner?.Merchant?.Id] }}"
+        CurrencyIds: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).map(c => c?.Id).filter(id => id) }}"
+        Page: 1
+        Count: 200
+        SortField: "Created"
+        SortDirection: "DESC"
+        Search: ""
+    dependencies: [Address_CreatePerCurrency]
+
+  Address_GetAddressesList:
+    title: Получаем список адресов по метке мерчанта
+    type: endpoint
+    use: AddressController.getAddresses
+    saveAs: Address_GetAddressesList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchiveMerchant: false
+        CurrencyIds: null
+        MerchantIds: null
+        FromDate: null
+        ToDate: null
+        Page: 1
+        Count: 50
+        Search: ""
+        SortDirection: "ASC"
+        Filters: []
+        Filter:
+          SpecName: "&"
+          formattedFilter:
+            SpecName: "&"
+            MerchantLabel:
+              SpecName: "InList"
+              Source: "MerchantLabel"
+              List:
+                - "{{ addressMerchantLabel }}"
+        AmlLevelRequestTypes:
+          - 0
+          - 4
+          - 1
+          - 2
+          - 3
+    dependencies: [Address_VerifyInView]
+
+  Aml_CheckAddresses:
+    title: "Запускаем AML-проверку для каждого адреса"
+    type: endpoint
+    use: AmlController.check
+    saveAs: Aml_CheckAddresses
+    foreach:
+      items: "{{ (amlAddressTargets = (Address_VerifyInView?.Addresses || []).filter(addr => !addr?.IsGasStation && addr?.Type === 1 && addr?.CurrencySymbol && addr?.Address), ensure((amlAddressTargets || []).length > 0, 'Не найдено созданных адресов для AML-проверки.'), amlAddressTargets) }}"
+      itemVar: amlAddress
+      indexVar: amlAddressIndex
+      label: "{{ amlAddress.CurrencySymbol || ('address-' + amlAddressIndex) }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        AddressBlockchainPairs:
+          - Address: "{{ amlAddress.Address }}"
+            Blockchain: "{{ amlAddress.CurrencySymbol }}"
+    dependencies: [Address_GetAddressesList]
+
+  Aml_GetAddressAml:
+    title: "Получаем краткий AML-профиль адреса"
+    type: endpoint
+    use: AmlController.getAddressAml
+    saveAs: Aml_GetAddressAml
+    foreach:
+      items: "{{ ensure((amlAddressTargets || []).length > 0, 'Список адресов для AML пуст.'), amlAddressTargets }}"
+      itemVar: amlAddress
+      label: "{{ amlAddress.CurrencySymbol || amlAddress.Address }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Address: "{{ amlAddress.Address }}"
+        Currency: "{{ amlAddress.CurrencySymbol }}"
+    dependencies: [Aml_CheckAddresses]
+
+  Aml_AddressAmlDetails:
+    title: "Получаем детальный AML-отчет по адресу"
+    type: endpoint
+    use: AmlController.addressAmlDetails
+    saveAs: Aml_AddressAmlDetails
+    foreach:
+      items: "{{ ensure(amlAddressTargets && amlAddressTargets.length, 'Нет адресов для запроса деталей AML.'), amlAddressTargets }}"
+      itemVar: amlAddress
+      label: "{{ amlAddress.CurrencySymbol || amlAddress.Address }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Address: "{{ amlAddress.Address }}"
+        Currency: "{{ amlAddress.CurrencySymbol }}"
+    dependencies: [Aml_GetAddressAml]
+
+  Aml_History:
+    title: "Получаем историю AML-проверок для мерчанта"
+    type: endpoint
+    use: AmlController.history
+    saveAs: Aml_History
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
+        FromDate: "{{ amlHistoryFrom = amlHistoryFrom || new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ amlHistoryTo = amlHistoryTo || new Date(Date.now() + 5 * 60 * 1000).toISOString() }}"
+        Offset: 0
+        Limit: 50
+    dependencies: [Aml_AddressAmlDetails]
+
+  Aml_AmlCheckDetails:
+    title: "Проверяем детали отдельной AML-проверки"
+    type: endpoint
+    use: AmlController.amlCheckDetails
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ ensure(amlRecentCheckItem = (Aml_History?.AmlData || []).find(item => item?.MerchantName === Merchant_CreateAmlOwner?.Merchant?.Name && (amlAddressTargets || []).some(addr => addr.Address === item.Address)), 'Не нашли AML-проверку нового мерчанта.'), amlRecentCheckItem?.Id }}"
+    dependencies: [Aml_History]
+
+  Aml_AmlCheckAddressesStatuses:
+    title: "Получаем статусы AML-проверок по адресам"
+    type: endpoint
+    use: AmlController.amlCheckAddressesStatuses
+    saveAs: Aml_AmlCheckAddressesStatuses
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Addresses: "{{ ensure(amlAddressTargets && amlAddressTargets.length, 'Нет адресов для получения статусов AML.'), amlAddressTargets.map(addr => addr.Address) }}"
+        AddressBlockchainPairs: "{{ amlAddressTargets.map(addr => ({ Address: addr.Address, Blockchain: addr.CurrencySymbol })) }}"
+    dependencies: [Aml_AmlCheckDetails]
+
+  Aml_AmlChecksReport:
+    title: "Выгружаем отчет по AML-проверкам"
+    type: endpoint
+    use: AmlController.amlChecksReport
+    saveAs: Aml_AmlChecksReport
+    responseFile:
+      name: "{order}_aml_checks_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        FromDate: "{{ amlHistoryFrom || new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ amlHistoryTo || new Date(Date.now() + 5 * 60 * 1000).toISOString() }}"
+        Format: 1
+    dependencies: [Aml_AmlCheckAddressesStatuses]
+
+  Aml_CancelChecks:
+    title: "Отменяем запущенные AML-проверки"
+    type: endpoint
+    use: AmlController.cancel
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Addresses: "{{ ensure(amlAddressTargets && amlAddressTargets.length, 'Нет адресов для отмены AML-проверок.'), amlAddressTargets.map(addr => addr.Address) }}"
+        AddressBlockchainPairs: "{{ amlAddressTargets.map(addr => ({ Address: addr.Address, Blockchain: addr.CurrencySymbol })) }}"
+    dependencies: [Aml_AmlChecksReport]
+
+  Merchant_ArchiveAmlOwner:
+    title: Отправляем мерчанта в архив
+    type: endpoint
+    use: MerchantController.setArchiveStatus
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
+        IsArchive: true
+    dependencies: [Aml_CancelChecks]
+
+  Merchant_DeleteAmlOwner:
+    title: Удаляем мерчанта после проверки
+    type: endpoint
+    use: MerchantController.delete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
+    dependencies: [Merchant_ArchiveAmlOwner]
+
+  Merchant_VerifyDeleted:
+    title: Убеждаемся, что мерчант удален
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Search: "{{ addressMerchantName }}"
+        match:
+          Name: "{{ addressMerchantName }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+    expect:
+      matched: false
+    dependencies: [Merchant_DeleteAmlOwner]
+
+  Address_FindLegacyAddress:
+    title: Находим ранее созданный адрес с устаревшей AML
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_FindLegacyAddress
+    requireMatch: false
+    request:
+      body:
+        controller: "AddressController"
+        method: "getAddresses"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 100
+          Search: ""
+          SortDirection: "ASC"
+          Filters: []
+        startPage: 1
+        pageSize: 100
+        maxPages: 20
+        includeRawResponses: false
+        stopWhenFound: false
+    dependencies: [Merchant_VerifyDeleted]
+
+  Aml_CheckLegacyAddress:
+    title: "Запускаем AML для найденного ранее адреса"
+    type: endpoint
+    use: AmlController.check
+    saveAs: Aml_CheckLegacyAddress
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        AddressBlockchainPairs:
+          - Address: "{{ (ensure(amlLegacyAddress = amlLegacyAddress || (() => { const today = new Date(); const start = new Date(today.getFullYear(), today.getMonth(), today.getDate()); const existing = (Address_FindLegacyAddress?.Items || []).filter(item => { if (!item) return false; if (!item.Address || !item.CurrencySymbol) return false; if (item.MerchantId === (Merchant_CreateAmlOwner?.Merchant?.Id)) return false; const createdAt = item.Created ? new Date(item.Created) : null; if (!createdAt || !(createdAt < start)) return false; const balanceUsd = Number(item.BalanceUSD ?? item.BalanceUsd ?? 0); if (!(balanceUsd > 0)) return false; if (item.isActivated === false) return false; const amlStale = item.IsActualAml === false || item.IsActualAml === null || item.IsActualAml === undefined; if (!amlStale) return false; return true; }).sort((a,b) => new Date(a.Created || 0) - new Date(b.Created || 0)); return existing[0]; })(), 'Не найден подходящий существующий адрес с устаревшей AML-проверкой.'), amlLegacyAddress.Address) }}"
+            Blockchain: "{{ amlLegacyAddress.CurrencySymbol || amlLegacyAddress.Currency }}"
+    dependencies: [Address_FindLegacyAddress]
+
+  Aml_GetLegacyAddressInfo:
+    title: "Получаем AML-профиль найденного адреса"
+    type: endpoint
+    use: AmlController.getAddressAml
+    saveAs: Aml_GetLegacyAddressInfo
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Address: "{{ ensure(amlLegacyAddress?.Address, 'Не определён адрес для получения AML-профиля.'), amlLegacyAddress.Address }}"
+        Currency: "{{ amlLegacyAddress.CurrencySymbol || amlLegacyAddress.Currency }}"
+    dependencies: [Aml_CheckLegacyAddress]
+
+  Aml_LegacyAddressDetails:
+    title: "Получаем подробный AML-отчёт по найденному адресу"
+    type: endpoint
+    use: AmlController.addressAmlDetails
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Address: "{{ amlLegacyAddress.Address }}"
+        Currency: "{{ amlLegacyAddress.CurrencySymbol || amlLegacyAddress.Currency }}"
+    dependencies: [Aml_GetLegacyAddressInfo]
+
+execution_order:
+  - Merchant_CreateAmlOwner
+  - Merchant_GetAmlOwner
+  - Currency_GetPaymentCurrencies
+  - Address_GetAddressesLight
+  - Address_CalculateActivation
+  - Address_CreatePerCurrency
+  - Address_VerifyInView
+  - Address_GetAddressesList
+  - Aml_CheckAddresses
+  - Aml_GetAddressAml
+  - Aml_AddressAmlDetails
+  - Aml_History
+  - Aml_AmlCheckDetails
+  - Aml_AmlCheckAddressesStatuses
+  - Aml_AmlChecksReport
+  - Aml_CancelChecks
+  - Merchant_ArchiveAmlOwner
+  - Merchant_DeleteAmlOwner
+  - Merchant_VerifyDeleted
+  - Address_FindLegacyAddress
+  - Aml_CheckLegacyAddress
+  - Aml_GetLegacyAddressInfo
+  - Aml_LegacyAddressDetails

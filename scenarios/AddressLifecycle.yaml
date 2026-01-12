@@ -271,10 +271,10 @@ steps:
         PinCode: "${env:PINCODE}"
         Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для активации (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
     dependencies: [Address_UpdateVisibilityShow]
-    expect:
-      errorContains:
-        - "Plan not found"
-        - "Object reference not set"
+     expect:
+       errorContains:
+         - "Plan not found"
+         - "Object reference not set"
 
   Address_GetByIdFilter:
     title: Получаем адрес по Id через фильтр

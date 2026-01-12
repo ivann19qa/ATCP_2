@@ -15,7 +15,11 @@ function sanitizeNode(value, placeholder) {
   if (isPlainObject(value)) {
     const out = {};
     for (const [key, val] of Object.entries(value)) {
-      if (SENSITIVE_KEYS.has(key.toLowerCase())) {
+      const normalizedKey = key.toLowerCase();
+      const isSensitive =
+        SENSITIVE_KEYS.has(normalizedKey) ||
+        normalizedKey.includes('logo');
+      if (isSensitive) {
         out[key] = placeholder;
       } else {
         out[key] = sanitizeNode(val, placeholder);

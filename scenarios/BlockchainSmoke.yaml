@@ -1,0 +1,14 @@
+scenario: Blockchain smoke
+
+steps:
+  Blockchain_GetBlockchains:
+    title: Получаем список доступных блокчейнов
+    type: endpoint
+    use: BlockchainController.getBlockchains
+    saveAs: Blockchain_GetBlockchains
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+execution_order:
+  - Blockchain_GetBlockchains
