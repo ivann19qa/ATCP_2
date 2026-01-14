@@ -855,22 +855,13 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
   const cliUser = (args.user || '').trim() || null;
 
   const userScopeForReports =
-
     cliUser ||
-
     login.loginResponse?.User?.Email ||
-
     login.loginResponse?.Email ||
-
     login.loginResponse?.UserName ||
-
     envLoginEmail ||
-
     process.env.AUTO_USER_KEY ||
-
     'session';
-
-
 
   const sanitizedUserScopeValue = sanitizeUserScopeValue(userScopeForReports);
 

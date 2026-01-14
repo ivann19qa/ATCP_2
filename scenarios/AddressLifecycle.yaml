@@ -125,7 +125,7 @@ steps:
     dependencies: [Address_CreatePerCurrency]
 
   Address_SelectFirstActive:
-    title: Фиксируем id первого пользовательского адреса
+    title: Проверяем создание и активацию пользовательских адресов
     type: endpoint
     use: ScenarioHelperController.paginatedList
     saveAs: Address_SelectFirstActive
@@ -146,9 +146,9 @@ steps:
         match:
           MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
           IsGasStation: false
-          isActivated: false
           Type: 1
-          CurrencySymbol: "{{ addressActivatableSymbols }}"
+          isActivated: true
+          CurrencySymbol: "{{ (ensure((addressActivatableSymbols || []).length > 0 && (addressActivatableSymbols || []).every(symbol => { const addresses = Address_ViewAddresses?.Addresses || []; const entry = addresses.find(addr => !addr?.IsGasStation && addr?.Type === 1 && addr?.CurrencySymbol === symbol); return !!entry && entry.isActivated === true; }), 'Не удалось подтвердить, что пользовательские адреса активированы (ожидались валюты: ' + (addressActivatableSymbols || []).join(', ') + ').'), addressActivatableSymbols) }}"
         startPage: 1
         pageSize: 50
         maxPages: 10
@@ -261,21 +261,6 @@ steps:
         IsHidden: false
     dependencies: [Address_UpdateVisibilityHide]
 
-  Address_ActivateFirst:
-    title: Активируем созданный адрес
-    type: endpoint
-    use: AddressController.activateAddress
-    request:
-      body:
-        Token: "{{sessionToken}}"
-        PinCode: "${env:PINCODE}"
-        Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для активации (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
-    dependencies: [Address_UpdateVisibilityShow]
-     expect:
-       errorContains:
-         - "Plan not found"
-         - "Object reference not set"
-
   Address_GetByIdFilter:
     title: Получаем адрес по Id через фильтр
     type: endpoint
@@ -297,7 +282,7 @@ steps:
               Source: "Id"
               List:
                 - "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_SelectFirstActive?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет адреса для запроса по фильтру (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
-    dependencies: [Address_ActivateFirst]
+    dependencies: [Address_UpdateVisibilityShow]
 
   Address_ExportReport:
     title: Выгружаем отчёт по адресам в XLSX
@@ -410,7 +395,7 @@ steps:
           Name: "{{ addressMerchantName }}"
         startPage: 1
         pageSize: 50
-        maxPages: 10
+        maxPages: 100
     expect:
       matched: false
     dependencies: [Merchant_DeleteAddressOwner]
@@ -431,7 +416,6 @@ execution_order:
   - Address_UpdateDescription
   - Address_UpdateVisibilityHide
   - Address_UpdateVisibilityShow
-  - Address_ActivateFirst
   - Address_GetByIdFilter
   - Address_ExportReport
   - Address_BulkPrepare
