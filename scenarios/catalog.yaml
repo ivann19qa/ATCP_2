@@ -7,3 +7,9 @@ scenarios/AddressLifecycle.yaml | true
 scenarios/AddressAmlLifecycle.yaml | true 
 scenarios/CurrencyLifecycle.yaml | true
 scenarios/BlockchainSmoke.yaml | true
+scenarios/BlockchainSyncLifecycle.yaml | true
+scenarios/BillingLifecycle.yaml | true
+scenarios/SettingsSmoke.yaml | true 
+scenarios/PortfolioSmoke.yaml | true
+scenarios/GasStationLifecycle.yaml | true
+scenarios/MerchantArchiveCleanup.yaml | false # Дополнительный сценарий для очистки архивных мерчантов#

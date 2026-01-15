@@ -1,0 +1,338 @@
+﻿scenario: Gas station lifecycle
+
+variables:
+  gasStationMerchantName: null
+  gasStationMerchantId: null
+  gasStationName: null
+  gasStationId: null
+  gasStationCurrencySymbol: null
+  gasStationCurrencyId: null
+  gasStationBlockchainId: null
+  gasStationStatisticId: null
+  gasStationAddressValue: null
+  gasStationExportFrom: null
+  gasStationExportTo: null
+  gasStationMinBalancePayload: null
+  gasStationLinkedLimitsPayload: null
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: "Получаем список поддерживаемых криптовалют"
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Merchant_CreateTest:
+    title: "Подготовка: создаём тестового мерчанта для газовых станций"
+    type: endpoint
+    use: MerchantController.create
+    saveAs: Merchant_CreateTest
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Name: "{{ gasStationMerchantName = gasStationMerchantName || ('GasStationMerchant_' + Date.now()) }}"
+        Label: "{{ gasStationMerchantName }}"
+        IsReusableMode: false
+        PublicWithdrawalAllowed: false
+        PublicWithdrawalIPs: "10.0.0.1"
+        IsReviewPublicApi: false
+        CallBackLink: "https://merchant-auto.example/callback"
+        CallBackToken: "auto-gs-token"
+        Logo: null
+        AmlAllow: true
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  # Выбираем первую доступную газовую валюту и создаём станцию для нового мерчанта.
+  GasStation_Create:
+    title: "Создаём новую газовую станцию для тестового мерчанта"
+    type: endpoint
+    use: GasStationController.create
+    saveAs: GasStation_Create
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Name: "{{ gasStationName = gasStationName || ('GS_Auto_' + Date.now()) }}"
+        MerchantId: "{{ gasStationMerchantId = gasStationMerchantId || Merchant_CreateTest?.Merchant?.Id }}"
+        MerchantIds:
+          - "{{ gasStationMerchantId }}"
+        Currency: "{{ gasStationCurrencySymbol = gasStationCurrencySymbol || (() => {
+              const currencies = Currency_GetPaymentCurrencies?.Cryptocurrencies || [];
+              const preferred = currencies.find(c => c && c.IsGas) || currencies[0];
+              if (!preferred) throw new Error('Не найдена валюта с поддержкой gas station.');
+              gasStationCurrencyId = gasStationCurrencyId || preferred.Id;
+              gasStationBlockchainId = gasStationBlockchainId || preferred.BlockchainId;
+              return preferred.Symbol;
+            })() }}"
+        Currencies:
+          - "{{ gasStationCurrencySymbol }}"
+        NumberStations: 1
+    dependencies: [Merchant_CreateTest]
+
+  GasStation_VerifyList:
+    title: "Проверяем появление станции в списке /GasStation/Get"
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: GasStation_VerifyList
+    request:
+      body:
+        controller: "GasStationController"
+        method: "get"
+        listPath: "GasStations"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 50
+        match:
+          Id: "{{ ensure(gasStationId = gasStationId || GasStation_Create?.GasStationId, 'Не удалось получить Id новой газовой станции.') }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [GasStation_Create]
+
+  GasStation_Edit:
+    title: "Обновляем название созданной газовой станции"
+    type: endpoint
+    use: GasStationController.edit
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ gasStationId }}"
+        Name: "{{ gasStationName = gasStationName + '_updated' }}"
+    dependencies: [GasStation_VerifyList]
+
+  GasStation_Deactivate:
+    title: "Отключаем станцию через /GasStation/Activation"
+    type: endpoint
+    use: GasStationController.activation
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ gasStationId }}"
+        IsActive: false
+    dependencies: [GasStation_Edit]
+
+  GasStation_Activate:
+    title: "Повторно включаем станцию"
+    type: endpoint
+    use: GasStationController.activation
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ gasStationId }}"
+        IsActive: true
+    dependencies: [GasStation_Deactivate]
+
+  GasStation_GetByMerchant:
+    title: "Читаем станцию через агрегированный список по мерчантам"
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: GasStation_GetByMerchant
+    request:
+      body:
+        controller: "GasStationController"
+        method: "getGasStationsByMerchant"
+        listPath: "MerchantsGasStationsGroup"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 20
+        match:
+          MerchantId: "{{ gasStationMerchantId }}"
+        startPage: 1
+        pageSize: 20
+        maxPages: 5
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [GasStation_Activate]
+
+  GasStation_GetByCurrency:
+    title: "Получаем газовые станции по валюте"
+    type: endpoint
+    use: GasStationController.getGasStationsByCurrency
+    saveAs: GasStation_GetByCurrency
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CurrencyId: "{{ gasStationCurrencyId }}"
+    dependencies: [GasStation_GetByMerchant]
+
+  GasStation_GetAddresses:
+    title: "Получаем адреса станции по мерчанту и валюте"
+    type: endpoint
+    use: GasStationController.getGasStationAddresses
+    saveAs: GasStation_GetAddresses
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ gasStationMerchantId }}"
+        Currency: "{{ gasStationCurrencySymbol }}"
+    dependencies: [GasStation_GetByCurrency]
+
+  GasStation_GetOperationReport:
+    title: "Загружаем отчёт по операциям газовых станций"
+    type: endpoint
+    use: GasStationController.getOperationReport
+    saveAs: GasStation_GetOperationReport
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 50
+        SortDirection: "DESC"
+    dependencies: [GasStation_GetAddresses]
+
+  GasStation_GetMinBalances:
+    title: "Читаем текущие минимальные балансы"
+    type: endpoint
+    use: GasStationController.getMinBalances
+    saveAs: GasStation_GetMinBalances
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [GasStation_GetOperationReport]
+
+  GasStation_SetMinBalances:
+    title: "Отправляем неизменённые минимальные балансы"
+    type: endpoint
+    use: GasStationController.setMinBalances
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MinBalances: "{{ gasStationMinBalancePayload = (GasStation_GetMinBalances?.MinBalances || []).map(item => ({ BlockchainId: item.BlockchainId, MinBalance: Number(item.MinBalance || 0) })), ensure(gasStationMinBalancePayload.length, 'Нет данных по минимальным балансам.'), gasStationMinBalancePayload }}"
+    dependencies: [GasStation_GetMinBalances]
+
+  GasStation_GetLinkedOperationLimits:
+    title: "Читаем действующие лимиты на привязки и комиссии"
+    type: endpoint
+    use: GasStationController.getLinkedOperationLimits
+    saveAs: GasStation_GetLinkedOperationLimits
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [GasStation_SetMinBalances]
+
+  GasStation_SetLinkedOperationLimits:
+    title: "Переотправляем текущие лимиты на привязки"
+    type: endpoint
+    use: GasStationController.setLinkedOperationLimits
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        LinkedOperationLimits: "{{ gasStationLinkedLimitsPayload = (GasStation_GetLinkedOperationLimits?.LinkedOperationLimits || []).map(item => ({ BlockchainId: item.BlockchainId, LinkedAddressLimit: Number(item.LinkedAddressLimit || 0), LinkedCommissionLimit: Number(item.LinkedCommissionLimit || 0) })), ensure(gasStationLinkedLimitsPayload.length, 'Нет данных по лимитам привязок.'), gasStationLinkedLimitsPayload }}"
+    dependencies: [GasStation_GetLinkedOperationLimits]
+
+  GasStation_Export:
+    title: "Запрашиваем экспорт станций в файл"
+    type: endpoint
+    use: GasStationController.gasStationsExport
+    saveAs: GasStation_Export
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        FromDate: "{{ gasStationExportFrom = gasStationExportFrom || (new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()) }}"
+        ToDate: "{{ gasStationExportTo = gasStationExportTo || (new Date().toISOString()) }}"
+        CurrencyIds:
+          - "{{ gasStationCurrencyId }}"
+        Format: "xlsx"
+    responseFile:
+      name: "gasstations_export_{datetime}.json"
+    skipOnTimeout:
+      enabled: true
+      reason: "Экспорт газовых станций занял больше лимита из settings.json"
+    dependencies: [GasStation_SetLinkedOperationLimits]
+
+  GasStation_PrepareAdviser:
+    title: "Формируем задания Gas Adviser"
+    type: endpoint
+    use: GasStationController.gasAdviserPrepare
+    saveAs: GasStation_PrepareAdviser
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [GasStation_Export]
+
+  GasStation_ConfirmAdviser:
+    title: "Подтверждаем выполнение заданий Gas Adviser"
+    type: endpoint
+    use: GasStationController.gasAdviserConfirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        StatisticId: "{{ ensure(gasStationStatisticId = gasStationStatisticId || GasStation_PrepareAdviser?.StatisticId, 'StatisticId не получен из GasAdviserPrepare.') }}"
+    dependencies: [GasStation_PrepareAdviser]
+
+  GasStation_GetAdviserReport:
+    title: "Запрашиваем статистику Gas Adviser (если доступна)"
+    type: endpoint
+    use: GasStationController.getGasAdviserStatisticReport
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        StatisticId: "{{ gasStationStatisticId }}"
+    expect:
+      errorContains: "EntityNotFoundError"
+    dependencies: [GasStation_ConfirmAdviser]
+
+  GasStation_Delete:
+    title: "Удаляем тестовую газовую станцию"
+    type: endpoint
+    use: GasStationController.delete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ gasStationId }}"
+    dependencies: [GasStation_ConfirmAdviser]
+
+  Merchant_ArchiveCleanup:
+    title: "Подготовка к удалению мерчанта (архивируем)"
+    type: endpoint
+    use: MerchantController.setArchiveStatus
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ gasStationMerchantId }}"
+        IsArchive: true
+    dependencies: [GasStation_Delete]
+
+  Merchant_DeleteCleanup:
+    title: "Удаляем тестового мерчанта"
+    type: endpoint
+    use: MerchantController.delete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ gasStationMerchantId }}"
+    dependencies: [Merchant_ArchiveCleanup]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_CreateTest
+  - GasStation_Create
+  - GasStation_VerifyList
+  - GasStation_Edit
+  - GasStation_Deactivate
+  - GasStation_Activate
+  - GasStation_GetByMerchant
+  - GasStation_GetByCurrency
+  - GasStation_GetAddresses
+  - GasStation_GetOperationReport
+  - GasStation_GetMinBalances
+  - GasStation_SetMinBalances
+  - GasStation_GetLinkedOperationLimits
+  - GasStation_SetLinkedOperationLimits
+  - GasStation_Export
+  - GasStation_PrepareAdviser
+  - GasStation_ConfirmAdviser
+  - GasStation_GetAdviserReport
+  - GasStation_Delete
+  - Merchant_ArchiveCleanup
+  - Merchant_DeleteCleanup

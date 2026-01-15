@@ -1,0 +1,76 @@
+scenario: Portfolio smoke
+
+variables:
+  # Флаги поднаборов, чтобы при необходимости отключать отдельные проверки.
+  runDashboard: true
+  runUnchecked: true
+  runOutdated: true
+  runAllRequired: true
+  # Технические переменные, куда сохраняем выбранную валюту.
+  portfolioCurrencyId: null
+  portfolioCurrencySymbol: null
+
+steps:
+  Portfolio_GetDashboard:
+    title: Получаем сводку портфеля
+    type: endpoint
+    use: PortfolioController.get
+    saveAs: Portfolio_GetDashboard
+    foreach:
+      items: "{{ runDashboard ? [1] : [] }}"
+      itemVar: dashFlag
+      label: "dashboard"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Portfolio_GetUncheckedAddresses:
+    title: Запрашиваем адреса без AML-проверки
+    type: endpoint
+    use: PortfolioController.getUncheckedAddresses
+    foreach:
+      items: "{{ runUnchecked ? [1] : [] }}"
+      itemVar: uncheckedFlag
+      label: "unchecked"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CurrencyId: "{{ (ensure(portfolioCurrencyId = portfolioCurrencyId || (() => { const raw = Portfolio_GetDashboard; const normalized = Array.isArray(raw) ? (raw[0] || raw[raw.length - 1] || null) : raw; const cardsSource = normalized?.Cards || normalized?.Data?.Cards || normalized?.Dashboard?.Cards || []; const cards = Array.isArray(cardsSource) ? cardsSource : []; if (!cards.length) throw new Error('Не удалось получить список валют в портфеле.'); const pick = cards.find(card => Number(card?.CurrencyId) > 0) || cards[0]; if (!pick || !pick.CurrencyId) throw new Error('Не удалось определить CurrencyId для AML-запросов.'); portfolioCurrencySymbol = pick.CurrencySymbol || pick.BlockchainName || ('Currency #' + pick.CurrencyId); return pick.CurrencyId; })(), 'Не удалось определить валюту портфеля.'), portfolioCurrencyId) }}"
+    dependencies: [Portfolio_GetDashboard]
+
+  Portfolio_GetOutdatedAddresses:
+    title: Запрашиваем адреса с устаревшей AML
+    type: endpoint
+    use: PortfolioController.getOutdatedAddresses
+    foreach:
+      items: "{{ runOutdated ? [1] : [] }}"
+      itemVar: outdatedFlag
+      label: "outdated"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CurrencyId: "{{ (ensure(portfolioCurrencyId = portfolioCurrencyId || (() => { const raw = Portfolio_GetDashboard; const normalized = Array.isArray(raw) ? (raw[0] || raw[raw.length - 1] || null) : raw; const cardsSource = normalized?.Cards || normalized?.Data?.Cards || normalized?.Dashboard?.Cards || []; const cards = Array.isArray(cardsSource) ? cardsSource : []; if (!cards.length) throw new Error('Не удалось получить список валют в портфеле.'); const pick = cards.find(card => Number(card?.CurrencyId) > 0) || cards[0]; if (!pick || !pick.CurrencyId) throw new Error('Не удалось определить CurrencyId для AML-запросов.'); portfolioCurrencySymbol = pick.CurrencySymbol || pick.BlockchainName || ('Currency #' + pick.CurrencyId); return pick.CurrencyId; })(), 'Не удалось определить валюту портфеля.'), portfolioCurrencyId) }}"
+    dependencies: [Portfolio_GetDashboard]
+
+  Portfolio_GetAllRequiredAmlAddresses:
+    title: Получаем полный список адресов, требующих AML
+    type: endpoint
+    use: PortfolioController.getAllRequiredAmlAddresses
+    foreach:
+      items: "{{ runAllRequired ? [1] : [] }}"
+      itemVar: allRequiredFlag
+      label: "required-aml"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Portfolio_GetDashboard]
+
+execution_order:
+  - Portfolio_GetDashboard
+  - Portfolio_GetUncheckedAddresses
+  - Portfolio_GetOutdatedAddresses
+  - Portfolio_GetAllRequiredAmlAddresses

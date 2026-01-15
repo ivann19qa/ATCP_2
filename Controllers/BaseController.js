@@ -219,6 +219,10 @@ class BaseController {
     if (requestMeta?.responseType) {
       axiosOptions.responseType = requestMeta.responseType;
     }
+    if (requestMeta?.timeoutMs && isFinite(requestMeta.timeoutMs)) {
+      // ограничиваем длительные запросы, чтобы runner мог корректно скипать шаги по таймауту
+      axiosOptions.timeout = Number(requestMeta.timeoutMs);
+    }
 
     try {
       const response = isPost

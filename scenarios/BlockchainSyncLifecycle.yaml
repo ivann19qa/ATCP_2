@@ -1,0 +1,118 @@
+scenario: Blockchain Sync lifecycle
+
+variables:
+  syncCandidateEntry: null
+  syncCandidateMerchantId: null
+  syncCandidateCurrencyId: null
+  syncCandidateAddress: null
+  blockchainSyncPrimaryId: null
+  blockchainSyncSecondaryId: null
+
+steps:
+  Address_LoadSyncCandidates:
+    title: Получаем список адресов для синхронизации
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_LoadSyncCandidates
+    request:
+      body:
+        controller: "AddressController"
+        method: "getAddresses"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 50
+          IsArchiveMerchant: false
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          IsGasStation: false
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+
+  BlockchainSync_StartPrimary:
+    title: Запускаем синхронизацию по найденному адресу
+    type: endpoint
+    use: BlockchainSyncController.start
+    saveAs: BlockchainSync_StartPrimary
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        SyncBy: 1
+        MerchantId: "{{ (ensure(syncCandidateEntry = syncCandidateEntry || (() => { const list = Address_LoadSyncCandidates?.Items || []; const filtered = list.filter(item => item && item.IsGasStation === false && item.IsOnQuarantine === false && item.isActivated === true); if (!filtered.length) throw new Error('Не найден активный адрес для синхронизации.'); return filtered[0]; })(), 'Не удалось выбрать адрес для синхронизации.'), syncCandidateMerchantId = syncCandidateEntry.MerchantId, syncCandidateEntry.MerchantId) }}"
+        CurrencyId: "{{ (ensure(syncCandidateCurrencyId = syncCandidateCurrencyId || syncCandidateEntry.CurrencyId, 'Не удалось определить валюту для синхронизации.'), syncCandidateCurrencyId) }}"
+        Address: "{{ (ensure(syncCandidateAddress = syncCandidateAddress || syncCandidateEntry.Address, 'Не удалось определить адрес для синхронизации.'), syncCandidateAddress) }}"
+
+  BlockchainSync_OnTopPrimary:
+    title: Переносим синхронизацию в очередь высокого приоритета
+    type: endpoint
+    use: BlockchainSyncController.onTopList
+    saveAs: BlockchainSync_OnTopPrimary
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        SyncIds: "{{ [ (ensure(blockchainSyncPrimaryId = blockchainSyncPrimaryId || BlockchainSync_StartPrimary.SyncId, 'Не удалось получить SyncId для повышения приоритета.'), blockchainSyncPrimaryId) ] }}"
+    dependencies: [BlockchainSync_StartPrimary]
+
+  BlockchainSync_StopPrimary:
+    title: Останавливаем синхронизацию через одиночный вызов
+    type: endpoint
+    use: BlockchainSyncController.stop
+    saveAs: BlockchainSync_StopPrimary
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        SyncId: "{{ ensure(blockchainSyncPrimaryId, 'SyncId для остановки не определён.') }}"
+    dependencies: [BlockchainSync_OnTopPrimary]
+
+  BlockchainSync_StartSecondary:
+    title: Запускаем дополнительную синхронизацию для батчевого теста
+    type: endpoint
+    use: BlockchainSyncController.start
+    saveAs: BlockchainSync_StartSecondary
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        SyncBy: 1
+        MerchantId: "{{ syncCandidateMerchantId }}"
+        CurrencyId: "{{ syncCandidateCurrencyId }}"
+        Address: "{{ syncCandidateAddress }}"
+    dependencies: [BlockchainSync_StopPrimary]
+
+  BlockchainSync_StopListSecondary:
+    title: Останавливаем синхронизацию через список идентификаторов
+    type: endpoint
+    use: BlockchainSyncController.stopList
+    saveAs: BlockchainSync_StopListSecondary
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        SyncIds: "{{ [ (ensure(blockchainSyncSecondaryId = blockchainSyncSecondaryId || BlockchainSync_StartSecondary.SyncId, 'Не удалось получить SyncId для пакетной остановки.'), blockchainSyncSecondaryId) ] }}"
+    dependencies: [BlockchainSync_StartSecondary]
+
+  BlockchainSync_History:
+    title: Проверяем историю синхронизаций
+    type: endpoint
+    use: BlockchainSyncController.history
+    saveAs: BlockchainSync_History
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+        SortField: "Created"
+        SortDirection: "DESC"
+        Filters: []
+    dependencies: [BlockchainSync_StopListSecondary]
+
+execution_order:
+  - Address_LoadSyncCandidates
+  - BlockchainSync_StartPrimary
+  - BlockchainSync_OnTopPrimary
+  - BlockchainSync_StopPrimary
+  - BlockchainSync_StartSecondary
+  - BlockchainSync_StopListSecondary
+  - BlockchainSync_History

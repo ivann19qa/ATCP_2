@@ -11,6 +11,9 @@
         "enabled": true,
         "useTargetLabels": true
       }
+    },
+    "timeouts": {
+      "defaultStepMs": 60000
     }
   },
   

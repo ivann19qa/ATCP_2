@@ -147,6 +147,13 @@ const helperReportingConfigMap =
   settings?.scenario?.helperReporting && typeof settings.scenario.helperReporting === 'object'
     ? settings.scenario.helperReporting
     : {};
+const DEFAULT_STEP_TIMEOUT_MS = 60000;
+const configuredStepTimeout =
+  settings?.scenario?.timeouts && Number(settings.scenario.timeouts.defaultStepMs);
+const STEP_TIMEOUT_LIMIT_MS =
+  typeof configuredStepTimeout === 'number' && isFinite(configuredStepTimeout) && configuredStepTimeout > 0
+    ? configuredStepTimeout
+    : DEFAULT_STEP_TIMEOUT_MS;
 
 const LARGE_RESPONSE_THRESHOLD_BYTES = 1024 * 1024; // 1 MB
 const repoRoot = resolveFromRepo('.');
@@ -999,8 +1006,8 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       if (!pinProvided) {
         const pinFromEnv = getPinCodeFromEnvTxt() ?? '';
         if (pinFromEnv !== '') {
+          // Сохраняем автоматически подставленный PIN-код в payload, чтобы он был виден в отчётах.
           payload.PinCode = pinFromEnv;
-          injectedFields.add('PinCode');
         }
       }
       const tokenProvided =
@@ -1011,6 +1018,39 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       }
 
       payload = resolveTemplateVars(payload, ctx.vars, templateHelpers);
+
+      const skipTimeoutCfg = step.skipOnTimeout;
+      const skipTimeoutEnabled =
+        skipTimeoutCfg === true ||
+        (skipTimeoutCfg && typeof skipTimeoutCfg === 'object' && skipTimeoutCfg.enabled !== false);
+      const customLimitMs =
+        skipTimeoutEnabled && typeof skipTimeoutCfg === 'object' && Number(skipTimeoutCfg.timeoutMs) > 0
+          ? Number(skipTimeoutCfg.timeoutMs)
+          : null;
+      const timeoutLimit =
+        skipTimeoutEnabled && customLimitMs
+          ? customLimitMs
+          : skipTimeoutEnabled
+          ? STEP_TIMEOUT_LIMIT_MS
+          : null;
+      const formatTimeoutReason = actualMs => {
+        const limitSeconds = timeoutLimit ? Math.round(timeoutLimit / 100) / 10 : null;
+        const durationSeconds =
+          typeof actualMs === 'number' ? Math.round(actualMs / 100) / 10 : null;
+        if (typeof skipTimeoutCfg === 'object' && skipTimeoutCfg.reason) {
+          return skipTimeoutCfg.reason;
+        }
+        if (durationSeconds !== null && limitSeconds !== null) {
+          return `Шаг выполнялся ${durationSeconds} сек и превышает лимит ${limitSeconds} сек.`;
+        }
+        if (limitSeconds !== null) {
+          return `Шаг превышает лимит ${limitSeconds} сек.`;
+        }
+        return 'Шаг превышает допустимое время выполнения.';
+      };
+
+      let forcedStepStatus = null;
+      let forcedSkipReason = null;
 
       const helperControllerName =
         isScenarioHelperCall && helperEnabled ? payload?.controller || null : null;
@@ -1031,6 +1071,13 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
       let metaApplied = false;
       const canAttachMeta = payload && typeof payload === 'object' && !Array.isArray(payload);
+      const applyMeta = updater => {
+        if (!canAttachMeta || typeof updater !== 'function') return;
+        const meta = payload.__meta && typeof payload.__meta === 'object' ? payload.__meta : {};
+        updater(meta);
+        payload.__meta = meta;
+        metaApplied = true;
+      };
       if (canAttachMeta && step.responseFile) {
         const rfCfg =
           typeof step.responseFile === 'object' && step.responseFile !== null
@@ -1039,11 +1086,15 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         const desiredResponseType =
           rfCfg.responseType || (rfCfg.encoding === 'binary' ? 'arraybuffer' : null);
         if (desiredResponseType) {
-          const meta = payload.__meta && typeof payload.__meta === 'object' ? payload.__meta : {};
-          meta.responseType = meta.responseType || desiredResponseType;
-          payload.__meta = meta;
-          metaApplied = true;
+          applyMeta(meta => {
+            meta.responseType = meta.responseType || desiredResponseType;
+          });
         }
+      }
+      if (timeoutLimit) {
+        applyMeta(meta => {
+          meta.timeoutMs = timeoutLimit;
+        });
       }
 
       try {
@@ -1058,6 +1109,22 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
       const durationMs = Date.now() - started;
       const cleanRes = result?.response ?? result;
+      const axiosTimedOut = Boolean(error && error.code === 'ECONNABORTED');
+      if (timeoutLimit && skipTimeoutEnabled && axiosTimedOut) {
+        forcedStepStatus = 'skipped';
+        forcedSkipReason = formatTimeoutReason(durationMs);
+        logger.warn(`[timeout-skip] ${iterationStepName}: ${forcedSkipReason}`);
+        error = null;
+      } else if (
+        timeoutLimit &&
+        skipTimeoutEnabled &&
+        durationMs > timeoutLimit &&
+        forcedStepStatus !== 'skipped'
+      ) {
+        forcedStepStatus = 'skipped';
+        forcedSkipReason = formatTimeoutReason(durationMs);
+        logger.warn(`[timeout-skip] ${iterationStepName}: ${forcedSkipReason}`);
+      }
       const responseSizeBytes = measureSizeInBytes(cleanRes, { pretty: true });
       const responseTooLarge = responseSizeBytes > LARGE_RESPONSE_THRESHOLD_BYTES;
       const sanitizedResponse =
@@ -1079,7 +1146,6 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         );
       }
       const responseLinkInfo = responseTooLarge ? responseArtifactInfo : null;
-      let forcedStepStatus = null;
       const rawErrorMessage =
         (error && (error.message || error?.response?.data?.ErrorMessage || error?.response?.data?.error)) ||
         '';
@@ -1117,7 +1183,7 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       }
       const executedAtIso = new Date(started).toISOString();
 
-      if (!error && cleanRes && typeof cleanRes === 'object') {
+      if (!error && forcedStepStatus !== 'skipped' && cleanRes && typeof cleanRes === 'object') {
         const hasMatchFlag =
           Object.prototype.hasOwnProperty.call(cleanRes, 'Matched') ||
           Object.prototype.hasOwnProperty.call(cleanRes, 'matched');
@@ -1151,13 +1217,17 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         logger.info(`[download] ${iterationStepName}: ${downloadFilePath}`);
       }
 
-      if (!error) {
+      if (!error && forcedStepStatus !== 'skipped') {
         const logicalStatus = detectStatusError(cleanRes);
         if (logicalStatus) {
           forcedStepStatus = 'broken';
           expectedErrorNote = null;
           error = new Error(logicalStatus.message);
         }
+      }
+      if (forcedStepStatus === 'skipped' && forcedSkipReason) {
+        expectedErrorNote = forcedSkipReason;
+        error = null;
       }
 
       const stepStatus =

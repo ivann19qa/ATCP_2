@@ -131,6 +131,7 @@ steps:
         CallBackToken: "auto-callback-token-updated"
         Logo: null
         AmlAllow: false
+        UsersId: []
     dependencies: [Merchant_SetFavoriteTrue]
 
   Merchant_GetAfterEdit:

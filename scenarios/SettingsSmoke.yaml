@@ -1,0 +1,477 @@
+scenario: Settings smoke
+
+variables:
+  # Переключатели, позволяющие запускать отдельные поднаборы.
+  runSecurityRead: true
+  runSecurityWrite: false
+  runTimeZonesRead: true
+  runTimeZonesWrite: false
+  runTelegramFlow: false
+  runAmlRead: true
+  runAmlWrite: false
+  runGeneralRead: true
+  runGeneralWrite: false
+  runApprovalRead: true
+  runApprovalWrite: false
+  runWalletApprovalRead: true
+  runWalletApprovalWrite: false
+  runBillingRead: true
+  runBillingWrite: false
+  # Значения, которые можно задать заранее.
+  settingsTwoFaCode: null
+  settingsTelegramChatId: "10001"
+  settingsSampleSettingName: null
+  settingsSampleSettingPayload: null
+  settingsSelectedMerchantId: 1
+  settingsSystemTimeZoneId: null
+  settingsUserTimeZoneId: null
+
+steps:
+  # Подготовительный шаг: находим активного не-Proxy мерчанта для Wallet Approval.
+  Merchant_LoadActive:
+    title: Получаем активного мерчанта без Proxy
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_LoadActive
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Search: ""
+        match:
+          IsProxy: false
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+
+  Settings_GetSecuritySettings:
+    title: Читаем текущие настройки безопасности
+    type: endpoint
+    use: SettingsController.getSecuritySettings
+    saveAs: Settings_GetSecuritySettings
+    foreach:
+      items: "{{ runSecurityRead ? [1] : [] }}"
+      itemVar: securityReadFlag
+      label: "security-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Settings_Disable2FA:
+    title: Отключаем 2FA
+    type: endpoint
+    use: SettingsController.disable2FA
+    foreach:
+      items: "{{ runSecurityWrite ? [1] : [] }}"
+      itemVar: securityWriteFlag
+      label: "security-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_GetSecuritySettings]
+
+  Settings_Enable2FA:
+    title: Включаем 2FA обратно
+    type: endpoint
+    use: SettingsController.enable2FA
+    foreach:
+      items: "{{ runSecurityWrite ? [1] : [] }}"
+      itemVar: securityWriteFlag
+      label: "security-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_Disable2FA]
+
+  Settings_DisableFingerPrint:
+    title: Отключаем FingerPrint
+    type: endpoint
+    use: SettingsController.disableFingerPrint
+    foreach:
+      items: "{{ runSecurityWrite ? [1] : [] }}"
+      itemVar: securityWriteFlag
+      label: "security-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_Enable2FA]
+
+  Settings_EnableFingerPrint:
+    title: Включаем FingerPrint
+    type: endpoint
+    use: SettingsController.enableFingerPrint
+    foreach:
+      items: "{{ runSecurityWrite ? [1] : [] }}"
+      itemVar: securityWriteFlag
+      label: "security-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_DisableFingerPrint]
+
+  Settings_Generate2FA:
+    title: Генерируем ключ и код для 2FA
+    type: endpoint
+    use: SettingsController.generate2FA
+    saveAs: Settings_Generate2FA
+    foreach:
+      items: "{{ runSecurityWrite ? [1] : [] }}"
+      itemVar: securityWriteFlag
+      label: "security-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_EnableFingerPrint]
+
+  Settings_Validate2FA:
+    title: Проверяем введённый код 2FA
+    type: endpoint
+    use: SettingsController.validate2FA
+    foreach:
+      items: "{{ runSecurityWrite ? [1] : [] }}"
+      itemVar: securityWriteFlag
+      label: "security-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Code: "{{ ensure(settingsTwoFaCode, 'Укажите settingsTwoFaCode, чтобы подтвердить 2FA.') }}"
+    dependencies: [Settings_Generate2FA]
+
+  Settings_GetServerSettings:
+    title: Получаем серверные настройки
+    type: endpoint
+    use: SettingsController.getServerSettings
+    saveAs: Settings_GetServerSettings
+    foreach:
+      items: "{{ runSecurityRead ? [1] : [] }}"
+      itemVar: securityReadFlag
+      label: "security-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_GetSecuritySettings]
+
+  Settings_GetTimeZones:
+    title: Получаем список доступных временных зон
+    type: endpoint
+    use: SettingsController.getTimeZones
+    saveAs: Settings_GetTimeZones
+    foreach:
+      items: "{{ (runTimeZonesRead || runTimeZonesWrite) ? [1] : [] }}"
+      itemVar: tzFlag
+      label: "timezones-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Settings_SetTimeZoneInfoId:
+    title: Устанавливаем системную временную зону
+    type: endpoint
+    use: SettingsController.setTimeZoneInfoId
+    foreach:
+      items: "{{ runTimeZonesWrite ? [1] : [] }}"
+      itemVar: tzWriteFlag
+      label: "timezones-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        TimeZoneInfoId: "{{ (ensure(settingsSystemTimeZoneId = settingsSystemTimeZoneId || (() => { const list = Settings_GetTimeZones?.[0]?.TimeZonesInfo || Settings_GetTimeZones?.[0]?.Items || []; const arr = Array.isArray(list) ? list : []; const entry = arr.find(tz => tz && (tz.Id || tz.TimeZoneInfoId || tz.TimeZoneId)); if (!entry) throw new Error('Не удалось определить доступную системную зону.'); return entry.Id || entry.TimeZoneInfoId || entry.TimeZoneId; })(), 'Не удалось определить TimeZoneInfoId системы.'), settingsSystemTimeZoneId) }}"
+    dependencies: [Settings_GetTimeZones]
+
+  Settings_SetUserTimeZoneInfoId:
+    title: Устанавливаем временную зону пользователя
+    type: endpoint
+    use: SettingsController.setUserTimeZoneInfoId
+    foreach:
+      items: "{{ runTimeZonesWrite ? [1] : [] }}"
+      itemVar: tzWriteFlag
+      label: "timezones-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        TimeZoneInfoId: "{{ (ensure(settingsUserTimeZoneId = settingsUserTimeZoneId || settingsSystemTimeZoneId || (() => { const list = Settings_GetTimeZones?.[0]?.TimeZonesInfo || []; const arr = Array.isArray(list) ? list : []; const entry = arr.reverse().find(tz => tz && (tz.Id || tz.TimeZoneInfoId || tz.TimeZoneId)); if (!entry) throw new Error('Не удалось выбрать TimeZoneInfoId для пользователя.'); return entry.Id || entry.TimeZoneInfoId || entry.TimeZoneId; })(), 'Не удалось определить TimeZoneInfoId пользователя.'), settingsUserTimeZoneId) }}"
+    dependencies: [Settings_SetTimeZoneInfoId]
+
+  Settings_GetTimeZoneInfo:
+    title: Читаем текущую системную временную зону
+    type: endpoint
+    use: SettingsController.getTimeZoneInfo
+    foreach:
+      items: "{{ runTimeZonesRead ? [1] : [] }}"
+      itemVar: tzReadFlag
+      label: "timezones-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_SetUserTimeZoneInfoId]
+
+  Settings_GetUserTimeZoneInfo:
+    title: Читаем временную зону пользователя
+    type: endpoint
+    use: SettingsController.getUserTimeZoneInfo
+    foreach:
+      items: "{{ runTimeZonesRead ? [1] : [] }}"
+      itemVar: tzReadFlag
+      label: "timezones-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_GetTimeZoneInfo]
+
+  Settings_GetTelegramChatId:
+    title: Получаем текущий Telegram Chat ID
+    type: endpoint
+    use: SettingsController.getTelegramChatId
+    foreach:
+      items: "{{ runTelegramFlow ? [1] : [] }}"
+      itemVar: telegramFlag
+      label: "telegram"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Settings_SetTelegramChatId:
+    title: Назначаем Telegram Chat ID
+    type: endpoint
+    use: SettingsController.setTelegramChatId
+    foreach:
+      items: "{{ runTelegramFlow ? [1] : [] }}"
+      itemVar: telegramFlag
+      label: "telegram"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        ChatId: "{{ settingsTelegramChatId }}"
+    dependencies: [Settings_GetTelegramChatId]
+
+  Settings_GetAmlSettings:
+    title: Читаем AML-настройки
+    type: endpoint
+    use: SettingsController.getAmlSettings
+    saveAs: Settings_GetAmlSettings
+    foreach:
+      items: "{{ runAmlRead ? [1] : [] }}"
+      itemVar: amlFlag
+      label: "aml-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Settings_SetAmlSettings:
+    title: Обновляем AML-настройки
+    type: endpoint
+    use: SettingsController.setAmlSettings
+    foreach:
+      items: "{{ runAmlWrite ? [1] : [] }}"
+      itemVar: amlFlag
+      label: "aml-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        AmlBlockchainsSettings:
+          Bitcoin:
+            AmlLevels:
+              Unchecked: 1
+              Low: 2
+              Medium: 3
+              High: 4
+              OutDated: 1
+    dependencies: [Settings_GetAmlSettings]
+
+  Settings_GetSettingsList:
+    title: Получаем список доступных настроек
+    type: endpoint
+    use: SettingsController.getSettingsList
+    saveAs: Settings_GetSettingsList
+    foreach:
+      items: "{{ (runGeneralRead || runGeneralWrite) ? [1] : [] }}"
+      itemVar: generalFlag
+      label: "general-read"
+      allowEmpty: true
+    request:
+      body: {}
+
+  Settings_GetSetting:
+    title: Читаем конкретную настройку
+    type: endpoint
+    use: SettingsController.get
+    foreach:
+      items: "{{ runGeneralRead ? [1] : [] }}"
+      itemVar: generalFlag
+      label: "general-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Name: "{{ (ensure(settingsSampleSettingName = settingsSampleSettingName || (Settings_GetSettingsList?.[0]?.SettingsNames || [])[0], 'Не удалось определить имя настройки. Задайте settingsSampleSettingName.'), settingsSampleSettingName) }}"
+    dependencies: [Settings_GetSettingsList]
+
+  Settings_SetSetting:
+    title: Обновляем значение настройки
+    type: endpoint
+    use: SettingsController.setSetting
+    foreach:
+      items: "{{ runGeneralWrite ? [1] : [] }}"
+      itemVar: generalFlag
+      label: "general-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        SettingName: "{{ ensure(settingsSampleSettingName, 'Укажите settingsSampleSettingName для записи.') }}"
+        Setting: "{{ ensure(settingsSampleSettingPayload, 'Укажите settingsSampleSettingPayload.') }}"
+    dependencies: [Settings_GetSetting]
+
+  Settings_GetApprovalSettings:
+    title: Читаем настройки Approval
+    type: endpoint
+    use: SettingsController.getApprovalSettings
+    saveAs: Settings_GetApprovalSettings
+    foreach:
+      items: "{{ runApprovalRead ? [1] : [] }}"
+      itemVar: approvalFlag
+      label: "approval-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+
+  Settings_SetApprovalSettings:
+    title: Обновляем настройки Approval
+    type: endpoint
+    use: SettingsController.setApprovalSettings
+    foreach:
+      items: "{{ runApprovalWrite ? [1] : [] }}"
+      itemVar: approvalFlag
+      label: "approval-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Enabled: true
+        StartTimeAllowedWithoutApproval: "00:00"
+        EndTimeAllowedWithoutApproval: "23:59"
+        AmountAllowedWithoutApprovalByUsd: 0
+        CacheLifeTimeInMinutes: 5
+    dependencies: [Settings_GetApprovalSettings]
+
+  Settings_SetWalletApprovalSettings:
+    title: Обновляем настройки approval для кошельков
+    type: endpoint
+    use: SettingsController.setWalletApprovalSettings
+    foreach:
+      items: "{{ (runWalletApprovalWrite || runWalletApprovalRead) ? [1] : [] }}"
+      itemVar: walletFlag
+      label: "wallet-approval-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        MerchantId: "{{ (ensure(settingsSelectedMerchantId = settingsSelectedMerchantId || Merchant_LoadActive?.MatchedItem?.Id, 'Не удалось определить MerchantId для записи настроек approval кошелька.'), settingsSelectedMerchantId) }}"
+        Enabled: true
+        StartTimeAllowedWithoutApproval: "00:00"
+        EndTimeAllowedWithoutApproval: "23:59"
+        AmountByUsdAllowedWithoutApproval: 0
+    dependencies: [Merchant_LoadActive]
+
+  Settings_GetWalletApprovalSettings:
+    title: Читаем настройки approval для кошельков
+    type: endpoint
+    use: SettingsController.getWalletApprovalSettings
+    saveAs: Settings_GetWalletApprovalSettings
+    foreach:
+      items: "{{ runWalletApprovalRead ? [1] : [] }}"
+      itemVar: walletFlag
+      label: "wallet-approval-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ (ensure(settingsSelectedMerchantId = settingsSelectedMerchantId || Merchant_LoadActive?.MatchedItem?.Id, 'Не удалось определить MerchantId для чтения настроек approval кошелька.'), settingsSelectedMerchantId) }}"
+    dependencies: [Settings_SetWalletApprovalSettings]
+
+  Settings_GetBillingSettings:
+    title: Читаем биллинговые настройки
+    type: endpoint
+    use: SettingsController.getBillingSettings
+    saveAs: Settings_GetBillingSettings
+    foreach:
+      items: "{{ runBillingRead ? [1] : [] }}"
+      itemVar: billingFlag
+      label: "billing-read"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Settings_SetBillingSettings:
+    title: Изменяем биллинговые настройки
+    type: endpoint
+    use: SettingsController.setBillingSettings
+    foreach:
+      items: "{{ runBillingWrite ? [1] : [] }}"
+      itemVar: billingFlag
+      label: "billing-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        AlarmBalance: 1000
+    dependencies: [Settings_GetBillingSettings]
+
+execution_order:
+  - Merchant_LoadActive
+  - Settings_GetSecuritySettings
+  - Settings_Disable2FA
+  - Settings_Enable2FA
+  - Settings_DisableFingerPrint
+  - Settings_EnableFingerPrint
+  - Settings_Generate2FA
+  - Settings_Validate2FA
+  - Settings_GetServerSettings
+  - Settings_GetTimeZones
+  - Settings_SetTimeZoneInfoId
+  - Settings_SetUserTimeZoneInfoId
+  - Settings_GetTimeZoneInfo
+  - Settings_GetUserTimeZoneInfo
+  - Settings_GetTelegramChatId
+  - Settings_SetTelegramChatId
+  - Settings_GetAmlSettings
+  - Settings_SetAmlSettings
+  - Settings_GetSettingsList
+  - Settings_GetSetting
+  - Settings_SetSetting
+  - Settings_GetApprovalSettings
+  - Settings_SetApprovalSettings
+  - Settings_SetWalletApprovalSettings
+  - Settings_GetWalletApprovalSettings
+  - Settings_GetBillingSettings
+  - Settings_SetBillingSettings

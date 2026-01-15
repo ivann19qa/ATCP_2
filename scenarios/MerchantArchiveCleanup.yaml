@@ -1,0 +1,75 @@
+scenario: Merchant archive cleanup
+
+variables:
+  # Флаг, позволяющий выполнить только проверку без фактического удаления.
+  runDeletion: true
+
+steps:
+  # Получаем все архивные мерчанты постранично.
+  Merchant_ListArchived:
+    title: Получаем список архивных мерчантов
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_ListArchived
+    requireMatch: false
+    request:
+      body:
+        controller: MerchantController
+        method: list
+        listPath: Merchants
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+        stopOnShortPage: true
+        stopWhenFound: false
+
+  # Удаляем каждый найденный архивный мерчант.
+  Merchant_DeleteArchived:
+    title: Удаляем найденные архивные мерчанты
+    type: endpoint
+    use: MerchantController.delete
+    foreach:
+      items: "{{ runDeletion ? ((() => { const source = Merchant_ListArchived?.Items || []; return source.filter(item => item && item.Id); })()) : [] }}"
+      itemVar: archivedMerchant
+      labelTemplate: "{{ archivedMerchant?.Name || ('Id ' + archivedMerchant?.Id) }}"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ archivedMerchant.Id }}"
+        PinCode: "${env:PINCODE}"
+    dependencies:
+      - Merchant_ListArchived
+
+  # Подтверждаем, что архивных мерчантов больше не осталось.
+  Merchant_VerifyArchiveEmpty:
+    title: Убеждаемся, что архивных мерчантов больше нет
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: MerchantController
+        method: list
+        listPath: Merchants
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: true
+        match:
+          Id:
+            $ne: null
+        startPage: 1
+        pageSize: 20
+        maxPages: 5
+        stopWhenFound: true
+    expect:
+      matched: false
+    dependencies:
+      - Merchant_DeleteArchived
+
+execution_order:
+  - Merchant_ListArchived
+  - Merchant_DeleteArchived
+  - Merchant_VerifyArchiveEmpty
