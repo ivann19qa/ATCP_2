@@ -63,8 +63,9 @@ export class FilesController extends BaseController {
      * @returns {object} API response with the list of files.
      */
     async list(payload) {
-        if (!payload || !payload.RequestedIds || !payload.Token) {
-            throw new Error('Payload must contain RequestedIds and Token.');
+        if (!payload?.Token) {
+            // API Files/List требует валидный токен, иначе вернёт 401.
+            throw new Error('Token is required to list uploaded files.');
         }
 
         const result = await this.post('List', payload);

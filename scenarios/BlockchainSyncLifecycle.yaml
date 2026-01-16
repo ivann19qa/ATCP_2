@@ -80,6 +80,9 @@ steps:
         MerchantId: "{{ syncCandidateMerchantId }}"
         CurrencyId: "{{ syncCandidateCurrencyId }}"
         Address: "{{ syncCandidateAddress }}"
+    expect:
+      errorContains:
+        - "EntityAccessDeniedError"
     dependencies: [BlockchainSync_StopPrimary]
 
   BlockchainSync_StopListSecondary:

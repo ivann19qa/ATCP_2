@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { allure } from 'allure-mocha/runtime.js';
 import { performance } from 'perf_hooks';
+import FormData from 'form-data';
 import { createHttpClient, ensureSuccess } from '../tests/common/httpClient.js';
 import { loadStoredSession, FOLDER_NAMES, getApiBaseUrlByController } from '../tests/common/api.js';
 import { loadEnv, resolveFromRepo } from '../tests/common/env.js';
@@ -90,6 +91,99 @@ function saveStatsToFile() {
     return summaryFile;
 }
 
+function isArrayBufferLike(value) {
+    return (
+        value instanceof ArrayBuffer ||
+        ArrayBuffer.isView(value)
+    );
+}
+
+function bufferFromUnknown(content, encoding = 'base64') {
+    if (content === undefined || content === null) {
+        return Buffer.alloc(0);
+    }
+    if (Buffer.isBuffer(content)) return content;
+    if (content instanceof ArrayBuffer) return Buffer.from(new Uint8Array(content));
+    if (isArrayBufferLike(content)) {
+        const view = content;
+        return Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+    }
+    if (typeof content === 'string') {
+        const normalizedEncoding = (encoding || 'utf8').toLowerCase();
+        if (normalizedEncoding === 'base64') return Buffer.from(content, 'base64');
+        return Buffer.from(content, normalizedEncoding);
+    }
+    return Buffer.from(String(content));
+}
+
+function normalizeFormFileDescriptor(descriptor) {
+    const defaultName = `upload_${Date.now()}.bin`;
+    const defaultType = 'application/octet-stream';
+    if (descriptor === undefined || descriptor === null) {
+        throw new Error('File descriptor must contain data.');
+    }
+
+    if (
+        Buffer.isBuffer(descriptor) ||
+        descriptor instanceof ArrayBuffer ||
+        isArrayBufferLike(descriptor) ||
+        typeof descriptor === 'string'
+    ) {
+        const buffer = bufferFromUnknown(descriptor, 'base64');
+        return {
+            buffer,
+            filename: defaultName,
+            contentType: defaultType,
+            summary: { filename: defaultName, sizeBytes: buffer.length, encoding: 'base64' },
+        };
+    }
+
+    if (typeof descriptor === 'object') {
+        const {
+            content,
+            filename = defaultName,
+            contentType = defaultType,
+            encoding = 'base64',
+        } = descriptor || {};
+        const buffer = bufferFromUnknown(content ?? descriptor, encoding);
+        return {
+            buffer,
+            filename,
+            contentType,
+            summary: { filename, sizeBytes: buffer.length, encoding: encoding || 'utf8' },
+        };
+    }
+
+    const buffer = bufferFromUnknown(descriptor, 'utf8');
+    return {
+        buffer,
+        filename: defaultName,
+        contentType: defaultType,
+        summary: { filename: defaultName, sizeBytes: buffer.length, encoding: 'utf8' },
+    };
+}
+
+function buildFormDataPayload(payload = {}) {
+    const formData = new FormData();
+    const sanitized = {};
+    for (const [key, value] of Object.entries(payload || {})) {
+        if (value === undefined || value === null) continue;
+        if (key === 'File') {
+            const { buffer, filename, contentType, summary } = normalizeFormFileDescriptor(value);
+            formData.append(key, buffer, { filename, contentType });
+            sanitized[key] = summary;
+            continue;
+        }
+        const formattedValue =
+            typeof value === 'object' && !(value instanceof Date)
+                ? JSON.stringify(value)
+                : String(value);
+        formData.append(key, formattedValue);
+        sanitized[key] = value;
+    }
+    return { formData, sanitizedPayload: sanitizeForReporting(sanitized) };
+}
+
 process.on('exit', () => {
     let summaryFilePath = null;
     try { summaryFilePath = saveStatsToFile(); } catch (e) { console.error('[BaseController] Error saving statistics:', e.message); }
@@ -153,15 +247,16 @@ class BaseController {
         try { fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8'); } catch {}
     }
 
-    _prepareAuthParams(data = {}, token = null) {
+    _prepareAuthParams(data = {}, token = null, authOptions = {}) {
         // *** ИЗМЕНЕНИЕ 3: Принудительная перезагрузка сессии (обход кэша) ***
         const storedSession = loadStoredSession(true); 
         const effectiveToken = token || storedSession?.sessionToken || storedSession?.authToken || null;
         const finalData = { ...data };
-        if (effectiveToken && !('Token' in finalData)) finalData.Token = effectiveToken;
-        if (this.pinCode && !('PinCode' in finalData)) finalData.PinCode = this.pinCode;
-        return finalData;
-    }
+        const skipPinCode = Boolean(authOptions?.skipPinCode);
+        if (effectiveToken && !('Token' in finalData)) finalData.Token = effectiveToken;
+        if (this.pinCode && !skipPinCode && !('PinCode' in finalData)) finalData.PinCode = this.pinCode;
+        return finalData;
+    }
 
     _buildEndpoint(endpoint) {
         let e = endpoint.trim();
@@ -198,20 +293,22 @@ class BaseController {
 
   async _executeRequest(method, endpoint, dataOrParams, token, isPost) {
     let requestMeta = null;
-    if (
-      dataOrParams &&
-      typeof dataOrParams === 'object' &&
-      Object.prototype.hasOwnProperty.call(dataOrParams, '__meta')
-    ) {
+    let skipPinCode = false;
+    const hasPayloadObject = dataOrParams && typeof dataOrParams === 'object';
+    if (hasPayloadObject && Object.prototype.hasOwnProperty.call(dataOrParams, '__meta')) {
       const metaSource = dataOrParams.__meta;
       if (metaSource && typeof metaSource === 'object') {
         requestMeta = { ...metaSource };
       }
       delete dataOrParams.__meta;
     }
+    if (hasPayloadObject && Object.prototype.hasOwnProperty.call(dataOrParams, '__skipPinCode')) {
+      skipPinCode = Boolean(dataOrParams.__skipPinCode);
+      delete dataOrParams.__skipPinCode;
+    }
     const start = performance.now();
     const { fullRoute } = this._registerEndpoint(endpoint, method);
-    const finalDataOrParams = this._prepareAuthParams(dataOrParams, token);
+    const finalDataOrParams = this._prepareAuthParams(dataOrParams, token, { skipPinCode });
     const finalEndpoint = this._buildEndpoint(endpoint);
     const headers = { 'Accept': 'application/json' };
     if (isPost) headers['Content-Type'] = 'application/json';
@@ -298,11 +395,143 @@ class BaseController {
             }
             throw error;
         }
-    }
+  }
 
-    async post(endpoint, payload = {}, token = null) {
-        return this._executeRequest('POST', endpoint, payload, token, true);
-    }
+  async postForm(endpoint, payload = {}, token = null) {
+    let requestMeta = null;
+    let skipPinCode = false;
+    const hasPayloadObject = payload && typeof payload === 'object' && !Array.isArray(payload);
+    if (hasPayloadObject && Object.prototype.hasOwnProperty.call(payload, '__meta')) {
+      const metaSource = payload.__meta;
+      if (metaSource && typeof metaSource === 'object') {
+        requestMeta = { ...metaSource };
+      }
+      delete payload.__meta;
+    }
+    if (hasPayloadObject && Object.prototype.hasOwnProperty.call(payload, '__skipPinCode')) {
+      skipPinCode = Boolean(payload.__skipPinCode);
+      delete payload.__skipPinCode;
+    }
+
+    const start = performance.now();
+    const { fullRoute } = this._registerEndpoint(endpoint, 'POST');
+    const preparedPayload = this._prepareAuthParams(payload, token, { skipPinCode });
+    const { formData, sanitizedPayload } = buildFormDataPayload(preparedPayload);
+    const finalEndpoint = this._buildEndpoint(endpoint);
+    const headers = { ...formData.getHeaders(), Accept: 'application/json' };
+    const axiosOptions = { headers };
+    if (requestMeta?.responseType) {
+      axiosOptions.responseType = requestMeta.responseType;
+    }
+    if (requestMeta?.timeoutMs && isFinite(requestMeta.timeoutMs)) {
+      axiosOptions.timeout = Number(requestMeta.timeoutMs);
+    }
+
+    try {
+      const response = await this.httpClient.post(finalEndpoint, formData, axiosOptions);
+      const duration = performance.now() - start;
+      const isLogicalError = String(response?.data?.Status).toLowerCase() === 'error';
+      const errorMessage = isLogicalError
+        ? response.data.ErrorMessage || JSON.stringify(response.data, null, 2)
+        : null;
+      updateStats(fullRoute, duration, isLogicalError);
+
+      const responsePayload = response?.data?.response ?? response?.data;
+      const sanitizedResponsePayload = sanitizeForReporting(responsePayload);
+      if (sanitizedResponsePayload && typeof sanitizedResponsePayload === 'object') {
+        delete sanitizedResponsePayload.request;
+      }
+
+      if (!IS_CATALOG_RUN) {
+        const reqAtt = writeAttachmentSync('Request', sanitizedPayload, 'application/json');
+        const respAtt = writeAttachmentSync(
+          'Response',
+          sanitizedResponsePayload ?? responsePayload,
+          'application/json'
+        );
+        const allureStatus = isLogicalError ? 'failed' : 'passed';
+        writeTestResultSync(
+          {
+            name: `${this.controllerName}/${endpoint}`,
+            fullName: `${this.controllerName}/${endpoint}`,
+            status: allureStatus,
+            labels: [
+              { name: 'controller', value: this.controllerName },
+              ...(isLogicalError ? [{ name: 'type', value: 'logical_error' }] : []),
+            ],
+            attachments: [reqAtt, respAtt],
+            description: isLogicalError ? `Logical error inside 200 response: ${errorMessage}` : '',
+          },
+          {
+            startedAt: start,
+            durationMs: duration,
+            error: isLogicalError ? new Error(`Logical Error (Status=Error): ${errorMessage}`) : undefined,
+          }
+        );
+      }
+
+      if (isLogicalError) {
+        this.saveArtifact(
+          `error_logical_post_form`,
+          sanitizeForReporting(response.data),
+          finalEndpoint.replace(/\//g, '_')
+        );
+        throw new Error(`API Logical Error at ${finalEndpoint}: ${errorMessage}`);
+      }
+
+      this.saveArtifact(
+        'request_post_form',
+        sanitizedPayload,
+        finalEndpoint.replace(/\//g, '_')
+      );
+      this.saveArtifact(
+        'response_post_form',
+        sanitizedResponsePayload ?? responsePayload,
+        finalEndpoint.replace(/\//g, '_')
+      );
+
+      ensureSuccess(response);
+      return {
+        request: { method: 'POST_FORM', url: this.baseURL + finalEndpoint, body: sanitizedPayload },
+        response: response.data,
+      };
+    } catch (error) {
+      const duration = performance.now() - start;
+      updateStats(fullRoute, duration, true);
+      if (error?.response) {
+        const { status, statusText, data } = error.response;
+        console.error(`[${this.controllerName}]: POST ${finalEndpoint} - HTTP Error ${status}:`, data);
+        if (!IS_CATALOG_RUN) {
+          const respAtt = writeAttachmentSync(
+            'Error response',
+            sanitizeForReporting(data || error.response),
+            'application/json'
+          );
+          writeTestResultSync(
+            {
+              name: `${this.controllerName}/${endpoint}`,
+              fullName: `${this.controllerName}/${endpoint}`,
+              status: 'failed',
+              labels: [{ name: 'controller', value: this.controllerName }],
+              attachments: [respAtt],
+            },
+            { error, startedAt: start, durationMs: duration }
+          );
+        }
+        this.saveArtifact(
+          `error_${status}_post_form`,
+          sanitizeForReporting(data),
+          finalEndpoint.replace(/\//g, '_')
+        );
+        throw new Error(`Error POST ${finalEndpoint}: ${status} ${statusText}`);
+      }
+      throw error;
+    }
+  }
+
+  async post(endpoint, payload = {}, token = null) {
+    return this._executeRequest('POST', endpoint, payload, token, true);
+  }
 
     async get(endpoint, params = {}, token = null) {
         return this._executeRequest('GET', endpoint, params, token, false);

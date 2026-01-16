@@ -630,6 +630,23 @@ function getPinCodeFromEnvTxt() {
 
 }
 
+function stripInternalMetaFields(value) {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    value.forEach(stripInternalMetaFields);
+    return;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, '__skipPinCode')) {
+    delete value.__skipPinCode;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, '__meta')) {
+    delete value.__meta;
+  }
+  for (const key of Object.keys(value)) {
+    stripInternalMetaFields(value[key]);
+  }
+}
+
 
 
 function evaluateTemplate(expr, vars, helpers) {
@@ -998,18 +1015,10 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
       payload = substitute(payload, { sessionToken });
       const injectedFields = new Set();
+      const skipPinSetting = step.request?.skipPinCode;
       const hasMeaningfulValue = value =>
         !(value === undefined || value === null || value === '');
 
-      const pinProvided =
-        Object.prototype.hasOwnProperty.call(payload, 'PinCode') && hasMeaningfulValue(payload.PinCode);
-      if (!pinProvided) {
-        const pinFromEnv = getPinCodeFromEnvTxt() ?? '';
-        if (pinFromEnv !== '') {
-          // Сохраняем автоматически подставленный PIN-код в payload, чтобы он был виден в отчётах.
-          payload.PinCode = pinFromEnv;
-        }
-      }
       const tokenProvided =
         Object.prototype.hasOwnProperty.call(payload, 'Token') && hasMeaningfulValue(payload.Token);
       if (!tokenProvided) {
@@ -1018,6 +1027,19 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       }
 
       payload = resolveTemplateVars(payload, ctx.vars, templateHelpers);
+
+      const shouldSkipPin = skipPinSetting === true;
+      const pinResolved =
+        Object.prototype.hasOwnProperty.call(payload, 'PinCode') && hasMeaningfulValue(payload.PinCode);
+      if (!shouldSkipPin && !pinResolved) {
+        const pinFromEnv = getPinCodeFromEnvTxt() ?? '';
+        if (pinFromEnv !== '') {
+          payload.PinCode = pinFromEnv;
+        }
+      }
+      if (shouldSkipPin) {
+        payload.__skipPinCode = true;
+      }
 
       const skipTimeoutCfg = step.skipOnTimeout;
       const skipTimeoutEnabled =
@@ -1104,6 +1126,9 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       } finally {
         if (metaApplied && payload && typeof payload === 'object') {
           delete payload.__meta;
+        }
+        if (payload && typeof payload === 'object') {
+          stripInternalMetaFields(payload);
         }
       }
 

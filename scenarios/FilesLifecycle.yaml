@@ -1,0 +1,94 @@
+scenario: Files lifecycle
+
+variables:
+  filesPlainText: null
+  filesBase64: null
+  filesFileName: null
+  uploadedFileId: null
+
+steps:
+  Files_UploadTemp:
+    title: Загружаем временный файл через Files/Upload
+    type: endpoint
+    use: FilesController.upload
+    saveAs: Files_UploadTemp
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        File:
+          filename: "{{ filesFileName = filesFileName || ('auto_file_' + Date.now() + '.txt') }}"
+          contentType: "text/plain"
+          encoding: "base64"
+          content: "{{ (() => { filesPlainText = filesPlainText || ('Files auto content ' + Date.now()); filesBase64 = Buffer.from(filesPlainText, 'utf8').toString('base64'); return filesBase64; })() }}"
+
+  Files_ListUploaded:
+    title: Получаем загруженный файл через Files/List
+    type: endpoint
+    use: FilesController.list
+    saveAs: Files_ListUploaded
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        RequestedIds:
+          - "{{ ensure(uploadedFileId = uploadedFileId || Files_UploadTemp?.Id, 'Не найден идентификатор загруженного файла.') }}"
+    dependencies: [Files_UploadTemp]
+
+  Files_DownloadUploaded:
+    title: Скачиваем файл по Id через Files/Download
+    type: endpoint
+    use: FilesController.download
+    saveAs: Files_DownloadUploaded
+    responseFile:
+      name: "{order}_downloaded_file_{datetime}.bin"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ (() => { const fileId = ensure(uploadedFileId = uploadedFileId || Files_UploadTemp?.Id, 'Не удалось определить Id файла для скачивания.'); const entry = (Files_ListUploaded?.Files || []).find(item => item?.Id === fileId); if (!entry) throw new Error('Файл не найден в ответе Files/List.'); return fileId; })() }}"
+    dependencies: [Files_ListUploaded]
+
+  Files_DeleteUploaded:
+    title: Удаляем загруженный файл через Files/Delete
+    type: endpoint
+    use: FilesController.delete
+    saveAs: Files_DeleteUploaded
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ (() => { const fileId = ensure(uploadedFileId = uploadedFileId || Files_UploadTemp?.Id, 'Не удалось определить Id файла для удаления.'); const raw = Files_DownloadUploaded; if (!raw) throw new Error('Нет данных скачанного файла, сравнение невозможно.'); let buffer; if (Buffer.isBuffer(raw)) buffer = raw; else if (raw instanceof ArrayBuffer) buffer = Buffer.from(new Uint8Array(raw)); else if (ArrayBuffer.isView(raw)) buffer = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength); else if (typeof raw === 'string') buffer = Buffer.from(raw, 'base64'); else buffer = Buffer.from(String(raw)); const downloadedText = buffer.toString('utf8'); if (downloadedText !== filesPlainText) { throw new Error('Содержимое скачанного файла отличается от загруженного.'); } return fileId; })() }}"
+    dependencies: [Files_DownloadUploaded]
+
+  Files_VerifyDeletion:
+    title: Проверяем, что файл помечен удалённым через Files/List
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Files_VerifyDeletion
+    request:
+      body:
+        controller: "FilesController"
+        method: "list"
+        listPath: "Files"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 1
+        maxPages: 1
+        stopWhenFound: true
+        baseBody:
+          Token: "{{sessionToken}}"
+          RequestedIds:
+            - "{{ ensure(uploadedFileId, 'Не удалось определить Id файла для финальной проверки.') }}"
+        match:
+          Id: "{{ uploadedFileId }}"
+          IsDeleted: true
+    expect:
+      matched: true
+    dependencies: [Files_DeleteUploaded]
+
+execution_order:
+  - Files_UploadTemp
+  - Files_ListUploaded
+  - Files_DownloadUploaded
+  - Files_DeleteUploaded
+  - Files_VerifyDeletion

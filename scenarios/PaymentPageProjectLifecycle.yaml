@@ -1,0 +1,183 @@
+scenario: Payment Page Project lifecycle
+
+variables:
+  paymentProjectMerchantName: null
+  paymentProjectMerchantLabel: null
+  paymentProjectName: null
+  paymentProjectLabel: null
+  paymentProjectLabelUpdated: null
+  paymentProjectId: null
+  paymentProjectMerchantId: null
+  paymentProjectBaseCurrency: null
+  paymentProjectCurrencies: null
+  paymentProjectServiceKey: null
+  paymentProjectSecret: null
+
+steps:
+  Merchant_CreatePaymentProjectOwner:
+    title: Создаем мерчанта для проекта оплаты
+    type: endpoint
+    use: MerchantController.create
+    saveAs: Merchant_CreatePaymentProjectOwner
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Name: "{{ paymentProjectMerchantName = paymentProjectMerchantName || ('PaymentProjectMerchant_' + Date.now()) }}"
+        Label: "{{ paymentProjectMerchantLabel = paymentProjectMerchantLabel || ('PaymentProjectMerchantLabel_' + Date.now()) }}"
+        IsReusableMode: false
+        PublicWithdrawalAllowed: false
+        PublicWithdrawalIPs: "10.20.30.40"
+        IsReviewPublicApi: false
+        CallBackLink: "https://payment-project.example/callback"
+        CallBackToken: "payment-project-token"
+        Logo: null
+        AmlAllow: true
+
+  PaymentProject_GetMerchantList:
+    title: Получаем список мерчантов для привязки проекта
+    type: endpoint
+    use: PaymentProjectController.getMerchantList
+    saveAs: PaymentProject_GetMerchantList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_CreatePaymentProjectOwner]
+
+  PaymentProject_GetCryptoCurrencyList:
+    title: Загружаем список доступных валют проекта
+    type: endpoint
+    use: PaymentProjectController.getCryptoCurrencyList
+    saveAs: PaymentProject_GetCryptoCurrencyList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  PaymentProject_CreateProject:
+    title: Создаем Payment Page проект
+    type: endpoint
+    use: PaymentProjectController.createProject
+    saveAs: PaymentProject_CreateProject
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Project:
+          Id: 0
+          IsActive: true
+          PaymentServiceHost: "https://payment-project.example/service"
+          # Ключи формируем в base64, иначе UpdateProject отклоняет запрос.
+          PaymentServiceKey: "{{ paymentProjectServiceKey = paymentProjectServiceKey || Buffer.from('PaymentProjectKey_' + Date.now()).toString('base64') }}"
+          Secret: "{{ paymentProjectSecret = paymentProjectSecret || Buffer.from('PaymentProjectSecret_' + Date.now()).toString('base64') }}"
+          LanguageId: 1
+          Label: "{{ paymentProjectLabel = paymentProjectLabel || ('PaymentPageProject_' + Date.now()) }}"
+          MerchantId: "{{ (() => { const merchantId = paymentProjectMerchantId = paymentProjectMerchantId || Merchant_CreatePaymentProjectOwner?.Merchant?.Id; return ensure(merchantId, 'Не удалось определить Id мерчанта для проекта.'); })() }}"
+          TimeForPaymentMinutes: 15
+          # Берем доступные валюты из справочника PaymentPageProject, чтобы проект создавался валидно.
+          BaseCurrency: "{{ paymentProjectBaseCurrency = paymentProjectBaseCurrency || 'USD' }}"
+          CurrenciesList: "{{ (() => { const items = (PaymentProject_GetCryptoCurrencyList?.Data || []).filter(Boolean); if (!items.length) throw new Error('Не удалось подготовить список валют.'); const picked = items.slice(0, Math.min(3, items.length)); paymentProjectCurrencies = paymentProjectCurrencies || picked; return JSON.stringify(picked); })() }}"
+          AmountDecimals: 2
+          ServiceFee: 0.5
+          ConfirmationFee: 0.1
+          AmlVerificationSettings: null
+          WebsiteUrl: "https://payment-project.example"
+          SuccessfulPaymentUrl: "https://payment-project.example/success"
+          FailedPaymentUrl: "https://payment-project.example/fail"
+          BacklinkUrl: "https://payment-project.example/back"
+          DefaultButtonCode: "payment-project-auto-button"
+        Localizations:
+          - LanguageId: 1
+            ProjectName: "{{ paymentProjectName = paymentProjectName || ('PaymentPageProjectName_' + Date.now()) }}"
+            SupportEmail: "support@payment-project.example"
+            TermsAndConditions: "https://payment-project.example/terms"
+            HelpTopic: "Auto help text"
+    dependencies:
+      - Merchant_CreatePaymentProjectOwner
+      - PaymentProject_GetCryptoCurrencyList
+
+  PaymentProject_GetProjectCreated:
+    title: Получаем созданный проект для подготовки обновления
+    type: endpoint
+    use: PaymentProjectController.getProject
+    saveAs: PaymentProject_GetProjectCreated
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ (() => { const id = paymentProjectId = paymentProjectId || PaymentProject_CreateProject?.Data?.Project?.Id || PaymentProject_CreateProject?.Project?.Id || PaymentProject_CreateProject?.Id; return ensure(id, 'Не удалось определить Id проекта.'); })() }}"
+    dependencies: [PaymentProject_CreateProject]
+
+  PaymentProject_UpdateProject:
+    title: Обновляем настройки Payment Page проекта
+    type: endpoint
+    use: PaymentProjectController.updateProject
+    saveAs: PaymentProject_UpdateProject
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Project: "{{ (() => { const source = PaymentProject_GetProjectCreated?.Data?.Project || PaymentProject_GetProjectCreated?.Project; if (!source?.Id) throw new Error('Не удалось получить данные проекта для обновления.'); const updated = { ...source }; updated.Label = paymentProjectLabelUpdated = paymentProjectLabelUpdated || ((paymentProjectLabel || 'PaymentPageProject') + '_updated'); updated.TimeForPaymentMinutes = 30; updated.WebsiteUrl = 'https://payment-project.example/updated'; return updated; })() }}"
+        # Локализации отправляем в исходном виде, чтобы не сломать base64-поля.
+        Localizations: "{{ (() => { const locs = PaymentProject_GetProjectCreated?.Data?.Localization || PaymentProject_GetProjectCreated?.Localization || []; if (!locs.length) { return [{ LanguageId: 1, ProjectName: (paymentProjectName || ('PaymentPageProjectName_' + Date.now())) + ' (updated)' }]; } return locs.map(loc => ({ ...loc, ProjectName: (paymentProjectName || loc.ProjectName || 'PaymentPageProject') + ' (updated)' })); })() }}"
+    dependencies: [PaymentProject_GetProjectCreated]
+
+  PaymentProject_GetProject:
+    title: Получаем проект по идентификатору
+    type: endpoint
+    use: PaymentProjectController.getProject
+    saveAs: PaymentProject_GetProject
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ paymentProjectId }}"
+    dependencies: [PaymentProject_UpdateProject]
+
+  PaymentProject_GetProjectList:
+    title: Получаем список проектов с фильтром по названию
+    type: endpoint
+    use: PaymentProjectController.getProjectList
+    saveAs: PaymentProject_GetProjectList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+        Search: "{{ paymentProjectLabelUpdated || paymentProjectLabel }}"
+        SortDirection: "ASC"
+    dependencies: [PaymentProject_UpdateProject]
+
+  PaymentProject_GetProjectComboList:
+    title: Загружаем комбинированный список проектов
+    type: endpoint
+    use: PaymentProjectController.getProjectComboList
+    saveAs: PaymentProject_GetProjectComboList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [PaymentProject_UpdateProject]
+
+  PaymentProject_GetInvoiceList:
+    title: Получаем список инвойсов проекта
+    type: endpoint
+    use: PaymentProjectController.getInvoiceList
+    saveAs: PaymentProject_GetInvoiceList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        ProjectIds:
+          - "{{ paymentProjectId }}"
+        PaymentInvoiceStatuses: null
+        FromDate: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+        Page: 1
+        Count: 20
+    dependencies: [PaymentProject_UpdateProject]
+
+execution_order:
+  - Merchant_CreatePaymentProjectOwner
+  - PaymentProject_GetMerchantList
+  - PaymentProject_GetCryptoCurrencyList
+  - PaymentProject_CreateProject
+  - PaymentProject_GetProjectCreated
+  - PaymentProject_UpdateProject
+  - PaymentProject_GetProject
+  - PaymentProject_GetProjectList
+  - PaymentProject_GetProjectComboList
+  - PaymentProject_GetInvoiceList
