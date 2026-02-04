@@ -77,7 +77,11 @@ function matchesCriteria(item, criteria = {}) {
 
       if (Array.isArray(expected.$in)) return expected.$in.includes(actual);
 
-      if ('$ne' in expected) return actual !== expected.$ne;
+      if ('$ne' in expected) {
+        // Для "$ne: null" считаем валидным только заполненное значение (не null/undefined/пустая строка).
+        if (expected.$ne === null) return actual !== null && actual !== undefined && actual !== '';
+        return actual !== expected.$ne;
+      }
 
       if (expected.$contains) return typeof actual === 'string' && String(actual).includes(expected.$contains);
 
@@ -126,15 +130,23 @@ function findBy(items = [], criteria = {}) {
 
 
 function ensureValue(value, message = 'Значение обязательно и не может быть пустым') {
+  // Strictly validate template helpers to avoid false/0.
+  const isEmptyArray = Array.isArray(value) && value.length === 0;
+  const isInvalidNumber =
+    typeof value === 'number' && (!Number.isFinite(value) || value === 0);
 
-  if (value === undefined || value === null || value === '') {
-
+  if (
+    value === undefined ||
+    value === null ||
+    value === '' ||
+    value === false ||
+    isEmptyArray ||
+    isInvalidNumber
+  ) {
     throw new Error(message);
-
   }
 
   return value;
-
 }
 
 
@@ -798,7 +810,8 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
   const logger = createLogger({});
 
-  const login = await runnerLogin({ forceRefresh: false });
+  // Всегда обновляем токен, чтобы избежать устаревшей сессии.
+  const login = await runnerLogin({ forceRefresh: true });
 
   const sessionToken = login.sessionToken;
 
@@ -1341,8 +1354,13 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       logger.info(`[done] ${iterationStepName} (${durationMs} ms)`);
 
       if (error) {
-        failureOccurred = true;
-        break;
+        // Allow per-iteration soft failures when requested by the scenario.
+        if (step?.continueOnError === true) {
+          logger.warn(`[continue] ${iterationStepName}: ${error.message}`);
+        } else {
+          failureOccurred = true;
+          break;
+        }
       }
     }
 

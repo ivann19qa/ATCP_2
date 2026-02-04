@@ -1,0 +1,136 @@
+# Сценарий покрывает CRUD и управление пользователями в RoleController.
+scenario: RoleEndpoints
+variables:
+  autoRoleName: null
+  updatedRoleName: null
+  createdRoleId: null
+  adminUserId: null
+steps:
+  # Шаг 1: получить данные текущего администратора для работы со списками пользователей.
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_CurrentSelf
+    request:
+      endpoint: /Self
+      body: {}
+
+  # Шаг 2: убедиться, что удалось прочитать список ролей (страничный запрос).
+  Role_ListBefore:
+    title: Role.GetList
+    type: endpoint
+    use: RoleController.get
+    request:
+      endpoint: /Get
+      body:
+        Page: 1
+        Count: 20
+
+  # Шаг 3: создать новую роль и сохранить её идентификатор.
+  Role_Create:
+    title: Role.Create
+    type: endpoint
+    use: RoleController.create
+    saveAs: Role_Create
+    request:
+      endpoint: /Create
+      body:
+        Name: "{{ autoRoleName = autoRoleName || ('AutoRole_' + Date.now()) }}"
+        Comment: "Автоматически созданная роль"
+
+  # Шаг 4: убедиться, что новая роль появилась в списке.
+  Role_VerifyCreated:
+    title: Role.VerifyCreated
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: "RoleController"
+        method: "get"
+        listPath: "Roles"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 20
+        match:
+          Id: "{{ createdRoleId = createdRoleId || (Role_Create?.Role?.Id || Role_Create?.Id) }}"
+        maxPages: 5
+
+  # Шаг 5: отредактировать роль, поменяв имя и комментарий.
+  Role_Edit:
+    title: Role.Edit
+    type: endpoint
+    use: RoleController.edit
+    saveAs: Role_Edit
+    request:
+      endpoint: /Edit
+      body:
+        Id: "{{ createdRoleId }}"
+        Name: "{{ updatedRoleName = updatedRoleName || (autoRoleName + '_updated') }}"
+        Comment: "Обновлённый комментарий роли"
+
+  # Шаг 6: убедиться, что обновлённое имя присутствует в списке.
+  Role_VerifyEdited:
+    title: Role.VerifyEdited
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: "RoleController"
+        method: "get"
+        listPath: "Roles"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 20
+        match:
+          Id: "{{ createdRoleId }}"
+          Name: "{{ updatedRoleName }}"
+        maxPages: 5
+
+  # Шаг 7: добавить текущего пользователя в созданную роль.
+  Role_AddUser:
+    title: Role.AddUser
+    type: endpoint
+    use: RoleController.addUser
+    request:
+      endpoint: /AddUser
+      body:
+        RoleId: "{{ createdRoleId }}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_CurrentSelf?.Data?.Id || Admin_CurrentSelf?.User?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+
+  # Шаг 8: удалить пользователя из роли.
+  Role_RemoveUser:
+    title: Role.RemoveUser
+    type: endpoint
+    use: RoleController.removeUser
+    dependencies: [Role_AddUser]
+    request:
+      endpoint: /RemoveUser
+      body:
+        RoleId: "{{ createdRoleId }}"
+        UserId: "{{ adminUserId }}"
+
+  # Шаг 9: удалить созданную роль.
+  Role_Delete:
+    title: Role.Delete
+    type: endpoint
+    use: RoleController.delete
+    dependencies: [Role_RemoveUser]
+    request:
+      endpoint: /Delete
+      body:
+        Id: "{{ createdRoleId }}"
+        Token: "{{sessionToken}}"
+
+execution_order:
+  - Admin_GetSelf
+  - Role_ListBefore
+  - Role_Create
+  - Role_VerifyCreated
+  - Role_Edit
+  - Role_VerifyEdited
+  - Role_AddUser
+  - Role_RemoveUser
+  - Role_Delete

@@ -1,15 +1,27 @@
 # Добавляем сценарии с директории scenarios#
-scenarios/MerchantList.yaml | true
-scenarios/MerchantLifecycle.yaml | true
-scenarios/MerchantBulkLifecycle.yaml | true
-scenarios/ActivityEvent.yaml | true
-scenarios/AddressLifecycle.yaml | true
-scenarios/AddressAmlLifecycle.yaml | true 
-scenarios/CurrencyLifecycle.yaml | true
-scenarios/BlockchainSmoke.yaml | true
-scenarios/BlockchainSyncLifecycle.yaml | true
-scenarios/BillingLifecycle.yaml | true
-scenarios/SettingsSmoke.yaml | true 
-scenarios/PortfolioSmoke.yaml | true
-scenarios/GasStationLifecycle.yaml | true
-scenarios/MerchantArchiveCleanup.yaml | false # Дополнительный сценарий для очистки архивных мерчантов#
+scenarios/MerchantList.yaml | false
+scenarios/MerchantLifecycle.yaml | false
+scenarios/MerchantBulkLifecycle.yaml | false
+scenarios/ActivityEvent.yaml | false
+scenarios/PermissionEndpoints.yaml | false
+scenarios/AddressLifecycle.yaml | false
+scenarios/AddressAmlLifecycle.yaml | false 
+scenarios/CurrencyLifecycle.yaml | false
+scenarios/BlockchainSmoke.yaml | false
+scenarios/BlockchainSyncLifecycle.yaml | false
+scenarios/BillingLifecycle.yaml | false
+scenarios/SettingsSmoke.yaml | false 
+scenarios/PortfolioSmoke.yaml | false
+scenarios/PaymentPageProjectLifecycle.yaml | false
+scenarios/FilesLifecycle.yaml | false
+scenarios/GasStationLifecycle.yaml | false
+scenarios/WithdrawalManualLifecycle.yaml | false
+scenarios/WithdrawalManual_TRX.yaml | true 
+scenarios/WithdrawalManual_SL1.yaml | true
+scenarios/WithdrawalManual_SL2.yaml | true
+scenarios/WithdrawalManual_SL3.yaml | true
+scenarios/TransactionEndpoints.yaml | false
+scenarios/WithdrawalManualLifecycleAllParam.yaml | false
+#scenarios/MerchantArchiveCleanup.yaml | false # Дополнительный сценарий для очистки архивных мерчантов#
+
+

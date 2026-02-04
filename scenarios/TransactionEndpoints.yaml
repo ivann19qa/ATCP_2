@@ -1,0 +1,142 @@
+# Transaction controller smoke checks covering each method.
+scenario: TransactionEndpoints
+variables: {}
+steps:
+  # Step 1: retrieve transactions currently in process.
+  Transaction_InProcess:
+    title: Transaction.GetTransactionsInProcess
+    type: endpoint
+    use: TransactionController.getTransactionsInProcess
+    saveAs: Transaction_InProcess
+    request:
+      endpoint: /GetTransactionsInProcess
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+
+  # Step 2: retrieve general transaction list for comparison.
+  Transaction_List:
+    title: Transaction.GetTransactions
+    type: endpoint
+    use: TransactionController.getTransactions
+    saveAs: Transaction_List
+    request:
+      endpoint: /GetTransactions
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+        SortField: "Date"
+        SortDirection: "DESC"
+
+  # Step 3: fetch detailed payload for a representative transaction.
+  Transaction_GetTransaction:
+    title: Transaction.GetTransaction
+    type: endpoint
+    use: TransactionController.getTransaction
+    saveAs: Transaction_Details
+    request:
+      endpoint: /GetTransaction
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ ensure(Transaction_InProcess?.Transactions?.[0]?.Id || Transaction_List?.Transactions?.[0]?.Id, 'Unable to locate sample transaction for GetTransaction') }}"
+    dependencies: [Transaction_InProcess]
+
+  # Step 4: collect repeats for the same transaction id.
+  Transaction_ListRepeat:
+    title: Transaction.ListRepeat
+    type: endpoint
+    use: TransactionController.listRepeat
+    request:
+      endpoint: /ListRepeat
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ ensure(Transaction_InProcess?.Transactions?.[0]?.Id || Transaction_List?.Transactions?.[0]?.Id, 'Unable to locate sample transaction for ListRepeat') }}"
+    dependencies: [Transaction_InProcess]
+
+  # Step 5: set a comment to verify write access.
+  Transaction_SetComment:
+    title: Transaction.SetComment
+    type: endpoint
+    use: TransactionController.setComment
+    request:
+      endpoint: /SetComment
+      body:
+        Token: "{{sessionToken}}"
+        TransactionId: "{{ ensure(Transaction_InProcess?.Transactions?.[0]?.Id || Transaction_List?.Transactions?.[0]?.Id, 'Unable to locate sample transaction for SetComment') }}"
+        Comment: "Automated test comment"
+    dependencies: [Transaction_InProcess]
+
+  # Step 6: trigger a manual notification for the same transaction.
+  Transaction_SendNotification:
+    title: Transaction.SendNotificationManually
+    type: endpoint
+    use: TransactionController.sendNotificationManually
+    request:
+      endpoint: /SendNotificationManually
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Transaction_InProcess?.Transactions?.[0]?.Id || Transaction_List?.Transactions?.[0]?.Id, 'Unable to locate sample transaction for SendNotificationManually') }}"
+    dependencies: [Transaction_InProcess]
+
+  # Step 7: move the transaction to the top of the queue.
+  Transaction_MoveToTop:
+    title: Transaction.MoveToTopOfQueue
+    type: endpoint
+    use: TransactionController.moveToTopOfQueue
+    request:
+      endpoint: /MoveToTopOfQueue
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Transaction_InProcess?.Transactions?.[0]?.Id || Transaction_List?.Transactions?.[0]?.Id, 'Unable to locate sample transaction for MoveToTopOfQueue') }}"
+    dependencies: [Transaction_InProcess]
+
+  # Step 8: download the bulk withdrawal report for the sample transaction.
+  Transaction_BulkReport:
+    title: Transaction.GetBulkWithdrawalReport
+    type: endpoint
+    use: TransactionController.getBulkWithdrawalReport
+    request:
+      endpoint: /GetBulkWithdrawalReport
+      body:
+        Token: "{{sessionToken}}"
+        TransactionId: "{{ ensure(Transaction_InProcess?.Transactions?.[0]?.Id || Transaction_List?.Transactions?.[0]?.Id, 'Unable to locate sample transaction for BulkWithdrawalReport') }}"
+        Format: 1
+    responseFile:
+      name: "transaction_bulk_withdrawal_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    dependencies: [Transaction_InProcess]
+
+  # Step 9: export a transactions report over the last week.
+  Transaction_Report:
+    title: Transaction.GetTransactionsReport
+    type: endpoint
+    use: TransactionController.getTransactionsReport
+    request:
+      endpoint: /GetTransactionsReport
+      body:
+        Token: "{{sessionToken}}"
+        Format: 1
+        FromDate: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+        Page: 1
+        Count: 20
+    responseFile:
+      name: "transaction_report_last7days_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+
+execution_order:
+  - Transaction_InProcess
+  - Transaction_List
+  - Transaction_GetTransaction
+  - Transaction_ListRepeat
+  - Transaction_SetComment
+  - Transaction_SendNotification
+  - Transaction_MoveToTop
+  - Transaction_BulkReport
+  - Transaction_Report

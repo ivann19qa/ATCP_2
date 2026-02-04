@@ -1,0 +1,974 @@
+﻿scenario: WithdrawalManual_SL3
+
+variables:
+  # Список валют для подгрузки настроек комиссий (можно оставить полным).
+  manualAllParamCurrencySymbols:
+    - BTC
+    - TRX
+    - USDT-TRC20
+    - ETH
+    - USDT-ERC20
+    - USDC-ERC20
+    - BNB
+    - USDT-BEP20
+    - USDC-BEP20
+
+  # SafetyLevel для этого сценария.
+  manualAllParamSafetyLevels: [3]
+  manualAllParamSafetyLevel: 3
+
+
+  # Поля: currencySymbol, commissionType, strategyId, amount (сумма в валюте).
+  manualAllParamCombos:
+    - currencySymbol: TRX
+      commissionType: Blockchain
+      strategyId: 1
+      amount: 104
+
+  # Тег запуска для уникальности комментариев (опционально).
+  manualAllParamRunTag: ""
+  # UID-комментарии для точного поиска транзакций (по activeIndex).
+  manualAllParamCommentTags: null
+  # UID-маркеры (формат: "UID <value>") для поиска/сопоставления.
+  manualAllParamUidTags: null
+
+  # Покрывать недостачу ProxyWithdrawal (включено, шаги выполняются только при наличии недостачи).
+  manualAllParamCoverShortfall: true
+  # Автоматически формируемые цели покрытия (заполняются функцией при наличии недостачи).
+  manualAllParamShortfallTargets: null
+
+  # Настройки сортировки адресов по стратегиям.
+  manualAllParamStrategySortFieldMap:
+    1: BalanceUSD
+    2: Created
+    3: BalanceUSD
+    4: Created
+    5: RiskScore
+    6: RiskScore
+  manualAllParamStrategySortDirectionMap:
+    1: DESC
+    2: ASC
+    3: ASC
+    4: DESC
+    5: DESC
+    6: ASC
+
+  # Риск‑уровни как в GUI.
+  manualAllParamRiskLevels: [0, 4, 1, 2, 3]
+
+  # Статусы «в процессе» для поиска (добавляем 2, если транзакция уже завершена).
+  manualAllParamInProcessStatuses: [1, 4, 5, 7, 8, 9, 2]
+
+  # Ограничиваем ожидание «в процессе», чтобы не зависать, если TxId уже появился.
+  manualAllParamInProcessRetryAttempts: 30
+  manualAllParamInProcessRetryDelayMs: 3000
+
+  # Типы/статусы для цепочки SafetyLevel 3.
+  manualAllParamLevel3ProxyTypes: [2, 9, 11]
+  manualAllParamLevel3ProxyStatuses: [1, 4, 5, 7, 8, 9, 2]
+  manualAllParamLevel3ExchangeTypes: [11, 12, 2]
+  manualAllParamLevel3ExchangeStatuses: [1, 4, 5, 7, 8, 9, 2]
+  manualAllParamLevel3FinalTypes: [1, 10, 12]
+
+  # Ожидания.
+  manualAllParamStatusWaitRetryAttempts: 200
+  manualAllParamStatusWaitRetryDelayMs: 3000
+  manualAllParamCompletionRetryAttempts: 600
+  manualAllParamCompletionRetryDelayMs: 3000
+  # Отдельные настройки для подтверждения активации транзита (Type=5).
+  manualAllParamActivationConfirmRetryAttempts: 800
+  manualAllParamActivationConfirmRetryDelayMs: 1000
+  # Отдельные настройки для поиска депозита на прокси (частый опрос, чтобы укладываться в 2 секунды).
+  manualAllParamTransitDepositRetryAttempts: 320
+  manualAllParamTransitDepositRetryDelayMs: 1000
+
+  # Требовать финальный статус.
+  manualAllParamRequireFinalStatus: true
+  # Временный расширенный мониторинг запросов/транзакций для диагностики совпадений.
+  manualAllParamDebugHelper: true
+  manualAllParamDebugSampleSize: 15
+  manualAllParamDebugIncludeRawResponses: false
+  # Буфер до момента confirm, чтобы не пропустить ранние транзакции по времени.
+  manualAllParamConfirmTimeBufferSec: 120
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Merchant_GetList:
+    title: Получаем список мерчантов (GUI)
+    type: endpoint
+    use: MerchantController.get
+    saveAs: Merchant_GetList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 50
+        Search: ""
+        SortField: "Id"
+        SortDirection: "ASC"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Merchant_GetList]
+
+  # Выбираем мерчантов, далее используем их Id в запросах.
+  Merchant_SelectSource:
+    title: Выбираем мерчанта-отправителя (самый старый, не архивный, не прокси)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectSource
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_ListWallets]
+
+  Merchant_SelectDestination:
+    title: Выбираем мерчанта-получателя (самый старый другой, не архивный, не прокси)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectDestination
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+          Id:
+            $ne: "{{ Merchant_SelectSource?.MatchedItem?.Id }}"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_SelectSource]
+
+  Currency_GetQuotes:
+    title: Получаем котировки валют
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_ListWallets]
+
+  Network_GetInfo:
+    title: Получаем информацию сети
+    type: endpoint
+    use: NetworkController.getInfo
+    saveAs: Network_GetInfo
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetQuotes]
+
+  Currency_GetCommissionsSettings:
+    title: Получаем настройки комиссий
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currencies: "{{ manualAllParamCurrencySymbols }}"
+    dependencies: [Network_GetInfo]
+
+  Withdrawal_GetStrategies:
+    title: Получаем стратегии вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+  Currency_SelectBySymbol:
+    title: Находим CurrencyId по символу
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectBySymbol
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'CurrencyId для ' + comboItem.currencySymbol }}"
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          Token: "{{sessionToken}}"
+        match:
+          Symbol: "{{ comboItem.currencySymbol }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Withdrawal_GetStrategies]
+
+  Address_GetUnspentAddresses:
+    title: Получаем unspent адреса по валюте (GUI)
+    type: endpoint
+    use: AddressController.getUnspentAddresses
+    saveAs: Address_GetUnspentAddresses
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Unspent адреса [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currency: "{{ comboItem.currencySymbol }}"
+        # Берём Id выбранных мерчантов из предыдущих шагов.
+        MerchantIds:
+          - "{{ Merchant_SelectSource?.MatchedItem?.Id }}"
+          - "{{ Merchant_SelectDestination?.MatchedItem?.Id }}"
+    dependencies: [Currency_SelectBySymbol, Merchant_SelectDestination]
+
+  Address_SelectSource:
+    title: Выбираем адрес отправителя по стратегии
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Отправитель [' + comboItem.currencySymbol + ' | Стратегия ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          # Ограничиваем отправителя выбранным мерчантом.
+          MerchantIds:
+            - "{{ Merchant_SelectSource?.MatchedItem?.Id }}"
+          CurrencyIds:
+            - "{{ Currency_SelectBySymbol[activeIndex]?.MatchedItem?.Id }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "{{ manualAllParamStrategySortFieldMap[comboItem.strategyId] }}"
+          SortDirection: "{{ manualAllParamStrategySortDirectionMap[comboItem.strategyId] }}"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $ne: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_GetUnspentAddresses, Merchant_SelectSource]
+
+  Address_SelectDestination:
+    title: Выбираем адрес получателя на другом мерчанте
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Получатель [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          # Ограничиваем получателя выбранным мерчантом.
+          MerchantIds:
+            - "{{ Merchant_SelectDestination?.MatchedItem?.Id }}"
+          CurrencyIds:
+            - "{{ Currency_SelectBySymbol[activeIndex]?.MatchedItem?.Id }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          MerchantId: "{{ Merchant_SelectDestination?.MatchedItem?.Id }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_SelectSource, Merchant_SelectDestination]
+
+  Withdrawal_Calculate:
+    title: Рассчитываем параметры вывода
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Расчёт [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ comboItem.strategyId }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        # Используем Id мерчанта-отправителя из выбранного адреса.
+        MerchantIds:
+          - "{{ Address_SelectSource[activeIndex]?.MatchedItem?.MerchantId }}"
+        Addresses:
+          - "{{ Address_SelectSource[activeIndex]?.MatchedItem?.Address }}"
+        DestinationAddress: "{{ Address_SelectDestination[activeIndex]?.MatchedItem?.Address }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.amount }}"
+    dependencies: [Address_SelectDestination]
+
+  # Критичный шаг: при ошибке подготовки сценарий должен остановиться и не продолжать дальше.
+  Withdrawal_Prepare:
+    title: Подготавливаем вывод
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ comboItem.commissionType }}"
+        SafetyLevel: "{{ manualAllParamSafetyLevel }}"
+        WithdrawalStrategy: "{{ comboItem.strategyId }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        # Используем Id мерчанта-отправителя из выбранного адреса.
+        MerchantIds:
+          - "{{ Address_SelectSource[activeIndex]?.MatchedItem?.MerchantId }}"
+        Addresses:
+          - "{{ Address_SelectSource[activeIndex]?.MatchedItem?.Address }}"
+        DestinationAddress: "{{ Address_SelectDestination[activeIndex]?.MatchedItem?.Address }}"
+        # Формируем UID-комментарий и сохраняем его для поиска. Это единственное место,
+        # где используется функция (UID нужен для уникальной связки).
+        Comment: "{{ (function(){ var base = '[Валюта ' + comboItem.currencySymbol + ' | Уровень безопасности ' + manualAllParamSafetyLevel + ' | Комиссия ' + comboItem.commissionType + ' | Стратегия ' + comboItem.strategyId + (manualAllParamRunTag ? ' | Run ' + manualAllParamRunTag : '') + ']'; var tags = manualAllParamCommentTags; if (!Array.isArray(tags)) tags = []; var uidTags = manualAllParamUidTags; if (!Array.isArray(uidTags)) uidTags = []; var existing = tags[activeIndex]; if (existing) return existing; var now = new Date(); var stamp = now.toISOString(); var raw = stamp + '|' + comboItem.currencySymbol + '|' + manualAllParamSafetyLevel + '|' + comboItem.strategyId + '|' + activeIndex; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var full = base + ' | ' + uidTag + ' | TS ' + stamp; tags[activeIndex] = full; uidTags[activeIndex] = uidTag; manualAllParamCommentTags = tags; manualAllParamUidTags = uidTags; return full; })() }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.amount }}"
+    dependencies: [Withdrawal_Calculate]
+
+  # Критичный шаг: при ошибке подтверждения сценарий должен остановиться и не продолжать дальше.
+  Withdrawal_Confirm:
+    title: Подтверждаем вывод
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_Confirm
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подтверждение [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ Withdrawal_Prepare[activeIndex]?.WithdrawalId }}"
+        SafetyLevel: "{{ manualAllParamSafetyLevel }}"
+        # Повторяем UID-комментарий, чтобы связка сохранялась после подтверждения.
+        Comment: "{{ manualAllParamCommentTags[activeIndex] }}"
+        SendMode: 0
+    dependencies: [Withdrawal_Prepare]
+
+  # Фиксируем момент подтверждения, чтобы ограничить поиск транзакций.
+  Withdrawal_Confirm_Time:
+    title: Фиксируем время подтверждения вывода
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_Confirm_Time
+    request:
+      body:
+        ConfirmTime: "{{ (new Date()).toISOString() }}"
+        ConfirmTimeFrom: "{{ (function(){ var now=new Date(); var from=new Date(now.getTime() - (manualAllParamConfirmTimeBufferSec || 0) * 1000); return from.toISOString(); })() }}"
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_TransitActivation_Pending:
+    title: Проверяем активацию транзитного адреса (TxId или комбинированный вывод)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_TransitActivation_Pending
+    continueOnError: true
+    requireMatch: false
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Активация транзита (TxId) [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Ищем по адресу отправителя, чтобы сузить выборку по активации.
+          Search: "{{ Address_SelectSource[activeIndex]?.MatchedItem?.Address }}"
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          # Активация может быть отдельной (Type=5) или совмещённой с выводом (Type=11, тот же TxId).
+          Type:
+            $in: [5, 11]
+          Status:
+            # Разрешаем завершённые статусы, чтобы не зависать на уже прошедших транзакциях.
+            $in: [1, 4, 5, 8, 9, 2]
+          TxId:
+            $ne: null
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Ждем появления TxId активации.
+        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_TransitActivation_Confirm:
+    title: Подтверждаем активацию транзитного адреса (Status=2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_TransitActivation_Confirm
+    continueOnError: true
+    # Подтверждение нужно, если есть TxId активации/комбинированного вывода.
+    requireMatch: "{{ Transaction_TransitActivation_Pending[activeIndex].MatchedItem.TxId != null }}"
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Активация транзита (подтверждение) [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ Transaction_TransitActivation_Pending[activeIndex].MatchedItem.TxId }}"
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          # При комбинированной активации допускаем Type=11 (тот же TxId, что и вывод).
+          Type:
+            $in: [5, 11]
+          Status: 2
+          TxId: "{{ Transaction_TransitActivation_Pending[activeIndex].MatchedItem.TxId }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ manualAllParamActivationConfirmRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamActivationConfirmRetryDelayMs }}"
+    dependencies: [Transaction_TransitActivation_Pending]
+
+  Transaction_Aggregation_Monitor:
+    title: Мониторинг транзакций агрегации
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Aggregation_Monitor
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Агрегация [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем поиск по адресу отправителя.
+          Search: "{{ Address_SelectSource[activeIndex]?.MatchedItem?.Address }}"
+        # Фильтруем по типу агрегации и статусам.
+        # Функция: приоритет транзитного адреса, иначе фильтр по сумме.
+        match: "{{ (function(){ var match = { Cryptocurrency: comboItem.currencySymbol, Type: 11, Status: { $in: [1, 4, 8, 9, 2, 3] } }; var addr = Transaction_TransitActivation_Pending?.[activeIndex]?.MatchedItem?.DestinationAddress; if (addr) { match.DestinationAddress = addr; } else { match.Amount = { $in: [comboItem.amount, -comboItem.amount] }; } return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 20
+        stopWhenFound: true
+        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_TransitActivation_Confirm]
+
+  Transaction_ProxyShortfall_Detect:
+    title: Проверяем недостачу ProxyWithdrawal
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_ProxyShortfall_Detect
+    continueOnError: true
+    requireMatch: false
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Недостача ProxyWithdrawal [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Ищем по адресу транзитного получателя.
+          Search: "{{ Transaction_TransitActivation_Pending[activeIndex].MatchedItem.DestinationAddress || Transaction_Aggregation_Monitor[activeIndex].MatchedItem.DestinationAddress }}"
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Type: 11
+          Status: 3
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: 1
+        retryDelayMs: 1000
+    dependencies: [Transaction_Aggregation_Monitor]
+
+  Withdrawal_GetProxyWithdrawals_Shortfall:
+    title: Получаем список proxy-выводов для покрытия недостачи
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawals
+    saveAs: Withdrawal_GetProxyWithdrawals_Shortfall
+    foreach:
+      # Функция проверяет, есть ли failed (Status=3) в Transaction_ProxyShortfall_Detect; если нет — возвращает [] и шаг не выполняется/не попадает в отчёт.
+      items: "{{ (function(){ if (manualAllParamCoverShortfall !== true) return []; var list = Transaction_ProxyShortfall_Detect || []; for (var i = 0; i < list.length; i += 1) { var ctx = list[i]; if (!ctx) continue; var items = []; if (ctx.MatchedItem) items.push(ctx.MatchedItem); if (Array.isArray(ctx.Items)) items = items.concat(ctx.Items); for (var j = 0; j < items.length; j += 1) { var it = items[j]; if (!it) continue; var status = Number(it.Status ?? it.status ?? -1); if (status === 3) return [true]; } } return []; })() }}"
+      itemVar: shortfallMarker
+      indexVar: shortfallMarkerIndex
+      labelTemplate: "Shortfall"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        FromDate: null
+        ToDate: null
+        Page: 1
+        Count: 200
+    dependencies: [Transaction_ProxyShortfall_Detect]
+
+  Withdrawal_ProxyShortfall_Prepare:
+    title: Подготавливаем покрытие недостачи
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalCoverShortfallPrepare
+    saveAs: Withdrawal_ProxyShortfall_Prepare
+    continueOnError: true
+    requireMatch: false
+    foreach:
+      # Функция: берёт failed-агрегации (Status=3) из Transaction_ProxyShortfall_Detect, сопоставляет их с proxy-выводами из Withdrawal_GetProxyWithdrawals_Shortfall
+      # (по InitiatorId или DestinationAddress), оставляет только InterventionRequired (Status=8) и формирует список целей для покрытия.
+      items: "{{ (function(){ if (manualAllParamCoverShortfall !== true) { manualAllParamShortfallTargets = []; return []; } var failures = []; var detectList = Transaction_ProxyShortfall_Detect || []; for (var i = 0; i < detectList.length; i += 1) { var ctx = detectList[i]; if (!ctx) continue; var items = []; if (ctx.MatchedItem) items.push(ctx.MatchedItem); if (Array.isArray(ctx.Items)) items = items.concat(ctx.Items); for (var j = 0; j < items.length; j += 1) { var it = items[j]; if (!it) continue; var status = Number(it.Status ?? it.status ?? -1); if (status !== 3) continue; failures.push({ activeIndex: i, currencySymbol: (manualAllParamCombos || [])[i]?.currencySymbol, destinationAddress: it.DestinationAddress, initiatorId: it.InitiatorId || it.OrderId || it.Initiator?.Id }); } } if (!failures.length) { manualAllParamShortfallTargets = []; return []; } var resp = Withdrawal_GetProxyWithdrawals_Shortfall || {}; var proxies = resp.ProxyWithdrawals || resp.Withdrawals || resp.Items || resp.Data?.ProxyWithdrawals || resp.Data?.Items || []; var isInterventionRequired = function(proxy){ if (!proxy) return false; var status = Number(proxy.Status ?? -1); if (status === 8) return true; var name = String(proxy.StatusName || proxy.StatusText || proxy.StatusDesc || '').toLowerCase(); if (name.indexOf('intervention') !== -1) return true; if (proxy.InterventionRequired === true) return true; return false; }; var getProxyById = function(id){ if (id === undefined || id === null || id === '') return null; for (var p = 0; p < proxies.length; p += 1) { var pr = proxies[p]; if (!pr) continue; var pid = pr.Id ?? pr.ProxyWithdrawalId ?? pr.WithdrawalId; if (pid === id || String(pid) === String(id)) return pr; } return null; }; var getAddresses = function(activeIndex){ var prep = Withdrawal_Prepare?.[activeIndex] || {}; var list = Array.isArray(prep.WithdrawalAddresses) ? prep.WithdrawalAddresses : []; var addrs = []; for (var a = 0; a < list.length; a += 1) { var addr = list[a]?.Address; if (addr) addrs.push(addr); } if (!addrs.length) { var fallback = Address_SelectSource?.[activeIndex]?.MatchedItem?.Address; if (fallback) addrs = [fallback]; } return addrs; }; var targets = []; var used = {}; for (var f = 0; f < failures.length; f += 1) { var fail = failures[f]; if (!fail) continue; var proxy = null; if (fail.initiatorId !== undefined && fail.initiatorId !== null && fail.initiatorId !== '') proxy = getProxyById(fail.initiatorId); if (!proxy && fail.destinationAddress) { for (var px = 0; px < proxies.length; px += 1) { var prx = proxies[px]; if (!prx) continue; if (prx.DestinationAddress === fail.destinationAddress) { proxy = prx; break; } } } if (!proxy) continue; if (!isInterventionRequired(proxy)) continue; var proxyId = proxy.Id ?? proxy.ProxyWithdrawalId ?? proxy.WithdrawalId; if (proxyId === undefined || proxyId === null || proxyId === '') continue; if (used[proxyId]) continue; var addresses = getAddresses(fail.activeIndex); if (!addresses.length) continue; used[proxyId] = true; targets.push({ activeIndex: fail.activeIndex, currencySymbol: fail.currencySymbol, proxyWithdrawalId: proxyId, addresses: addresses, transitAddress: fail.destinationAddress || proxy.DestinationAddress }); } manualAllParamShortfallTargets = targets; return targets; })() }}"
+      itemVar: shortfallTarget
+      indexVar: shortfallIndex
+      labelTemplate: "{{ 'Подготавливаем покрытие недостачи [' + shortfallTarget.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        ProxyWithdrawalId: "{{ shortfallTarget.proxyWithdrawalId }}"
+        Addresses: "{{ shortfallTarget.addresses }}"
+    dependencies: [Withdrawal_GetProxyWithdrawals_Shortfall]
+
+  Withdrawal_ProxyShortfall_Confirm:
+    title: Подтверждаем покрытие недостачи
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalCoverShortfallConfirm
+    saveAs: Withdrawal_ProxyShortfall_Confirm
+    continueOnError: true
+    requireMatch: false
+    foreach:
+      # Функция оставляет только успешные prepare-ответы с WithdrawalId, чтобы не вызывать confirm без Id.
+      items: "{{ (function(){ var list = Withdrawal_ProxyShortfall_Prepare || []; var out = []; for (var i = 0; i < list.length; i += 1) { var res = list[i]; var id = res?.ProxyWithdrawalPrepareResult?.WithdrawalId || res?.WithdrawalId || res?.Id; if (id !== undefined && id !== null && id !== '') out.push(res); } return out; })() }}"
+      itemVar: shortfallConfirm
+      indexVar: shortfallIndex
+      labelTemplate: "{{ 'Подтверждаем покрытие недостачи [SL' + manualAllParamSafetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ shortfallConfirm?.ProxyWithdrawalPrepareResult?.WithdrawalId || shortfallConfirm?.WithdrawalId || shortfallConfirm?.Id }}"
+    dependencies: [Withdrawal_ProxyShortfall_Prepare]
+
+  Withdrawal_ProxyWithdrawalsStatus:
+    title: Проверяем статусы proxy-выводов
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawalsStatus
+    saveAs: Withdrawal_ProxyWithdrawalsStatus
+    foreach:
+      # Функция запускает статусный запрос только если были подтверждения покрытия.
+      items: "{{ (function(){ var list = Withdrawal_ProxyShortfall_Confirm || []; return list.length ? [true] : []; })() }}"
+      itemVar: shortfallStatusMarker
+      indexVar: shortfallStatusIndex
+      labelTemplate: "ShortfallStatus"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Withdrawal_ProxyShortfall_Confirm]
+
+  Transaction_CoverShortfall_ToTransit:
+    title: Проверяем вывод покрытия недостачи на транзитный адрес
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_CoverShortfall_ToTransit
+    continueOnError: true
+    requireMatch: false
+    foreach:
+      items: "{{ manualAllParamShortfallTargets }}"
+      itemVar: shortfallTarget
+      indexVar: shortfallIndex
+      labelTemplate: "{{ 'Покрытие на транзит [' + shortfallTarget.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ shortfallTarget.transitAddress }}"
+        match:
+          Cryptocurrency: "{{ shortfallTarget.currencySymbol }}"
+          Status: 2
+          Type: 12
+          DestinationAddress: "{{ shortfallTarget.transitAddress }}"
+          InitiatorId: "{{ shortfallTarget.proxyWithdrawalId }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Withdrawal_ProxyWithdrawalsStatus]
+
+  Transaction_TransitDeposit:
+    title: Проверяем депозит на активированный прокси
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_TransitDeposit
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Депозит на прокси [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Функция: выбираем ключ поиска (транзитный адрес) для точного попадания в депозит на прокси.
+          Search: "{{ (function(){ var aggCtx = Transaction_Aggregation_Monitor?.[activeIndex]; var aggItem = aggCtx?.MatchedItem || (Array.isArray(aggCtx?.Items) && aggCtx.Items.length ? aggCtx.Items[0] : null); var transit = Transaction_TransitActivation_Pending?.[activeIndex]?.MatchedItem?.DestinationAddress || aggItem?.DestinationAddress; if (transit) return transit; var aggInitiatorId = aggItem?.InitiatorId ?? aggItem?.OrderId ?? aggItem?.Initiator?.Id ?? aggItem?.Id; if (aggInitiatorId !== undefined && aggInitiatorId !== null) return String(aggInitiatorId); return ''; })() }}"
+        # Функция: ищем депозит на активированный прокси по транзитному адресу + InitiatorId агрегации (не Id транзакции), чтобы найти именно наш депозит.
+        match: "{{ (function(){ var combo = comboItem; var aggCtx = Transaction_Aggregation_Monitor?.[activeIndex]; var aggItem = aggCtx?.MatchedItem || (Array.isArray(aggCtx?.Items) && aggCtx.Items.length ? aggCtx.Items[0] : null); var transit = Transaction_TransitActivation_Pending?.[activeIndex]?.MatchedItem?.DestinationAddress || aggItem?.DestinationAddress; if (!transit) return { Id: -1 }; var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: [1, 4, 2] }, Type: { $in: [12] }, DestinationAddress: transit }; var aggInitiatorId = aggItem?.InitiatorId ?? aggItem?.OrderId ?? aggItem?.Initiator?.Id ?? aggItem?.Id; if (aggInitiatorId !== undefined && aggInitiatorId !== null) match.InitiatorId = { $in: [aggInitiatorId, String(aggInitiatorId)] }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ manualAllParamTransitDepositRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamTransitDepositRetryDelayMs }}"
+    dependencies: [Transaction_CoverShortfall_ToTransit]
+
+  Transaction_ProxyToExchange_WaitTxId:
+    title: Проверяем вывод с прокси на обмен (ожидаем TxId)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_ProxyToExchange_WaitTxId
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Прокси->обмен (TxId) [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ Transaction_TransitActivation_Pending[activeIndex].MatchedItem.DestinationAddress || Transaction_Aggregation_Monitor[activeIndex].MatchedItem.DestinationAddress }}"
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status:
+            $in: [1, 4, 5, 7, 8, 9]
+          Type: 2
+          SenderAddressesStr:
+            $contains: "{{ Transaction_TransitActivation_Pending[activeIndex].MatchedItem.DestinationAddress || Transaction_Aggregation_Monitor[activeIndex].MatchedItem.DestinationAddress }}"
+          TxId:
+            $ne: null
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_TransitDeposit]
+
+  Transaction_ProxyToExchange_TxId:
+    title: Получаем TxId вывода с прокси на обмен
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Transaction_ProxyToExchange_TxId
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'TxId прокси->обмен [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        TxId: "{{ Transaction_ProxyToExchange_WaitTxId[activeIndex].MatchedItem.TxId }}"
+    dependencies: [Transaction_ProxyToExchange_WaitTxId]
+
+  Transaction_ProxyToExchange_Confirm:
+    title: Проверяем подтверждение вывода на обмен
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_ProxyToExchange_Confirm
+    continueOnError: true
+    requireMatch: "{{ Transaction_ProxyToExchange_TxId[activeIndex].TxId != null }}"
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подтверждение обмена [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ Transaction_ProxyToExchange_TxId[activeIndex].TxId }}"
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status: 2
+          Type: 2
+          TxId: "{{ Transaction_ProxyToExchange_TxId[activeIndex].TxId }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_ProxyToExchange_TxId]
+
+  Transaction_FinalStatus:
+    title: Проверяем финальное поступление на адрес получателя (SafetyLevel 3)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FinalStatus
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Финал [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        debug: "{{ manualAllParamDebugHelper }}"
+        debugSampleSize: "{{ manualAllParamDebugSampleSize }}"
+        includeRawResponses: "{{ manualAllParamDebugIncludeRawResponses }}"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: "{{ Withdrawal_Confirm_Time?.ConfirmTimeFrom || Withdrawal_Confirm_Time?.ConfirmTime || null }}"
+          ToDate: null
+          Page: 1
+          Count: 50
+          # Финал ищем по адресу получателя, как в базовом сценарии.
+          Search: "{{ Address_SelectDestination[activeIndex]?.MatchedItem?.Address }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status: 2
+          Type: "{{ manualAllParamLevel3FinalTypes }}"
+          OrderType: ExternalDeposit
+          DestinationAddress: "{{ Address_SelectDestination[activeIndex]?.MatchedItem?.Address }}"
+          TxId:
+            $ne: null
+        retryAttempts: "{{ manualAllParamCompletionRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: "{{ manualAllParamRequireFinalStatus }}"
+    dependencies: [Transaction_ProxyToExchange_Confirm]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_GetList
+  - Merchant_ListWallets
+  - Merchant_SelectSource
+  - Merchant_SelectDestination
+  - Currency_GetQuotes
+  - Network_GetInfo
+  - Currency_GetCommissionsSettings
+  - Withdrawal_GetStrategies
+  - Currency_SelectBySymbol
+  - Address_GetUnspentAddresses
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Withdrawal_Calculate
+  - Withdrawal_Prepare
+  - Withdrawal_Confirm
+  - Withdrawal_Confirm_Time
+  - Transaction_TransitActivation_Pending
+  - Transaction_TransitActivation_Confirm
+  - Transaction_Aggregation_Monitor
+  - Transaction_ProxyShortfall_Detect
+  - Withdrawal_GetProxyWithdrawals_Shortfall
+  - Withdrawal_ProxyShortfall_Prepare
+  - Withdrawal_ProxyShortfall_Confirm
+  - Withdrawal_ProxyWithdrawalsStatus
+  - Transaction_CoverShortfall_ToTransit
+  - Transaction_TransitDeposit
+  - Transaction_ProxyToExchange_WaitTxId
+  - Transaction_ProxyToExchange_TxId
+  - Transaction_ProxyToExchange_Confirm
+  - Transaction_FinalStatus

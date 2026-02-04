@@ -1,0 +1,142 @@
+# Покрытие всех публичных эндпоинтов MobileRoleController.
+scenario: MobileRoleEndpoints
+variables:
+  createdMobileRoleId: null
+
+steps:
+  # Шаг 1: получаем текущий профиль, чтобы использовать UserId в AssignRoleToUser.
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_CurrentSelf
+    request:
+      endpoint: /Self
+      body: {}
+
+  # Шаг 2: запрашиваем шаблон новой роли, чтобы взять права.
+  MobileRole_GetNewRole:
+    title: MobileRole.GetNewRole
+    type: endpoint
+    use: MobileRoleController.getNewRole
+    saveAs: MobileRole_NewRole
+    request:
+      endpoint: /GetNewRole
+      body: {}
+
+  # Шаг 3: проверяем роль по умолчанию, чтобы убедиться, что список работает.
+  MobileRole_GetDefaultRole:
+    title: MobileRole.GetDefaultRole
+    type: endpoint
+    use: MobileRoleController.getDefaultRole
+    request:
+      endpoint: /GetDefaultRole
+      body: {}
+
+  # Шаг 4: получаем все роли для анализа и источника прав.
+  MobileRole_GetAllRoles:
+    title: MobileRole.GetAllRoles
+    type: endpoint
+    use: MobileRoleController.getAllRoles
+    saveAs: MobileRole_AllRoles
+    request:
+      endpoint: /GetAllRoles
+      body:
+        Page: 1
+        Count: 20
+        IsArchive: false
+
+  # Шаг 5: создаём тестовую роль с правами из шаблона.
+  MobileRole_CreateRole:
+    title: MobileRole.CreateRole
+    type: endpoint
+    use: MobileRoleController.createRole
+    saveAs: MobileRole_Created
+    request:
+      endpoint: /CreateRole
+      body:
+        Name: "mobile-role-{{ Date.now() }}"
+        Comment: "autotest role creation"
+        Logo: "auto-logo"
+        Rights: "{{ (() => { const fromNew = MobileRole_NewRole?.Role?.Rights || []; const fromList = MobileRole_AllRoles?.Roles?.[0]?.Rights || []; const rights = fromNew.length ? fromNew : fromList; ensure(rights.length, 'Не удалось получить права для MobileRole.CreateRole'); return rights; })() }}"
+
+  # Шаг 6: редактируем только что созданную роль.
+  MobileRole_EditRole:
+    title: MobileRole.EditRole
+    type: endpoint
+    use: MobileRoleController.editRole
+    request:
+      endpoint: /EditRole
+      body:
+        Id: "{{ ensure(MobileRole_Created?.Role?.Id || MobileRole_Created?.Id, 'Не удалось получить Id созданной роли') }}"
+        Name: "updated-mobile-role-{{ Date.now() }}"
+        Comment: "autotest role update"
+        Logo: "auto-logo-updated"
+        Rights: "{{ (() => { const rights = MobileRole_Created?.Role?.Rights || MobileRole_NewRole?.Role?.Rights || []; ensure(rights.length, 'Не удалось получить права для MobileRole.EditRole'); return rights; })() }}"
+
+  # Шаг 7: запрашиваем роль по её Id, чтобы убедиться в корректности редактирования.
+  MobileRole_GetRole:
+    title: MobileRole.GetRole
+    type: endpoint
+    use: MobileRoleController.getRole
+    request:
+      endpoint: /GetRole
+      body:
+        Id: "{{ ensure(MobileRole_Created?.Role?.Id || MobileRole_Created?.Id, 'Не удалось получить Id созданной роли для GetRole') }}"
+
+  # Шаг 8: убедимся, что роль привязана к текущему пользователю.
+  MobileRole_GetRoleByUser:
+    title: MobileRole.GetRoleByUser
+    type: endpoint
+    use: MobileRoleController.getRoleByUser
+    request:
+      endpoint: /GetRoleByUser
+      body:
+        Id: "{{ ensure(Admin_CurrentSelf?.Data?.Id, 'Не удалось получить Id пользователя для GetRoleByUser') }}"
+    dependencies: [Admin_GetSelf]
+
+  # Шаг 9: назначаем созданную роль текущему пользователю.
+  MobileRole_AssignRoleToUser:
+    title: MobileRole.AssignRoleToUser
+    type: endpoint
+    use: MobileRoleController.assignRoleToUser
+    request:
+      endpoint: /AssignRoleToUser
+      body:
+        RoleId: "{{ ensure(MobileRole_Created?.Role?.Id || MobileRole_Created?.Id, 'Не удалось получить Id созданной роли для AssignRoleToUser') }}"
+        UserId: "{{ ensure(Admin_CurrentSelf?.Data?.Id, 'Не удалось получить Id пользователя для AssignRoleToUser') }}"
+    dependencies: [Admin_GetSelf, MobileRole_Created]
+
+  # Шаг 10: архивируем тестовую роль и сразу разворачиваем, чтобы вернуть состояние.
+  MobileRole_ArchiveRole:
+    title: MobileRole.ArchiveRole
+    type: endpoint
+    use: MobileRoleController.archiveRole
+    request:
+      endpoint: /ArchiveRole
+      body:
+        Id: "{{ ensure(MobileRole_Created?.Role?.Id || MobileRole_Created?.Id, 'Не удалось получить Id созданной роли для ArchiveRole') }}"
+    dependencies: [MobileRole_Created]
+
+  MobileRole_UnArchiveRole:
+    title: MobileRole.UnArchiveRole
+    type: endpoint
+    use: MobileRoleController.unArchiveRole
+    request:
+      endpoint: /UnArchiveRole
+      body:
+        Id: "{{ ensure(MobileRole_Created?.Role?.Id || MobileRole_Created?.Id, 'Не удалось получить Id созданной роли для UnArchiveRole') }}"
+    dependencies: [MobileRole_ArchiveRole]
+
+execution_order:
+  - Admin_GetSelf
+  - MobileRole_GetNewRole
+  - MobileRole_GetDefaultRole
+  - MobileRole_GetAllRoles
+  - MobileRole_CreateRole
+  - MobileRole_EditRole
+  - MobileRole_GetRole
+  - MobileRole_GetRoleByUser
+  - MobileRole_AssignRoleToUser
+  - MobileRole_ArchiveRole
+  - MobileRole_UnArchiveRole

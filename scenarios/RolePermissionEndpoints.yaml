@@ -1,0 +1,131 @@
+# Проверка CRUD и управления привязками разрешений к ролям.
+scenario: RolePermissionEndpoints
+variables:
+  autoRoleName: null
+  createdRoleId: null
+  primaryPermissionId: null
+  secondaryPermissionId: null
+  rolePermissionId: null
+steps:
+  # Шаг 1: получаем профиль текущего администратора (нужен для логирования и UserId).
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_CurrentSelf
+    request:
+      endpoint: /Self
+      body: {}
+
+  # Шаг 2: получаем набор разрешений, чтобы выбрать id для привязок.
+  Permission_List:
+    title: Permission.GetAll
+    type: endpoint
+    use: PermissionController.getAllPermissions
+    saveAs: Permission_List
+    request:
+      endpoint: /GetAllPermissions
+      body:
+        Token: "{{sessionToken}}"
+    requireMatch: false
+
+  # Шаг 3: создаём тестовую роль для привязки разрешений.
+  Role_Create:
+    title: Role.CreateForPermissions
+    type: endpoint
+    use: RoleController.create
+    saveAs: Role_Create
+    request:
+      endpoint: /Create
+      body:
+        Name: "{{ autoRoleName = autoRoleName || ('AutoRolePerm_' + Date.now()) }}"
+        Comment: "Роль для тестирования привязок разрешений"
+
+  # Шаг 4: базовый список связей ролей и разрешений.
+  RolePermission_GetListBefore:
+    title: RolePermission.GetList
+    type: endpoint
+    use: RolePermissionController.get
+    request:
+      endpoint: /Get
+      body:
+        Page: 1
+        Count: 20
+
+  # Шаг 5: привязываем выбранное разрешение к роли.
+  RolePermission_Assign:
+    title: RolePermission.AssignPermission
+    type: endpoint
+    use: RolePermissionController.assignPermission
+    saveAs: RolePermission_Assigned
+    request:
+      endpoint: /AssignPermission
+      body:
+        RoleId: "{{ createdRoleId = createdRoleId || Role_Create?.Role?.Id || Role_Create?.Id }}"
+        PermissionId: "{{ primaryPermissionId = primaryPermissionId || (permissionIds = (Permission_List?.Permissions || Permission_List?.Items || []).map(p => p?.Id).filter(Boolean), ensure(permissionIds.length, 'Не найдены разрешения'), permissionIds[0]) }}"
+
+  # Шаг 6: редактируем только что созданную привязку (смена разрешения, если доступно).
+  RolePermission_Edit:
+    title: RolePermission.Edit
+    type: endpoint
+    use: RolePermissionController.edit
+    saveAs: RolePermission_Edited
+    request:
+      endpoint: /Edit
+      body:
+        Id: "{{ rolePermissionId = rolePermissionId || ensure(RolePermission_Assigned?.Id || RolePermission_Assigned?.RolePermission?.Id || RolePermission_Assigned?.Data?.Id, 'Не удалось получить Id привязки') }}"
+        RoleId: "{{ createdRoleId }}"
+        PermissionId: "{{ secondaryPermissionId = secondaryPermissionId || (() => { const ids = (Permission_List?.Permissions || Permission_List?.Items || []).map(p => p?.Id).filter(Boolean); const primary = primaryPermissionId || ids[0]; ensure(ids.length, 'Не найдены разрешения'); const alternative = ids.find(id => id !== primary); return alternative || primary; })() }}"
+
+  # Шаг 7: проверяем, что привязка видна в списке.
+  RolePermission_Verify:
+    title: RolePermission.Verify
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    request:
+      body:
+        controller: "RolePermissionController"
+        method: "get"
+        listPath: "Permissions"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 20
+        match:
+          Id: "{{ rolePermissionId }}"
+        maxPages: 5
+    requireMatch: false
+
+  # Шаг 8: удаляем привязку.
+  RolePermission_Remove:
+    title: RolePermission.Remove
+    type: endpoint
+    use: RolePermissionController.removePermission
+    dependencies: [RolePermission_Edit]
+    request:
+      endpoint: /RemovePermission
+      body:
+        Id: "{{ rolePermissionId }}"
+
+  # Шаг 9: удаляем тестовую роль.
+  Role_Delete:
+    title: Role.DeleteCleanup
+    type: endpoint
+    use: RoleController.delete
+    dependencies: [RolePermission_Remove]
+    request:
+      endpoint: /Delete
+      body:
+        Id: "{{ createdRoleId }}"
+        Token: "{{sessionToken}}"
+
+execution_order:
+  - Admin_GetSelf
+  - Permission_List
+  - Role_Create
+  - RolePermission_GetListBefore
+  - RolePermission_Assign
+  - RolePermission_Edit
+  - RolePermission_Verify
+  - RolePermission_Remove
+  - Role_Delete

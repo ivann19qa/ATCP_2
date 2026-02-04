@@ -1,0 +1,60 @@
+# Сценарий проверяет все публичные POST-эндпоинты контроллера MobileReport, включая скачивание файлов.
+scenario: MobileReportEndpoints
+variables: {}
+
+steps:
+  # Шаг 1: Формируем отчёт по адресам (предпочтительно xlsx), чтобы убедиться, что ответ отдаёт бинарные данные.
+  MobileReport_AddressesReport:
+    title: MobileReport.AddressesReport
+    type: endpoint
+    use: MobileReportController.addressesReport
+    request:
+      endpoint: /AddressesReport
+      body:
+        Format: 1
+        Token: "{{sessionToken}}"
+    responseFile:
+      name: "mobile_addresses_report_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+
+  # Шаг 2: Запрашиваем табличный список транзакций для последних 7 дней, чтобы проверить фильтрацию и пагинацию JSON-ответа.
+  MobileReport_TransactionReport:
+    title: MobileReport.TransactionReport
+    type: endpoint
+    use: MobileReportController.transactionReport
+    saveAs: MobileReport_TransactionReport
+    request:
+      endpoint: /TransactionReport
+      body:
+        FromDate: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+        Page: 1
+        Count: 20
+        SortDirection: "desc"
+        Token: "{{sessionToken}}"
+
+  # Шаг 3: Скачиваем файл транзакционного отчёта (xlsx) для проверки работы GetMobileTransactionReport.
+  MobileReport_GetMobileTransactionReport:
+    title: MobileReport.GetMobileTransactionReport
+    type: endpoint
+    use: MobileReportController.getMobileTransactionReport
+    request:
+      endpoint: /GetMobileTransactionReport
+      body:
+        Format: 1
+        FromDate: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+        Page: 1
+        Count: 10
+        SortDirection: "desc"
+        Token: "{{sessionToken}}"
+    responseFile:
+      name: "mobile_transaction_report_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+
+execution_order:
+  - MobileReport_AddressesReport
+  - MobileReport_TransactionReport
+  - MobileReport_GetMobileTransactionReport

@@ -1,0 +1,85 @@
+# Сценарий покрывает весь ReportController.
+scenario: ReportEndpoints
+variables:
+  reportMerchantIds: null
+steps:
+  # Шаг 1: Собрать список активных мерчантов для формирования отчетов.
+  Report_MerchantList:
+    title: Report.ListMerchants
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Report_MerchantList
+    requireMatch: false
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+        pageSize: 50
+        maxPages: 3
+
+  # Шаг 2: Получить баланс по валютам за последнюю неделю.
+  Report_GetBalance:
+    title: Report.GetBalance
+    type: endpoint
+    use: ReportController.getBalance
+    request:
+      endpoint: /GetBalance
+      body:
+        MerchantIds: "{{ (() => { reportMerchantIds = reportMerchantIds || (Report_MerchantList?.Items || []).map(m => m?.Id).filter(id => id); ensure(reportMerchantIds.length, 'Не удалось собрать мерчанты для отчетов.'); return reportMerchantIds.slice(0, 5); })() }}"
+        TimeBegin: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        TimeEnd: "{{ new Date().toISOString() }}"
+    dependencies: [Report_MerchantList]
+
+  # Шаг 3: Сформировать экспорт балансов в Excel.
+  Report_BalanceReportExport:
+    title: Report.BalanceReportExport
+    type: endpoint
+    use: ReportController.balanceReportExport
+    request:
+      endpoint: /BalanceReportExport
+      body:
+        MerchantIds: "{{ (() => { reportMerchantIds = reportMerchantIds || (Report_MerchantList?.Items || []).map(m => m?.Id).filter(id => id); ensure(reportMerchantIds.length, 'Не удалось собрать мерчанты для отчетов.'); return reportMerchantIds.slice(0, 5); })() }}"
+        TimeBegin: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        TimeEnd: "{{ new Date().toISOString() }}"
+        Format: 1
+    dependencies: [Report_MerchantList]
+
+  # Шаг 4: Получить изменения сущностей за ту же неделю.
+  Report_EntityChanges:
+    title: Report.EntityChanges
+    type: endpoint
+    use: ReportController.entityChanges
+    request:
+      endpoint: /EntityChanges
+      body:
+        TimeBegin: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        TimeEnd: "{{ new Date().toISOString() }}"
+        Format: 1
+    dependencies: [Report_MerchantList]
+
+  # Шаг 5: Выкачать логи за последние три дня и сохранить их как архив.
+  Report_GetLogs:
+    title: Report.GetLogs
+    type: endpoint
+    use: ReportController.getLogs
+    request:
+      endpoint: /GetLogs
+      body:
+        FromDate: "{{ new Date(Date.now() - 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+    responseFile:
+      name: "report_logs_{datetime}.zip"
+      encoding: binary
+      responseType: arraybuffer
+    dependencies: [Report_MerchantList]
+
+execution_order:
+  - Report_MerchantList
+  - Report_GetBalance
+  - Report_BalanceReportExport
+  - Report_EntityChanges
+  - Report_GetLogs

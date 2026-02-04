@@ -1,0 +1,202 @@
+# Сценарий, покрывающий все эндпоинты MobileUserController.
+scenario: MobileUserEndpoints
+variables:
+  createdMobileUserId: null
+
+steps:
+  # Шаг 1: получаем текущего пользователя для использования в AssignRoleToUser и других проверках.
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_CurrentSelf
+    request:
+      endpoint: /Self
+      body: {}
+
+  # Шаг 2: получаем список существующих мерчантов, чтобы взять Id для CreateUserAddresses.
+  Merchant_List:
+    title: Merchant.List
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_List
+    requireMatch: false
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+        pageSize: 10
+        maxPages: 1
+
+  # Шаг 3: получаем всех мобильных пользователей для сбора данных GroupId/RoleId/GroupName.
+  MobileUser_GetAllUsers:
+    title: MobileUser.GetAllUsers
+    type: endpoint
+    use: MobileUserController.getAllUsers
+    saveAs: MobileUser_AllUsers
+    request:
+      endpoint: /GetAllUsers
+      body:
+        Page: 1
+        Count: 20
+        IsArchive: false
+
+  # Шаг 4: получаем короткий список, чтобы дополнительно проверить доступность и получить RoleName.
+  MobileUser_GetAllUsersShort:
+    title: MobileUser.GetAllUsersShort
+    type: endpoint
+    use: MobileUserController.getAllUsersShort
+    request:
+      endpoint: /GetAllUsersShort
+      body:
+        Page: 1
+        Count: 10
+
+  # Шаг 5: создаём новую мобильную учетную запись (используем первую роль и группу из списка).
+  MobileUser_Create:
+    title: MobileUser.Create
+    type: endpoint
+    use: MobileUserController.create
+    saveAs: MobileUser_Created
+    request:
+      endpoint: /Create
+      body:
+        Login: "auto-mobile-user-{{ Date.now() }}"
+        Comment: "Автоматическое создание через сценарий"
+        RoleId: "{{ ensure(MobileUser_AllUsers?.Users?.[0]?.RoleId, 'Не удалось получить RoleId из GetAllUsers') }}"
+        GroupId: "{{ ensure(MobileUser_AllUsers?.Users?.[0]?.GroupId, 'Не удалось получить GroupId из GetAllUsers') }}"
+        Logo: "auto-logo"
+        ExternalClientId: "auto-{{ Date.now() }}"
+
+  # Шаг 6: создаём адреса для нового пользователя, используя первый доступный MerchantId.
+  MobileUser_CreateUserAddresses:
+    title: MobileUser.CreateUserAddresses
+    type: endpoint
+    use: MobileUserController.createUserAddresses
+    request:
+      endpoint: /CreateUserAddresses
+      body:
+        UserId: "{{ ensure(MobileUser_Created?.Result?.Id, 'Не удалось извлечь Id из Create') }}"
+        MobileMerchantId: "{{ ensure(Merchant_List?.Merchants?.[0]?.Id, 'Не удалось получить MerchantId из Merchant.List') }}"
+        Currencies:
+          - "USD"
+    dependencies: [MobileUser_Create, Merchant_List]
+
+  # Шаг 7: редактируем созданного пользователя, чтобы убедиться, что Update работает.
+  MobileUser_Edit:
+    title: MobileUser.Edit
+    type: endpoint
+    use: MobileUserController.edit
+    request:
+      endpoint: /Edit
+      body:
+        Id: "{{ ensure(MobileUser_Created?.Result?.Id, 'Не удалось извлечь Id для Edit') }}"
+        Login: "auto-mobile-user-updated-{{ Date.now() }}"
+        Comment: "Обновление через сценарий"
+        RoleId: "{{ ensure(MobileUser_AllUsers?.Users?.[0]?.RoleId, 'Не удалось получить RoleId для Edit') }}"
+        GroupId: "{{ ensure(MobileUser_AllUsers?.Users?.[0]?.GroupId, 'Не удалось получить GroupId для Edit') }}"
+        Logo: "auto-logo-updated"
+
+  # Шаг 8: меняем состояние пользователя на «заблокирован» и затем возвращаем активным.
+  MobileUser_SetState:
+    title: MobileUser.SetState
+    type: endpoint
+    use: MobileUserController.setState
+    request:
+      endpoint: /SetState
+      body:
+        MobileUserId: "{{ ensure(MobileUser_Created?.Result?.Id, 'Не удалось извлечь Id для SetState') }}"
+        NewState: 2
+        Comment: "Блокировка для проверки SetState"
+
+  MobileUser_SetStateRestore:
+    title: MobileUser.SetState (восстановление)
+    type: endpoint
+    use: MobileUserController.setState
+    request:
+      endpoint: /SetState
+      body:
+        MobileUserId: "{{ ensure(MobileUser_Created?.Result?.Id, 'Не удалось извлечь Id для SetState') }}"
+        NewState: 1
+        Comment: "Восстановление состояния"
+    dependencies: [MobileUser_SetState]
+
+  # Шаг 9: архивируем пользователя и затем разархивируем.
+  MobileUser_SetArchiveStatusArchive:
+    title: MobileUser.SetArchiveStatus (архив)
+    type: endpoint
+    use: MobileUserController.setArchiveStatus
+    request:
+      endpoint: /SetArchiveStatus
+      body:
+        MobileUserId: "{{ ensure(MobileUser_Created?.Result?.Id, 'Не удалось извлечь Id для Archive') }}"
+        IsArchive: true
+    dependencies: [MobileUser_SetStateRestore]
+
+  MobileUser_SetArchiveStatusRestore:
+    title: MobileUser.SetArchiveStatus (разархив)
+    type: endpoint
+    use: MobileUserController.setArchiveStatus
+    request:
+      endpoint: /SetArchiveStatus
+      body:
+        MobileUserId: "{{ ensure(MobileUser_Created?.Result?.Id, 'Не удалось извлечь Id для Unarchive') }}"
+        IsArchive: false
+    dependencies: [MobileUser_SetArchiveStatusArchive]
+
+  # Шаг 10: изменяем состояние групп и пользователей в них.
+  MobileUser_SetStateByGroups:
+    title: MobileUser.SetStateByGroups
+    type: endpoint
+    use: MobileUserController.setStateByGroups
+    request:
+      endpoint: /SetStateByGroups
+      body:
+        Groups:
+          - MobileGroupId: "{{ ensure(MobileUser_AllUsers?.Users?.[0]?.GroupId, 'Не удалось получить GroupId для SetStateByGroups') }}"
+            NewState: 1
+            Comment: "Проверка обновления группового состояния"
+
+  # Шаг 11: сбрасываем данные пользователя, чтобы убедиться в ResetUserData.
+  MobileUser_ResetUserData:
+    title: MobileUser.ResetUserData
+    type: endpoint
+    use: MobileUserController.resetUserData
+    request:
+      endpoint: /ResetUserData
+      body:
+        MobileUserId: "{{ ensure(MobileUser_Created?.Result?.Id, 'Не удалось извлечь Id для ResetUserData') }}"
+
+  # Шаг 12: создаём сразу несколько пользователей через BulkUserCreate.
+  MobileUser_BulkUserCreate:
+    title: MobileUser.BulkUserCreate
+    type: endpoint
+    use: MobileUserController.bulkUserCreate
+    request:
+      endpoint: /BulkUserCreate
+      body:
+        Users:
+          - Login: "bulk-user-{{ Date.now() }}"
+            RoleName: "{{ ensure(MobileUser_AllUsers?.Users?.[0]?.RoleName, 'Не удалось получить RoleName для BulkUserCreate') }}"
+            GroupName: "{{ ensure(MobileUser_AllUsers?.Users?.[0]?.GroupName, 'Не удалось получить GroupName для BulkUserCreate') }}"
+        PinCode: "${env:PINCODE}"
+
+execution_order:
+  - Admin_GetSelf
+  - Merchant_List
+  - MobileUser_GetAllUsers
+  - MobileUser_GetAllUsersShort
+  - MobileUser_Create
+  - MobileUser_CreateUserAddresses
+  - MobileUser_Edit
+  - MobileUser_SetState
+  - MobileUser_SetStateRestore
+  - MobileUser_SetArchiveStatusArchive
+  - MobileUser_SetArchiveStatusRestore
+  - MobileUser_SetStateByGroups
+  - MobileUser_ResetUserData
+  - MobileUser_BulkUserCreate

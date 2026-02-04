@@ -1,0 +1,12 @@
+scenario: UpdateEndpoints
+steps:
+  Update_UpdateWalletNow:
+    title: Update.UpdateWalletNow
+    type: endpoint
+    use: UpdateController.updateWalletNow
+    request:
+      endpoint: /UpdateWalletNow
+      body:
+        PinCode: "${env:PINCODE}"
+    expect:
+      matched: true

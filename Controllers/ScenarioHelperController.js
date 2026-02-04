@@ -32,7 +32,11 @@ function matchesCriteria(item, criteria = {}) {
 
     if (expected && typeof expected === 'object' && !Array.isArray(expected)) {
       if (Array.isArray(expected.$in)) return expected.$in.includes(actual);
-      if ('$ne' in expected) return actual !== expected.$ne;
+      if ('$ne' in expected) {
+        // Для "$ne: null" считаем валидным только заполненное значение (не null/undefined/пустая строка).
+        if (expected.$ne === null) return actual !== null && actual !== undefined && actual !== '';
+        return actual !== expected.$ne;
+      }
       if (expected.$contains)
         return typeof actual === 'string' && String(actual).includes(expected.$contains);
       return actual === expected;
@@ -55,6 +59,8 @@ export class ScenarioHelperController {
       listPath,
       baseBody = {},
       match = null,
+      debug = false,
+      debugSampleSize = 5,
       pageField = 'Page',
       countField = 'Count',
       startPage = 1,
@@ -86,6 +92,11 @@ export class ScenarioHelperController {
     const maxIterations = Math.max(1, Number(maxPages) || 1);
     const normalizedAttempts = Math.max(1, Number(retryAttempts) || 1);
     const attemptDelay = Math.max(0, Number(retryDelayMs) || 0);
+    // Debug is used for scenario troubleshooting to capture the match and a small sample of items.
+    const debugEnabled = Boolean(debug);
+    const debugLimit =
+      Number(debugSampleSize) > 0 ? Math.min(50, Number(debugSampleSize)) : 5;
+    const debugAttempts = debugEnabled ? [] : undefined;
     let attemptsUsed = 0;
     let currentPage = Number(startPage) || 1;
     let iterations = 0;
@@ -106,6 +117,20 @@ export class ScenarioHelperController {
         if (pageField) requestBody[pageField] = currentPage;
         if (countField && perPage) requestBody[countField] = perPage;
 
+        if (debugEnabled) {
+          // Store a sanitized snapshot of the request without sensitive fields.
+          const debugRequest = deepClone(requestBody);
+          if (debugRequest && typeof debugRequest === 'object') {
+            delete debugRequest.Token;
+            delete debugRequest.PinCode;
+          }
+          debugAttempts.push({
+            attempt,
+            page: currentPage,
+            request: debugRequest,
+          });
+        }
+
         const response = await callable.call(targetController, requestBody);
         if (includeRawResponses) {
           attemptResponses.push({ attempt, page: currentPage, response });
@@ -116,6 +141,22 @@ export class ScenarioHelperController {
           itemsOnAttempt = itemsOnAttempt.concat(pageItems);
           if (!matchedOnAttempt && match) {
             matchedOnAttempt = pageItems.find(item => matchesCriteria(item, match)) || null;
+          }
+          if (debugEnabled) {
+            const tail = debugAttempts[debugAttempts.length - 1];
+            if (tail) {
+              tail.itemsCount = pageItems.length;
+              tail.sample = pageItems.slice(0, debugLimit).map(item => ({
+                Id: item?.Id,
+                Type: item?.Type,
+                Status: item?.Status,
+                TxId: item?.TxId,
+                DestinationAddress: item?.DestinationAddress,
+                SenderAddressesStr: item?.SenderAddressesStr,
+                AmountMinusCommission: item?.AmountMinusCommission,
+                OrderType: item?.OrderType,
+              }));
+            }
           }
         }
 
@@ -156,7 +197,18 @@ export class ScenarioHelperController {
       AttemptsUsed: attemptsUsed,
       AttemptsLimit: normalizedAttempts,
       Responses: collectedResponses,
+      Debug: debugEnabled
+        ? {
+            match,
+            attempts: debugAttempts,
+          }
+        : undefined,
     };
+  }
+
+  async echo(payload = {}) {
+    // Возвращаем входной payload для отчётности/отладки сценария.
+    return deepClone(payload);
   }
 
   _extractItems(response, listPath) {

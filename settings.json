@@ -23,7 +23,7 @@
     "includeArtifacts": true,
     "includeAllure": true,
     "includeLogs": true,
-    "includeReportsHtml": true,
+    "includeReportsHtml": false,
     "removeLegacy": false
   }
 }

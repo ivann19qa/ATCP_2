@@ -1,0 +1,562 @@
+﻿scenario: WithdrawalManual_SL1
+
+variables:
+  # Список валют для подгрузки настроек комиссий (можно оставить полным).
+  manualAllParamCurrencySymbols:
+    #- BTC
+    # - TRX
+    - USDT-TRC20
+    #- ETH
+    #- USDT-ERC20
+    #- USDC-ERC20
+    #- BNB
+    #- USDT-BEP20
+    #- USDC-BEP20
+
+  # SafetyLevel для этого сценария.
+  manualAllParamSafetyLevels: [1]
+  manualAllParamSafetyLevel: 1
+
+  # Явные комбинации параметров. Добавляйте нужные наборы.
+  # Поля: currencySymbol, commissionType, strategyId, amount (сумма в валюте).
+  manualAllParamCombos:
+    - currencySymbol: TRX
+      commissionType: Blockchain
+      strategyId: 1
+      amount: 4
+    - currencySymbol: USDT-TRC20
+      commissionType: Gas
+      strategyId: 1
+      amount: 5
+    - currencySymbol: USDT-TRC20
+      commissionType: Energy
+      strategyId: 1
+      amount: 3
+    - currencySymbol: ETH
+      commissionType: Blockchain
+      strategyId: 1
+      amount: 0.01
+  # Тег запуска для уникальности комментариев (опционально).
+  manualAllParamRunTag: ""
+
+  # UID-комментарии для точного поиска транзакций (по activeIndex).
+  manualAllParamCommentTags: null
+  # UID-маркеры (формат: "UID <value>") для поиска/сопоставления.
+  manualAllParamUidTags: null
+
+  # Настройки сортировки адресов по стратегиям.
+  manualAllParamStrategySortFieldMap:
+    1: BalanceUSD
+    2: Created
+    3: BalanceUSD
+    4: Created
+    5: RiskScore
+    6: RiskScore
+  manualAllParamStrategySortDirectionMap:
+    1: DESC
+    2: ASC
+    3: ASC
+    4: DESC
+    5: DESC
+    6: ASC
+
+  # Риск‑уровни как в GUI.
+  manualAllParamRiskLevels: [0, 4, 1, 2, 3]
+
+  # Статусы «в процессе» для поиска.
+  manualAllParamInProcessStatuses: [1, 4, 5, 7, 8, 9]
+
+  # Ожидания.
+  manualAllParamStatusWaitRetryAttempts: 120
+  manualAllParamStatusWaitRetryDelayMs: 5000
+  # Короткое ожидание для in-process, чтобы не блокировать сценарий.
+  manualAllParamInProcessRetryAttempts: 20
+  manualAllParamInProcessRetryDelayMs: 3000
+  manualAllParamCompletionRetryAttempts: 600
+  manualAllParamCompletionRetryDelayMs: 3000
+
+  # Требовать финальный статус.
+  manualAllParamRequireFinalStatus: true
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Merchant_GetList:
+    title: Получаем список мерчантов (GUI)
+    type: endpoint
+    use: MerchantController.get
+    saveAs: Merchant_GetList
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 50
+        Search: ""
+        SortField: "Id"
+        SortDirection: "ASC"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Merchant_GetList]
+
+  # Выбираем мерчантов, используем их Id в запросах шагов.
+  Merchant_SelectSource:
+    title: Выбираем мерчанта-отправителя (самый старый, не архивный, не прокси)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectSource
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_ListWallets]
+
+  Merchant_SelectDestination:
+    title: Выбираем мерчанта-получателя (самый старый(но не отправителя), не архивный, не прокси)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectDestination
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+          Id:
+            $ne: "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_SelectSource]
+
+  Currency_GetQuotes:
+    title: Получаем котировки валют
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_ListWallets]
+
+  Network_GetInfo:
+    title: Получаем информацию сети
+    type: endpoint
+    use: NetworkController.getInfo
+    saveAs: Network_GetInfo
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetQuotes]
+
+  Currency_GetCommissionsSettings:
+    title: Получаем настройки комиссий
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currencies: "{{ manualAllParamCurrencySymbols }}"
+    dependencies: [Network_GetInfo]
+
+  Withdrawal_GetStrategies:
+    title: Получаем стратегии вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+  Currency_SelectBySymbol:
+    title: Находим CurrencyId по символу
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectBySymbol
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'CurrencyId для ' + comboItem.currencySymbol }}"
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          Token: "{{sessionToken}}"
+        match:
+          Symbol: "{{ comboItem.currencySymbol }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Withdrawal_GetStrategies]
+
+  Address_GetUnspentAddresses:
+    title: Получаем unspent адреса по валюте (GUI)
+    type: endpoint
+    use: AddressController.getUnspentAddresses
+    saveAs: Address_GetUnspentAddresses
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Unspent адреса [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currency: "{{ comboItem.currencySymbol }}"
+        # Берём Id выбранных мерчантов из предыдущих шагов.
+        MerchantIds:
+          - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+          - "{{ getByPath(Merchant_SelectDestination, 'MatchedItem.Id') }}"
+    dependencies: [Currency_SelectBySymbol, Merchant_SelectDestination]
+
+  Address_SelectSource:
+    title: Выбираем адрес отправителя по стратегии
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Отправитель [' + comboItem.currencySymbol + ' | Стратегия ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          # Ограничиваем отправителя выбранным мерчантом.
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "{{ manualAllParamStrategySortFieldMap[comboItem.strategyId] }}"
+          SortDirection: "{{ manualAllParamStrategySortDirectionMap[comboItem.strategyId] }}"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $ne: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_GetUnspentAddresses, Merchant_SelectSource]
+
+  Address_SelectDestination:
+    title: Выбираем адрес получателя на другом мерчанте
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Получатель [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          # Ограничиваем получателя выбранным мерчантом.
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectDestination, 'MatchedItem.Id') }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          MerchantId: "{{ getByPath(Merchant_SelectDestination, 'MatchedItem.Id') }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_SelectSource, Merchant_SelectDestination]
+
+  Withdrawal_Calculate:
+    title: Рассчитываем параметры вывода
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Расчёт [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ comboItem.strategyId }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        # Используем Id мерчанта-отправителя из выбранного адреса.
+        MerchantIds:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId') }}"
+        Addresses:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.amount }}"
+    dependencies: [Address_SelectDestination]
+
+  Withdrawal_Prepare:
+    title: Подготавливаем вывод
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ comboItem.commissionType }}"
+        SafetyLevel: "{{ manualAllParamSafetyLevel }}"
+        WithdrawalStrategy: "{{ comboItem.strategyId }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        # Используем Id мерчанта-отправителя из выбранного адреса.
+        MerchantIds:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId') }}"
+        Addresses:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        # Формируем UID-комментарий и сохраняем его для поиска. Это единственное место,
+        # где используется функция (UID нужен для уникальной связки).
+        Comment: "{{ (function(){ var base = '[Валюта ' + comboItem.currencySymbol + ' | Уровень безопасности ' + manualAllParamSafetyLevel + ' | Комиссия ' + comboItem.commissionType + ' | Стратегия ' + comboItem.strategyId + (manualAllParamRunTag ? ' | Run ' + manualAllParamRunTag : '') + ']'; var tags = manualAllParamCommentTags; if (!Array.isArray(tags)) tags = []; var uidTags = manualAllParamUidTags; if (!Array.isArray(uidTags)) uidTags = []; var existing = tags[activeIndex]; if (existing) return existing; var now = new Date(); var stamp = now.toISOString(); var raw = stamp + '|' + comboItem.currencySymbol + '|' + manualAllParamSafetyLevel + '|' + comboItem.strategyId + '|' + activeIndex; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var full = base + ' | ' + uidTag + ' | TS ' + stamp; tags[activeIndex] = full; uidTags[activeIndex] = uidTag; manualAllParamCommentTags = tags; manualAllParamUidTags = uidTags; return full; })() }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.amount }}"
+    dependencies: [Withdrawal_Calculate]
+
+  Withdrawal_Confirm:
+    title: Подтверждаем вывод
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_Confirm
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подтверждение [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ getByPath(Withdrawal_Prepare[activeIndex], 'WithdrawalId') }}"
+        SafetyLevel: "{{ manualAllParamSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Withdrawal_Prepare]
+
+  Transaction_InProcess:
+    title: Проверяем транзакцию в обработке
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_InProcess
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'InProcess [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactionsInProcess"
+        listPath: "Transactions"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          # Ищем только по UID.
+          Search: "{{ manualAllParamUidTags[activeIndex] }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status: "{{ manualAllParamInProcessStatuses }}"
+          Comment:
+            $contains: "{{ manualAllParamUidTags[activeIndex] }}"
+        retryAttempts: "{{ manualAllParamInProcessRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamInProcessRetryDelayMs }}"
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_WaitForTxId:
+    title: Ожидаем TxId по UID-комментарию
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_WaitForTxId
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'TxId [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          # Ищем только по UID.
+          Search: "{{ manualAllParamUidTags[activeIndex] }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status:
+            $in: [1, 4, 5, 7, 8, 9, 2]
+          # Ждем только запись с заполненным TxId.
+          TxId:
+            $ne: null
+          Comment:
+            $contains: "{{ manualAllParamUidTags[activeIndex] }}"
+        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_InProcess]
+
+  Transaction_FinalStatus:
+    title: Проверяем финальный статус
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FinalStatus
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Финал [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          # Ищем по TxId, полученному на предыдущем шаге.
+          Search: "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status: 2
+          TxId: "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+        retryAttempts: "{{ manualAllParamCompletionRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: "{{ manualAllParamRequireFinalStatus }}"
+    dependencies: [Transaction_WaitForTxId]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_GetList
+  - Merchant_ListWallets
+  - Merchant_SelectSource
+  - Merchant_SelectDestination
+  - Currency_GetQuotes
+  - Network_GetInfo
+  - Currency_GetCommissionsSettings
+  - Withdrawal_GetStrategies
+  - Currency_SelectBySymbol
+  - Address_GetUnspentAddresses
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Withdrawal_Calculate
+  - Withdrawal_Prepare
+  - Withdrawal_Confirm
+  - Transaction_InProcess
+  - Transaction_WaitForTxId
+  - Transaction_FinalStatus

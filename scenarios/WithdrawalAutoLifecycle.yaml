@@ -1,0 +1,162 @@
+scenario: Withdrawal auto lifecycle
+
+variables:
+  preferredMerchantId: null
+  autoMerchantId: null
+  autoMerchantName: null
+  autoMerchantLabel: null
+  autoCurrencySymbol: null
+  autoCurrencyId: null
+  autoSourceAddress: null
+  autoSourceAddressId: null
+  autoDestinationAddress: null
+  autoAmount: null
+  autoCommissionType: 1
+  autoWithdrawalId: null
+  autoWithdrawalEntry: null
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для авто-вывода
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Address_SelectAutoSource:
+    title: Подбираем адрес с балансом для авто-вывода
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectAutoSource
+    request:
+      body:
+        controller: "AddressController"
+        method: "getAddresses"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ preferredMerchantId ? [Number(preferredMerchantId)] : null }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $ne: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Merchant_ListWallets]
+
+  Withdrawal_GetAutoWithdrawalMerchantBalance:
+    title: Проверяем доступный баланс для авто-вывода
+    type: endpoint
+    use: WithdrawalController.getAutoWithdrawalMerchantBalance
+    saveAs: Withdrawal_GetAutoWithdrawalMerchantBalance
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Инициализация ключевых переменных для авто-вывода.
+        MerchantchId: "{{ (ensure(autoSourceAddress = autoSourceAddress || Address_SelectAutoSource?.MatchedItem, 'Не найден адрес для авто-вывода.'), autoSourceAddressId = autoSourceAddress.Id, autoDestinationAddress = autoDestinationAddress || autoSourceAddress.Address, autoMerchantId = autoSourceAddress.MerchantId, autoCurrencySymbol = autoSourceAddress.CurrencySymbol, autoCurrencyId = autoSourceAddress.CurrencyId, autoAmount = autoAmount || (function(){ var bal = Number(autoSourceAddress?.Balance ?? 0); if (!isFinite(bal) || bal <= 0) return 0; if (autoCurrencySymbol === 'BTC') return Number(Math.min(bal, 0.001).toFixed(8)); var val = Math.min(bal, Math.max(bal * 0.05, 0.0001)); return Number(val.toFixed(8)); })(), autoMerchantName = (findBy(Merchant_ListWallets?.Merchants || [], { Id: autoMerchantId })?.Name || ('Merchant #' + autoMerchantId)), autoMerchantLabel = (findBy(Merchant_ListWallets?.Merchants || [], { Id: autoMerchantId })?.Label || autoMerchantName), autoMerchantId) }}"
+        QuarantineFilter: false
+    dependencies: [Address_SelectAutoSource]
+
+  Withdrawal_CreateAutoWithdrawal:
+    title: Создаем правило авто-вывода
+    type: endpoint
+    use: WithdrawalController.createAutoWithdrawal
+    saveAs: Withdrawal_CreateAutoWithdrawal
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Type: 1
+        MerchantId: "{{ autoMerchantId }}"
+        CryptoCurrency: "{{ autoCurrencySymbol }}"
+        MinimalWithdrawalAmount: "{{ autoAmount }}"
+        WithdrawalAddresses:
+          - "{{ autoDestinationAddress }}"
+        CommissionType: "{{ autoCommissionType }}"
+        MinAmountVerifyAddress: 0
+        MinAddressQuality: 0
+        IsEnable: true
+        CheckAddressRiskLevel: false
+        SafetyLevel: 1
+    dependencies: [Withdrawal_GetAutoWithdrawalMerchantBalance]
+
+  Withdrawal_GetAutoWithdrawals:
+    title: Получаем список авто-выводов
+    type: endpoint
+    use: WithdrawalController.getAutoWithdrawals
+    saveAs: Withdrawal_GetAutoWithdrawals
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 50
+    dependencies: [Withdrawal_CreateAutoWithdrawal]
+
+  Withdrawal_EditAutoWithdrawal:
+    title: Обновляем правило авто-вывода
+    type: endpoint
+    use: WithdrawalController.editAutoWithdrawal
+    saveAs: Withdrawal_EditAutoWithdrawal
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ (ensure(autoWithdrawalId = autoWithdrawalId || (autoWithdrawalEntry = (findBy((Withdrawal_GetAutoWithdrawals?.AutoWithdrawals || Withdrawal_GetAutoWithdrawals?.Items || Withdrawal_GetAutoWithdrawals?.Data || []), { MerchantId: autoMerchantId, CryptoCurrency: autoCurrencySymbol }) || findBy((Withdrawal_GetAutoWithdrawals?.AutoWithdrawals || Withdrawal_GetAutoWithdrawals?.Items || Withdrawal_GetAutoWithdrawals?.Data || []), { MerchantId: autoMerchantId, CryptoCurrencyId: autoCurrencyId }) || findBy((Withdrawal_GetAutoWithdrawals?.AutoWithdrawals || Withdrawal_GetAutoWithdrawals?.Items || Withdrawal_GetAutoWithdrawals?.Data || []), { MerchantId: autoMerchantId })), autoWithdrawalEntry?.Id), 'Не удалось определить Id авто-вывода.'), autoWithdrawalId) }}"
+        Type: 1
+        CryptoCurrency: "{{ autoCurrencySymbol }}"
+        MinimalWithdrawalAmount: "{{ autoAmount }}"
+        WithdrawalAddresses:
+          - "{{ autoDestinationAddress }}"
+        CommissionType: "{{ autoCommissionType }}"
+        MinAmountVerifyAddress: 0
+        MinAddressQuality: 0
+        IsEnable: true
+        CheckAddressRiskLevel: false
+        SafetyLevel: 1
+    dependencies: [Withdrawal_GetAutoWithdrawals]
+
+  Withdrawal_DeleteAutoWithdrawal:
+    title: Удаляем правило авто-вывода
+    type: endpoint
+    use: WithdrawalController.deleteAutoWithdrawal
+    saveAs: Withdrawal_DeleteAutoWithdrawal
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ autoWithdrawalId }}"
+    dependencies: [Withdrawal_EditAutoWithdrawal]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Address_SelectAutoSource
+  - Withdrawal_GetAutoWithdrawalMerchantBalance
+  - Withdrawal_CreateAutoWithdrawal
+  - Withdrawal_GetAutoWithdrawals
+  - Withdrawal_EditAutoWithdrawal
+  - Withdrawal_DeleteAutoWithdrawal

@@ -1,0 +1,82 @@
+# Permission controller smoke coverage for all exposed endpoints.
+scenario: PermissionEndpoints
+variables: {}
+steps:
+  # Step 1: list every available permission to verify read access.
+  Permission_GetAll:
+    title: Permission.GetAllPermissions (permissions list)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    requireMatch: false
+    request:
+      body:
+        controller: "PermissionController"
+        method: "getAllPermissions"
+        listPath: "Permissions"
+        baseBody:
+          Token: "{{sessionToken}}"
+        pageField: null
+        countField: null
+        maxPages: 1
+
+  # Step 2: fetch current user profile to obtain UserId for targeted calls.
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_CurrentSelf
+    request:
+      endpoint: /Self
+      body: {}
+
+  # Step 3: request permissions for the logged-in user.
+  Permission_GetUser:
+    title: Permission.GetUserPermissions
+    type: endpoint
+    use: PermissionController.getUserPermissions
+    request:
+      endpoint: /GetUserPermissions
+      body:
+        UserId: "{{ ensure(Admin_CurrentSelf?.Data?.Id, 'Не получилось получить UserId в Admin.GetSelf') }}"
+    dependencies: [Admin_GetSelf]
+
+  # Step 4: enumerate permission presets that can be reused later.
+  Permission_Presets:
+    title: Permission.GetPermissionPresets
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    requireMatch: false
+    request:
+      body:
+        controller: "PermissionController"
+        method: "getPermissionPresets"
+        listPath: "PermissionPresets"
+        baseBody:
+          Token: "{{sessionToken}}"
+        pageField: null
+        countField: null
+        maxPages: 1
+
+  # Step 5: verify that available plugins map to permissions correctly.
+  Permission_Plugins:
+    title: Permission.GetAvailablePlugins
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    requireMatch: false
+    request:
+      body:
+        controller: "PermissionController"
+        method: "getAvailablePlugins"
+        listPath: "Plugins"
+        baseBody:
+          Token: "{{sessionToken}}"
+        pageField: null
+        countField: null
+        maxPages: 1
+
+execution_order:
+  - Permission_GetAll
+  - Admin_GetSelf
+  - Permission_GetUser
+  - Permission_Presets
+  - Permission_Plugins

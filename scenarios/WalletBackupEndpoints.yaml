@@ -1,0 +1,79 @@
+# Проверка всех методов WalletBackupController, включая негативный RestoreWallet.
+scenario: WalletBackupEndpoints
+variables:
+  initialBackupEnabled: null
+steps:
+  WalletBackup_GetSettings:
+    title: WalletBackup.GetSettings
+    type: endpoint
+    use: WalletBackupController.getSettings
+    saveAs: WalletBackup_Settings
+    request:
+      endpoint: /GetSettings
+      body: {}
+
+  WalletBackup_SetSettingsEnable:
+    title: WalletBackup.SetSettingsEnable
+    type: endpoint
+    use: WalletBackupController.setSettings
+    request:
+      endpoint: /SetSettings
+      body:
+        EnableBackup: true
+    saveAs: WalletBackup_SettingEnabled
+
+  WalletBackup_SetSettingsDisable:
+    title: WalletBackup.SetSettingsDisable
+    type: endpoint
+    use: WalletBackupController.setSettings
+    request:
+      endpoint: /SetSettings
+      body:
+        EnableBackup: false
+    saveAs: WalletBackup_SettingDisabled
+
+  WalletBackup_GetStorageAuthUrl:
+    title: WalletBackup.GetStorageAuthUrl
+    type: endpoint
+    use: WalletBackupController.getStorageAuthUrl
+    request:
+      endpoint: /GetStorageAuthUrl
+      body: {}
+
+  WalletBackup_GetLastBackupInfo:
+    title: WalletBackup.GetLastBackupInfo
+    type: endpoint
+    use: WalletBackupController.getLastBackupInfo
+    request:
+      endpoint: /GetLastBackupInfo
+      body: {}
+
+  WalletBackup_RestoreWalletInvalid:
+    title: WalletBackup.RestoreWalletInvalid
+    type: endpoint
+    use: WalletBackupController.restoreWallet
+    request:
+      endpoint: /RestoreWallet
+      body:
+        PinCode: "invalid-pin"
+        Token: "{{sessionToken}}"
+    expect:
+      errorContains: ["Backup file", "Root admin key", "The File field is required"]
+    continueOnError: true
+
+  WalletBackup_CancelRestoreWallet:
+    title: WalletBackup.CancelRestoreWallet
+    type: endpoint
+    use: WalletBackupController.cancelRestoreWallet
+    request:
+      endpoint: /CancelRestoreWallet
+      body: {}
+
+execution_order:
+  - WalletBackup_GetSettings
+  - WalletBackup_SetSettingsEnable
+  - WalletBackup_SetSettingsDisable
+  - WalletBackup_GetStorageAuthUrl
+  - WalletBackup_GetLastBackupInfo
+  - WalletBackup_RestoreWalletInvalid
+  - WalletBackup_CancelRestoreWallet

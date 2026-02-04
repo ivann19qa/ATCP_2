@@ -16,11 +16,13 @@ export class PermissionController extends BaseController {
      * @param {string} token - Session token. // Токен сессии. -> Session token.
      * @returns {object} API response with a list of Permissions. // Ответ API со списком Permissions. -> API response with a list of Permissions.
      */
-    async getAllPermissions(token) {
-        if (!token) throw new Error('Token is required for GetAllPermissions.');
-        
-        const payload = { Token: token };
-        const result = await this.post('GetAllPermissions', payload, token); 
+  async getAllPermissions(tokenOrPayload) {
+    const token = typeof tokenOrPayload === 'string' ? tokenOrPayload : tokenOrPayload?.Token;
+    if (!token) throw new Error('Token is required for GetAllPermissions.');
+
+    const payload = { Token: token };
+    // Поддерживаем вызов со строкой или объектом, чтобы сценарии могли передавать payload с Token.
+    const result = await this.post('GetAllPermissions', payload, token);
 
         this.saveArtifact('getAllPermissions', result, 'list');
         return result;
@@ -45,11 +47,13 @@ export class PermissionController extends BaseController {
      * @param {string} token - Session token. // Токен сессии. -> Session token.
      * @returns {object} API response with a list of PermissionPresets. // Ответ API со списком PermissionPresets. -> API response with a list of PermissionPresets.
      */
-    async getPermissionPresets(token) {
-        if (!token) throw new Error('Token is required for GetPermissionPresets.');
+  async getPermissionPresets(tokenOrPayload) {
+    const token = typeof tokenOrPayload === 'string' ? tokenOrPayload : tokenOrPayload?.Token;
+    if (!token) throw new Error('Token is required for GetPermissionPresets.');
 
-        const payload = { Token: token };
-        const result = await this.post('GetPermissionPresets', payload, token); 
+    const payload = { Token: token };
+    // Позволяем передавать объект с Token, чтобы сценарии не ломались из-за сигнатуры.
+    const result = await this.post('GetPermissionPresets', payload, token);
 
         this.saveArtifact('getPermissionPresets', result, 'presets');
         return result;
@@ -60,11 +64,13 @@ export class PermissionController extends BaseController {
      * @param {string} token - Session token. // Токен сессии. -> Session token.
      * @returns {object} API response with a list of Plugins. // Ответ API со списком Plugins. -> API response with a list of Plugins.
      */
-    async getAvailablePlugins(token) {
-        if (!token) throw new Error('Token is required for GetAvailablePlugins.');
+  async getAvailablePlugins(tokenOrPayload) {
+    const token = typeof tokenOrPayload === 'string' ? tokenOrPayload : tokenOrPayload?.Token;
+    if (!token) throw new Error('Token is required for GetAvailablePlugins.');
 
-        const payload = { Token: token };
-        const result = await this.post('GetAvailablePlugins', payload, token); 
+    const payload = { Token: token };
+    // Обеспечиваем согласованный способ передачи token для helpers и прикладных вызовов.
+    const result = await this.post('GetAvailablePlugins', payload, token);
 
         this.saveArtifact('getAvailablePlugins', result, 'plugins');
         return result;
