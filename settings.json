@@ -16,6 +16,13 @@
       "defaultStepMs": 60000
     }
   },
+
+  "catalog": {
+    "runMode": "sequential",
+    "parallel": {
+      "maxWorkers": 2
+    }
+  },
   
   "cleanup": {
     "enabled": true,

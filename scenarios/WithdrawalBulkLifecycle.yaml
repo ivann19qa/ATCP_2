@@ -1,0 +1,147 @@
+scenario: Withdrawal bulk lifecycle
+UserType: user1  # Запуск от user1
+
+variables:
+  preferredMerchantId: null
+  bulkMerchantIds: null
+  bulkMerchantId: null
+  bulkMerchantName: null
+  bulkMerchantLabel: null
+  bulkCurrencySymbol: null
+  bulkCurrencyId: null
+  bulkSourceAddress: null
+  bulkDestinationAddress: null
+  bulkAmount: null
+  bulkCommissionType: 1
+  bulkPrepareId: null
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для bulk-вывода
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Address_SelectBulkSource:
+    title: Подбираем адрес отправителя для bulk-вывода
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectBulkSource
+    request:
+      body:
+        controller: "AddressController"
+        method: "getAddresses"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $ne: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Merchant_ListWallets]
+
+  Address_SelectBulkDestination:
+    title: Выбираем адрес получателя на другом мерчанте
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectBulkDestination
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ (bulkMerchantIds = bulkMerchantIds || (function(){ var list = Merchant_ListWallets?.Merchants || []; var ids = []; var i = 0; for (; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), bulkMerchantIds) }}"
+          CurrencyIds:
+            - "{{ Address_SelectBulkSource?.MatchedItem?.CurrencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          MerchantId:
+            $ne: "{{ Address_SelectBulkSource?.MatchedItem?.MerchantId }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Address_SelectBulkSource]
+
+  Withdrawal_BulkPrepare:
+    title: Готовим массовый вывод
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawalPrepare
+    saveAs: Withdrawal_BulkPrepare
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalType: 0
+        WithdrawalStrategy: 1
+        SafetyLevel: 1
+        # Фиксируем данные для bulk-операции.
+        Withdrawals:
+          - Merchant: "{{ (bulkSourceAddress = bulkSourceAddress || Address_SelectBulkSource?.MatchedItem, ensure(bulkSourceAddress, 'Не найден адрес отправителя.'), bulkMerchantId = bulkSourceAddress.MerchantId, bulkCurrencySymbol = bulkSourceAddress.CurrencySymbol, bulkCurrencyId = bulkSourceAddress.CurrencyId, bulkMerchantName = (findBy(Merchant_ListWallets?.Merchants || [], { Id: bulkMerchantId })?.Name || ('Merchant #' + bulkMerchantId)), bulkMerchantLabel = (findBy(Merchant_ListWallets?.Merchants || [], { Id: bulkMerchantId })?.Label || bulkMerchantName), bulkDestinationAddress = bulkDestinationAddress || Address_SelectBulkDestination?.MatchedItem?.Address, bulkAmount = bulkAmount || (function(){ var bal = Number(bulkSourceAddress?.Balance ?? 0); if (!isFinite(bal) || bal <= 0) return 0; if (bulkCurrencySymbol === 'BTC') return Number(Math.min(bal, 0.001).toFixed(8)); var val = Math.min(bal, Math.max(bal * 0.05, 0.0001)); return Number(val.toFixed(8)); })(), bulkMerchantLabel || bulkMerchantName || String(bulkMerchantId)) }}"
+            DestinationAddress: "{{ (ensure(bulkDestinationAddress, 'Не найден адрес получателя для bulk-вывода.'), bulkDestinationAddress) }}"
+            CryptoCurrency: "{{ bulkCurrencySymbol }}"
+            Amount: "{{ bulkAmount }}"
+            Comment: "Auto bulk withdrawal"
+        CurrencyCommissions:
+          - Symbol: "{{ bulkCurrencySymbol }}"
+            CommissionType: "{{ bulkCommissionType }}"
+    dependencies: [Address_SelectBulkDestination]
+
+  Withdrawal_BulkSend:
+    title: Выполняем массовый вывод
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawal
+    saveAs: Withdrawal_BulkSend
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ (ensure(bulkPrepareId = bulkPrepareId || Withdrawal_BulkPrepare?.Id || (Withdrawal_BulkPrepare?.Ids || [])[0], 'Не удалось получить Id bulk-подготовки.'), bulkPrepareId) }}"
+    dependencies: [Withdrawal_BulkPrepare]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Address_SelectBulkSource
+  - Address_SelectBulkDestination
+  - Withdrawal_BulkPrepare
+  - Withdrawal_BulkSend

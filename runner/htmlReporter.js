@@ -61,8 +61,26 @@ function formatJson(data) {
 
 function formatDuration(milliseconds) {
   if (!milliseconds || !isFinite(milliseconds)) return 'n/a';
+  // Переходим на минуты/часы для длинных интервалов, чтобы читать было проще.
   if (milliseconds < 1000) return `${milliseconds} мс`;
-  return `${(milliseconds / 1000).toFixed(2)} с`;
+  const seconds = milliseconds / 1000;
+  if (seconds < 60) return `${seconds.toFixed(2)} с`;
+  const minutes = seconds / 60;
+  if (minutes < 60) return `${minutes.toFixed(2)} мин`;
+  const hours = minutes / 60;
+  return `${hours.toFixed(2)} ч`;
+}
+
+function toFileUrl(filePath) {
+  if (!filePath) return '';
+  const raw = String(filePath || '').trim();
+  if (!raw) return '';
+  if (/^file:\/\//i.test(raw)) return raw;
+  // Преобразуем путь в file:// URL, чтобы ссылка открывалась из локального HTML.
+  const absolutePath = path.isAbsolute(raw) ? raw : resolveFromRepo(raw);
+  const normalized = absolutePath.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:\//.test(normalized)) return `file:///${normalized}`;
+  return `file://${normalized}`;
 }
 
 function resolveResponseAbsolutePath(info) {
@@ -400,14 +418,142 @@ function buildHtml({ scenarioName, entries, startedAt, finishedAt, userScope, in
 </html>`;
 }
 
-export function saveHtmlReport({ scenarioName, entries, startedAt, finishedAt, userScope }) {
+function buildScenarioStatisticsHtml({ sessionName, runs, startedAt, finishedAt, userScope, sourceLabel }) {
+  const totalRuns = runs.length;
+  const counts = runs.reduce(
+    (acc, run) => {
+      const status = run.status || 'unknown';
+      acc[status] = (acc[status] || 0) + 1;
+      return acc;
+    },
+    {}
+  );
+  const startedIso = startedAt ? new Date(startedAt).toISOString() : '';
+  const finishedIso = finishedAt ? new Date(finishedAt).toISOString() : '';
+  // Суммарная длительность всех сценариев за сессию.
+  const sumDuration = runs.reduce((acc, run) => acc + (Number(run.durationMs) || 0), 0);
+  const wallDuration = startedAt && finishedAt ? finishedAt - startedAt : 0;
+
+  const summaryItems = STATUS_ORDER.map(status => {
+    const count = counts[status] || 0;
+    return `<span class="summary-item status-${status}">${status.toUpperCase()}: ${count}</span>`;
+  }).join('');
+
+  const rows = runs
+    .map((run, index) => {
+      const statusClass = `status-${run.status || 'unknown'}`;
+      const startedLabel = run.startedAt ? new Date(run.startedAt).toISOString() : '';
+      const exitCode = Number.isFinite(run.exitCode) ? String(run.exitCode) : '';
+      // Ссылка на детальный HTML-отчёт, если он был сохранён.
+      const reportUrl = run.htmlReportPath ? toFileUrl(run.htmlReportPath) : '';
+      const reportCell = reportUrl
+        ? `<a href="${escapeHtml(reportUrl)}" target="_blank" rel="noopener">Открыть</a>`
+        : '';
+      return `
+        <tr class="${statusClass}">
+          <td>#${index + 1}</td>
+          <td>${escapeHtml(run.name || '')}</td>
+          <td>${escapeHtml(run.file || '')}</td>
+          <td>${escapeHtml(startedLabel)}</td>
+          <td>${formatDuration(run.durationMs)}</td>
+          <td>${escapeHtml((run.status || 'unknown').toUpperCase())}</td>
+          <td>${escapeHtml(exitCode)}</td>
+          <td>${reportCell}</td>
+        </tr>
+      `;
+    })
+    .join('\n');
+
+  const tableContent = rows
+    ? `
+      <table class="runs-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Сценарий</th>
+            <th>Файл</th>
+            <th>Запуск (UTC)</th>
+            <th>Длительность</th>
+            <th>Статус</th>
+            <th>Код</th>
+            <th>Отчёт</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows}
+        </tbody>
+      </table>
+    `
+    : '<p class="empty">Нет запусков для отображения.</p>';
+
+  return `<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Статистика сценариев: ${escapeHtml(sessionName)}</title>
+  <style>
+    body { font-family: "Segoe UI", Tahoma, sans-serif; background: #f5f7fb; color: #212529; margin: 0; }
+    header { background: #1f2937; color: #fff; padding: 24px 32px; }
+    header h1 { margin: 0 0 8px; font-size: 24px; }
+    header .meta { display: flex; flex-wrap: wrap; gap: 12px 24px; font-size: 13px; }
+    header .meta span { opacity: 0.9; }
+    .summary { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+    .summary-item { background: #374151; padding: 6px 10px; border-radius: 14px; font-size: 12px; }
+    .summary-item.status-passed { background: #198754; }
+    .summary-item.status-failed { background: #dc3545; }
+    .summary-item.status-skipped { background: #ffc107; color: #212529; }
+    .summary-item.status-broken { background: #fd7e14; }
+    main { padding: 24px 32px; }
+    .runs-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; }
+    .runs-table th, .runs-table td { padding: 8px 10px; border-bottom: 1px solid #dee2e6; text-align: left; vertical-align: top; }
+    .runs-table tr.status-failed { background: #f8d7da; }
+    .runs-table tr.status-passed { background: #d4edda; }
+    .runs-table tr.status-skipped { background: #fff3cd; }
+    .runs-table tr.status-broken { background: #f5c6cb; }
+    .empty { font-style: italic; color: #6c757d; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Статистика сценариев: ${escapeHtml(sessionName)}</h1>
+    <div class="meta">
+      <span>Пользователь: ${escapeHtml(userScope)}</span>
+      <span>Источник: ${escapeHtml(sourceLabel || 'n/a')}</span>
+      <span>Начало: ${escapeHtml(startedIso || 'n/a')}</span>
+      <span>Завершение: ${escapeHtml(finishedIso || 'n/a')}</span>
+      <span>Длительность сессии: ${formatDuration(wallDuration)}</span>
+      <span>Сумма длительностей: ${formatDuration(sumDuration)}</span>
+      <span>Запусков: ${totalRuns}</span>
+    </div>
+    <div class="summary">
+      ${summaryItems || '<span class="summary-item">Нет запусков</span>'}
+    </div>
+  </header>
+  <main>
+    ${tableContent}
+  </main>
+</body>
+</html>`;
+}
+
+export function saveHtmlReport({
+  scenarioName,
+  entries,
+  startedAt,
+  finishedAt,
+  userScope,
+  globalScope = false,
+}) {
   const settings = getSettings();
   const htmlCfg = settings?.logging?.htmlReport || {};
-  if (!htmlCfg.enabled) return null;
+  const enabled = htmlCfg.enabled !== false;
+  if (!enabled) return null;
 
   const includeDetails = htmlCfg.includeDetails !== false;
   const hierarchy = htmlCfg.hierarchy !== false;
-  const sanitizedUser = sanitizeUserScope(userScope);
+  const scopeLabel = userScope || (globalScope ? 'all' : null);
+  const sanitizedUser = sanitizeUserScope(scopeLabel);
   const now = finishedAt ? new Date(finishedAt) : new Date();
   const template = (htmlCfg.outputPath || DEFAULT_TEMPLATE).trim() || DEFAULT_TEMPLATE;
 
@@ -434,7 +580,9 @@ export function saveHtmlReport({ scenarioName, entries, startedAt, finishedAt, u
   if (!templateUsesTime) {
     fileName = fileName.replace(/(\.html?)$/i, `_${placeholders.time}$1`);
   }
-  const relative = path.join(baseDir, sanitizedUser, fileName);
+  const relative = globalScope
+    ? path.join(baseDir, fileName)
+    : path.join(baseDir, sanitizedUser, fileName);
   const absolutePath = resolveFromRepo(relative);
 
   fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
@@ -447,6 +595,71 @@ export function saveHtmlReport({ scenarioName, entries, startedAt, finishedAt, u
     userScope: sanitizedUser,
     includeDetails,
     hierarchy,
+  });
+
+  fs.writeFileSync(absolutePath, html, 'utf8');
+  return absolutePath;
+}
+
+export function saveScenarioStatisticsReport({
+  sessionName,
+  runs,
+  startedAt,
+  finishedAt,
+  userScope,
+  sourceLabel,
+  globalScope = false,
+}) {
+  const settings = getSettings();
+  const htmlCfg = settings?.logging?.htmlReport || {};
+  const statsCfg = settings?.logging?.htmlScenarioStatistics || {};
+  const enabled = statsCfg.enabled !== undefined ? statsCfg.enabled : htmlCfg.enabled;
+  if (!enabled) return null;
+
+  // Отчет статистики сценариев за одну сессию запуска.
+  const scopeLabel = userScope || (globalScope ? 'all' : null);
+  const sanitizedUser = sanitizeUserScope(scopeLabel);
+  const now = finishedAt ? new Date(finishedAt) : new Date();
+  const template =
+    (statsCfg.outputPath || 'reports/statistic_scenarios_{date}.html').trim() ||
+    'reports/statistic_scenarios_{date}.html';
+  const sessionSegment = sanitizeScenarioName(sessionName || 'session');
+  const placeholders = {
+    date: formatDate(now),
+    time: formatTime(now),
+    datetime: formatDateTimeStamp(now),
+    date_time: formatDateTimeStamp(now),
+    user: sanitizedUser,
+    user_session: sanitizedUser,
+    session: sessionSegment,
+  };
+
+  const normalizedTemplate = template.replace(/\\/g, '/');
+  const filledTemplate = fillTemplate(normalizedTemplate, placeholders);
+  const baseDir = path.dirname(filledTemplate);
+  let fileName = path.basename(filledTemplate);
+  const templateLower = normalizedTemplate.toLowerCase();
+  const templateUsesTime =
+    templateLower.includes('{time}') ||
+    templateLower.includes('{datetime}') ||
+    templateLower.includes('{date_time}');
+  if (!templateUsesTime) {
+    fileName = fileName.replace(/(\.html?)$/i, `_${placeholders.time}$1`);
+  }
+  const relative = globalScope
+    ? path.join(baseDir, fileName)
+    : path.join(baseDir, sanitizedUser, fileName);
+  const absolutePath = resolveFromRepo(relative);
+
+  fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
+
+  const html = buildScenarioStatisticsHtml({
+    sessionName: sessionName || 'Сессия',
+    runs: Array.isArray(runs) ? runs : [],
+    startedAt,
+    finishedAt,
+    userScope: sanitizedUser,
+    sourceLabel,
   });
 
   fs.writeFileSync(absolutePath, html, 'utf8');

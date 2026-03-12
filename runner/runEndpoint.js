@@ -2,9 +2,9 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getEndpointById } from './endpointRegistry.js';
-import { loadEnv, resolveFromRepo } from '../lib/common/env.js';
+import { loadEnv, resolveFromRepo, resolveUserKey } from '../lib/common/env.js';
 import { writeJson } from '../lib/common/files.js';
-import { writeAttachment, writeTestResult } from './allureWriter.js';
+import { writeAttachment, writeTestResult, setAllureUserScope } from './allureWriter.js';
 import { cleanupBySettings } from './cleanup.js';
 import { getSession } from '../lib/common/auth.js';
 import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
@@ -46,8 +46,13 @@ export async function runEndpoint(name, opts = {}) {
     process.env.AUTO_ENV_FILE = String(opts['env-file'] || opts.env);
   }
 
-  const env = loadEnv(undefined, { useCache: false });
-  const userKey = (opts.user || env.LOGIN_EMAIL || 'user').toString().trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '_');
+  if (opts.user) process.env.AUTO_USER_TYPE = String(opts.user).trim();
+  const env = loadEnv(undefined, { useCache: false, userType: opts.user || undefined });
+  const userKey = resolveUserKey(env, { userType: opts.user || undefined });
+  process.env.AUTO_USER_KEY = userKey;
+  // Для Allure используем email из env, чтобы метка совпадала с USER_*.
+  const reportScope = env.LOGIN_EMAIL || env.login_email || userKey;
+  setAllureUserScope(reportScope);
 
   const settings = readSettings();
   if (process.env.CATALOG_RUN !== '1') {

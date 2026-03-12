@@ -1,4 +1,4 @@
-import fs from 'fs';
+﻿import fs from 'fs';
 import path from 'path';
 import { resolveFromRepo } from '../lib/common/env.js';
 
@@ -20,6 +20,11 @@ function rmrf(targetPath) {
   } catch {}
 }
 
+function sanitizeUserKey(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  return raw ? raw.replace(/[^a-z0-9._-]+/g, '_') : null;
+}
+
 export function cleanupBySettings(settings = {}, { userKey = null } = {}) {
   const cfg = settings?.cleanup || {};
   if (!cfg.enabled) return;
@@ -29,15 +34,19 @@ export function cleanupBySettings(settings = {}, { userKey = null } = {}) {
   const includeAllure = cfg.includeAllure !== false; // default true
   const includeArtifacts = cfg.includeArtifacts !== false; // default true
   const includeReportsHtml = !!cfg.includeReportsHtml;
+  const safeUserKey = sanitizeUserKey(userKey);
 
   if (includeArtifacts) {
-    if (scope === 'user' && userKey) {
-      rmrf(safeResolve('artifacts', 'users', userKey));
-      // Legacy cleanup: старые пути без user scope
+    if (scope === 'user' && safeUserKey) {
+      rmrf(safeResolve('artifacts', 'users', safeUserKey));
+      if (safeUserKey === 'common') {
+        rmrf(safeResolve('artifacts', 'common'));
+      }
+      // Legacy cleanup: старые пути без user scope.
       const legacy = cfg.removeLegacy !== false; // default true
       if (legacy) {
         rmrf(safeResolve('artifacts', 'scenarios'));
-        // частые домены
+        // Частые домены
         ;['address','aml','portfolio','billing','admin'].forEach(d=>{
           try { rmrf(safeResolve('artifacts', d)); } catch {}
         });
@@ -48,27 +57,30 @@ export function cleanupBySettings(settings = {}, { userKey = null } = {}) {
   }
 
   if (includeAllure) {
-    if (scope === 'user' && userKey) {
-      rmrf(safeResolve('allure-results', userKey));
-      // legacy root cleanup
-      if (cfg.removeLegacy !== false) {
-        // оставляем общий allure-results, но можно чистить пустые хвосты отдельно
-      }
+    if (scope === 'user' && safeUserKey) {
+      rmrf(safeResolve('allure-results', safeUserKey));
+      // legacy root cleanup: оставляем общий allure-results
     } else if (scope === 'all') {
       rmrf(safeResolve('allure-results'));
     }
   }
 
   if (includeLogs) {
-    if (scope === 'user' && userKey) {
-      // логи у нас общие; чистим все или можно добавить логи по пользователю позже
-      rmrf(safeResolve('logs'));
+    if (scope === 'user' && safeUserKey) {
+      const logDir = safeUserKey === 'common'
+        ? safeResolve('logs', 'common')
+        : safeResolve('logs', 'users', safeUserKey);
+      rmrf(logDir);
     } else if (scope === 'all') {
       rmrf(safeResolve('logs'));
     }
   }
 
-  if (includeReportsHtml && scope === 'all') {
-    rmrf(safeResolve('reports'));
+  if (includeReportsHtml) {
+    if (scope === 'user' && safeUserKey) {
+      rmrf(safeResolve('reports', safeUserKey));
+    } else if (scope === 'all') {
+      rmrf(safeResolve('reports'));
+    }
   }
 }

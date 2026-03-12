@@ -1,0 +1,661 @@
+﻿scenario: WithdrawalEndpoints
+UserType: user1  # Запуск от user1
+
+variables:
+  withdrawalEndpointCurrency: TRX
+  withdrawalEndpointCommissionType: Blockchain
+  withdrawalEndpointStrategy: 2
+  withdrawalEndpointSafetyLevel: 1
+  withdrawalEndpointRiskLevels: [0, 4, 1, 2, 3]
+  withdrawalEndpointAmount: 1
+  withdrawalEndpointSourceAddress: null
+  withdrawalEndpointDestinationAddress: null
+  withdrawalEndpointSourceMerchantId: null
+  withdrawalEndpointDestinationMerchantId: null
+  # Параметры для расчета gross amount (SafetyLevel 2/3).
+  withdrawalGrossSafetyLevels: [2, 3]
+  withdrawalGrossCommissionType: 0
+  withdrawalGrossStrategy: 0
+  # Параметры для расчета комиссии по BTC (CommissionType 1/2/3).
+  withdrawalCommissionCurrency: BTC
+  withdrawalCommissionTypes: [1, 2, 3]
+  withdrawalCommissionAmount: 0.001
+  withdrawalCommissionSourceAddress: null
+  withdrawalCommissionDestinationAddress: null
+  withdrawalCommissionMerchantId: null
+  # Параметры для проверки ReplaceByFee по BTC.
+  withdrawalReplaceByFeeCurrency: BTC
+  withdrawalReplaceByFeeSafetyLevel: 1
+  withdrawalReplaceByFeeStrategy: 2
+  withdrawalReplaceByFeeCommissionTypePrepare: Slow
+  # Комиссию для отправки делаем на порядок ниже, чем Slow.
+  withdrawalReplaceByFeeCommissionScale: 0.1
+  # Важно: retryAttempts задаём числом, чтобы не получить 1 из-за строковых шаблонов.
+  withdrawalReplaceByFeeWaitRetryAttempts: 60
+  withdrawalReplaceByFeeWaitRetryDelayMs: 3000
+  withdrawalReplaceByFeeReady: false
+  withdrawalReplaceByFeeSourceAddress: null
+  withdrawalReplaceByFeeDestinationAddress: null
+  withdrawalReplaceByFeeMerchantId: null
+  withdrawalReplaceByFeeAmount: null
+  withdrawalReplaceByFeeCommissionSlow: null
+  withdrawalReplaceByFeeCommissionFast: null
+  withdrawalReplaceByFeeCommissionInitial: null
+  withdrawalReplaceByFeeComment: null
+  withdrawalReplaceByFeeUidTag: null
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для вывода
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+
+  # Выбираем исходного мерчанта без proxy, чтобы получить адрес отправителя.
+  Merchant_SelectSource:
+    title: Выбираем основного мерчанта
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectSource
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  # Берем второго мерчанта для адреса получателя, при отсутствии используем исходного.
+  Merchant_SelectDestination:
+    title: Выбираем второго мерчанта для адреса получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectDestination
+    requireMatch: false
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+          Id:
+            $ne: "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_SelectSource]
+
+  Currency_SelectBySymbol:
+    title: Определяем CurrencyId по символу
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectBySymbol
+    requireMatch: true
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          __skipPinCode: true
+        match:
+          Symbol: "{{ withdrawalEndpointCurrency }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  # Подготовка: получаем CurrencyId для BTC, если валюта доступна.
+  Currency_SelectBySymbol_Btc:
+    title: Определяем CurrencyId для BTC
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectBySymbol_Btc
+    continueOnError: true
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          __skipPinCode: true
+        match:
+          Symbol: "{{ withdrawalCommissionCurrency }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  # Comment: select source address from unspent balances.
+  Address_SelectSource:
+    title: Выбираем адрес отправителя с unspent балансом
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    continueOnError: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "getUnspentAddresses"
+        listPath: "UnspentAddresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          Currency: "{{ withdrawalEndpointCurrency }}"
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+          IsGasStation: false
+        match:
+          UnspentBalance:
+            $gt: 0
+        selectBest: true
+        sortBy:
+          - field: UnspentBalance
+            direction: DESC
+            mode: number
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_SelectBySymbol, Merchant_SelectSource]
+
+  Address_SelectDestination:
+    title: Выбираем адрес получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    continueOnError: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ (function(){ var dest = getByPath(Merchant_SelectDestination, 'MatchedItem.Id'); return dest || getByPath(Merchant_SelectSource, 'MatchedItem.Id'); })() }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ withdrawalEndpointCurrency }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        exclude:
+          Address: "{{ getByPath(Address_SelectSource, 'MatchedItem.Address') }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_SelectSource, Merchant_SelectDestination]
+
+  # Подготовка: ищем BTC-адрес источника с unspent балансом.
+  Address_SelectSource_Btc:
+    title: Выбираем BTC-адрес источника
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource_Btc
+    continueOnError: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "getUnspentAddresses"
+        listPath: "UnspentAddresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          Currency: "{{ withdrawalCommissionCurrency }}"
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+          IsGasStation: false
+        match:
+          UnspentBalance:
+            $gt: 0
+        # Выбираем адрес с максимальным балансом.
+        selectBest: true
+        sortBy:
+          - field: Balance
+            direction: DESC
+            mode: number
+          - field: UnspentBalance
+            direction: DESC
+            mode: number
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_SelectBySymbol_Btc, Merchant_SelectSource]
+
+  # Подготовка: выбираем BTC-адрес получателя (может совпадать с источником, если нет выбора).
+  Address_SelectDestination_Btc:
+    title: Выбираем BTC-адрес получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination_Btc
+    continueOnError: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ (function(){ var dest = getByPath(Merchant_SelectDestination, 'MatchedItem.Id'); return dest || getByPath(Merchant_SelectSource, 'MatchedItem.Id'); })() }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol_Btc, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ withdrawalCommissionCurrency }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        exclude:
+          Address: "{{ getByPath(Address_SelectSource_Btc, 'MatchedItem.Address') }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_SelectSource_Btc, Merchant_SelectDestination]
+
+  # Формируем контекст адресов и суммы, чтобы не дублировать логику в каждом шаге.
+  Withdrawal_PrepareContext:
+    title: Подбираем адреса и сумму для запросов
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_PrepareContext
+    request:
+      body:
+        Context: "{{ (function(){ var src = Address_SelectSource?.MatchedItem || (Address_SelectSource?.Items || [])[0] || null; var dest = Address_SelectDestination?.MatchedItem || (Address_SelectDestination?.Items || [])[0] || null; if (!dest) dest = src; var srcAddress = src?.Address || null; var destAddress = dest?.Address || srcAddress || null; var srcMerchantId = src?.MerchantId || getByPath(Merchant_SelectSource, 'MatchedItem.Id') || null; var destMerchantId = dest?.MerchantId || getByPath(Merchant_SelectDestination, 'MatchedItem.Id') || srcMerchantId || null; var balance = Number(src?.Balance ?? src?.UnspentBalance ?? 0); var amount = Number(withdrawalEndpointAmount ?? 1); if (isFinite(balance) && balance > 0) { if (!isFinite(amount) || amount <= 0) amount = balance; amount = Math.min(amount, balance); } withdrawalEndpointSourceAddress = srcAddress; withdrawalEndpointDestinationAddress = destAddress; withdrawalEndpointSourceMerchantId = srcMerchantId; withdrawalEndpointDestinationMerchantId = destMerchantId; withdrawalEndpointAmount = amount; return { SourceAddress: srcAddress, DestinationAddress: destAddress, Amount: amount, SourceMerchantId: srcMerchantId, DestinationMerchantId: destMerchantId }; })() }}"
+    dependencies: [Address_SelectDestination]
+
+  # Готовим отдельный контекст для расчета комиссии по BTC.
+  Withdrawal_PrepareCommissionContext:
+    title: Подбираем BTC-адреса и сумму для комиссии
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_PrepareCommissionContext
+    request:
+      body:
+        # Prefer Balance for BTC amount cap to avoid UnspentBalance mismatch.
+        Context: "{{ (function(){ var src = Address_SelectSource_Btc?.MatchedItem || (Address_SelectSource_Btc?.Items || [])[0] || null; var dest = Address_SelectDestination_Btc?.MatchedItem || (Address_SelectDestination_Btc?.Items || [])[0] || null; if (!dest) dest = src; var srcAddress = src?.Address || null; var destAddress = dest?.Address || srcAddress || null; var srcMerchantId = src?.MerchantId || getByPath(Merchant_SelectSource, 'MatchedItem.Id') || null; var balance = Number(src?.Balance ?? src?.UnspentBalance ?? 0); var amount = Number(withdrawalCommissionAmount ?? 0.001); if (isFinite(balance) && balance > 0) { if (!isFinite(amount) || amount <= 0) amount = balance; amount = Math.min(amount, balance); } withdrawalCommissionSourceAddress = srcAddress; withdrawalCommissionDestinationAddress = destAddress; withdrawalCommissionMerchantId = srcMerchantId; withdrawalCommissionAmount = amount; return { SourceAddress: srcAddress, DestinationAddress: destAddress, Amount: amount, SourceMerchantId: srcMerchantId }; })() }}"
+    dependencies: [Address_SelectDestination_Btc]
+
+  Withdrawal_GetPaymentRequests:
+    title: Получаем платежные запросы
+    type: endpoint
+    use: WithdrawalController.getPaymentRequests
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Withdrawal_PrepareContext]
+
+  Withdrawal_GetAmlPendingAddresses:
+    title: Получаем адреса в очереди AML
+    type: endpoint
+    use: WithdrawalController.getAmlPendingAddresses
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Withdrawal_GetPaymentRequests]
+
+  # Рассчитываем комиссию по BTC для CommissionType 1/2/3 (Fast/Medium/Slow).
+  Withdrawal_CalculateCommission:
+    title: Рассчитываем комиссию вывода по BTC
+    type: endpoint
+    use: WithdrawalController.calculateCommission
+    continueOnError: true
+    foreach:
+      items: "{{ (withdrawalCommissionSourceAddress && withdrawalCommissionDestinationAddress) ? withdrawalCommissionTypes : [] }}"
+      itemVar: commissionType
+      labelTemplate: "{{ 'Комиссия BTC, тип ' + commissionType }}"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CryptoCurrency: "{{ withdrawalCommissionCurrency }}"
+        Addresses:
+          - "{{ withdrawalCommissionSourceAddress }}"
+        DestinationAddress: "{{ withdrawalCommissionDestinationAddress }}"
+        CommissionType: "{{ commissionType }}"
+        Amount: "{{ withdrawalCommissionAmount }}"
+    dependencies: [Withdrawal_PrepareCommissionContext]
+
+  # Рассчитываем gross amount для SafetyLevel 2/3 на полном payload.
+  Withdrawal_CalculateSafetyLevelGrossAmount:
+    title: Рассчитываем gross amount по уровню безопасности
+    type: endpoint
+    use: WithdrawalController.calculateSafetyLevelGrossAmount
+    continueOnError: true
+    foreach:
+      items: "{{ withdrawalGrossSafetyLevels }}"
+      itemVar: safetyLevel
+      labelTemplate: "{{ 'SafetyLevel ' + safetyLevel }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ withdrawalEndpointCommissionType }}"
+        SafetyLevel: "{{ safetyLevel }}"
+        WithdrawalStrategy: "{{ withdrawalEndpointStrategy }}"
+        CurrencySymbol: "{{ withdrawalEndpointCurrency }}"
+        MerchantIds:
+          - "{{ withdrawalEndpointSourceMerchantId }}"
+        Addresses:
+          - "{{ withdrawalEndpointSourceAddress }}"
+        DestinationAddress: "{{ withdrawalEndpointDestinationAddress }}"
+        CombineIntoOneTransaction: false
+        Commission: 0
+        Comment: ""
+        TransactionSize: 0
+        RiskLevels: "{{ withdrawalEndpointRiskLevels }}"
+        Amount: "{{ withdrawalEndpointAmount }}"
+        FilesId: []
+        IsSenderCommission: false
+        TopOfQueue: false
+    dependencies: [Withdrawal_GetAmlPendingAddresses]
+
+  # Готовим вывод, чтобы получить WithdrawalId и затем отменить подготовку.
+  Withdrawal_Prepare:
+    title: Готовим вывод для отмены
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ withdrawalEndpointCommissionType }}"
+        SafetyLevel: "{{ withdrawalEndpointSafetyLevel }}"
+        WithdrawalStrategy: "{{ withdrawalEndpointStrategy }}"
+        CurrencySymbol: "{{ withdrawalEndpointCurrency }}"
+        MerchantIds:
+          - "{{ withdrawalEndpointSourceMerchantId }}"
+        Addresses:
+          - "{{ withdrawalEndpointSourceAddress }}"
+        DestinationAddress: "{{ withdrawalEndpointDestinationAddress }}"
+        RiskLevels: "{{ withdrawalEndpointRiskLevels }}"
+        Amount: "{{ withdrawalEndpointAmount }}"
+    dependencies: [Withdrawal_CalculateSafetyLevelGrossAmount]
+
+  # Отменяем подготовку, если получили id в предыдущем шаге.
+  Withdrawal_CancelPrepare:
+    title: Отменяем подготовленный вывод
+    type: endpoint
+    use: WithdrawalController.cancelWithdrawalPrepare
+    continueOnError: true
+    foreach:
+      items: "{{ Withdrawal_Prepare?.WithdrawalId ? [Withdrawal_Prepare.WithdrawalId] : [] }}"
+      itemVar: preparedId
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalPreparedIds:
+          - "{{ preparedId }}"
+    dependencies: [Withdrawal_Prepare]
+
+  Transaction_InProcess:
+    title: Получаем транзакции в обработке
+    type: endpoint
+    use: TransactionController.getTransactionsInProcess
+    saveAs: Transaction_InProcess
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+    dependencies: [Withdrawal_CancelPrepare]
+
+  Transaction_ListRecent:
+    title: Получаем последние транзакции (fallback)
+    type: endpoint
+    use: TransactionController.getTransactions
+    saveAs: Transaction_ListRecent
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+        SortField: "Date"
+        SortDirection: "DESC"
+    dependencies: [Transaction_InProcess]
+
+  # Отменяем только одну транзакцию, если она найдена, чтобы не нарушать тестовый стенд.
+  Withdrawal_CancelTransactions:
+    title: Пытаемся отменить транзакцию в обработке
+    type: endpoint
+    use: WithdrawalController.cancelTransactions
+    continueOnError: true
+    foreach:
+      # Комментарий: если in-process пуст, берем последнюю транзакцию из общего списка.
+      items: "{{ (function(){ var inProcess = Transaction_InProcess?.Transactions || []; if (inProcess.length) return inProcess.slice(0, 1); var fallback = Transaction_ListRecent?.Transactions || []; return fallback.slice(0, 1); })() }}"
+      itemVar: txItem
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        TransactionIds:
+          - "{{ txItem.Id }}"
+    dependencies: [Transaction_ListRecent]
+
+  # Подготовка контекста для ReplaceByFee: BTC, комиссия ниже Slow, UID-комментарий.
+  Withdrawal_ReplaceByFee_PrepareContext:
+    title: Готовим контекст для ReplaceByFee (BTC)
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_ReplaceByFee_PrepareContext
+    continueOnError: true
+    request:
+      body:
+        # Extract fees by speed and clamp to >=1 sat/byte when possible.
+        Context: "{{ (function(){ var pickNum = function(val){ if (val === undefined || val === null) return null; if (typeof val === 'number' && isFinite(val)) return val; if (typeof val === 'string' && val.trim() !== '' && isFinite(Number(val))) return Number(val); return null; }; var extractCommission = function(resp){ if (!resp) return null; var info = resp.CommissionInfo || resp.Commission || resp.Data || resp; var direct = pickNum(info); if (direct) return direct; var fields = ['Commission', 'Fee', 'TotalPrice', 'MaxTotalCommission', 'RecommendedCommission', 'Value', 'Amount']; var i = 0; if (info && typeof info === 'object') { for (i = 0; i < fields.length; i += 1) { var v = pickNum(info[fields[i]]); if (v) return v; } } if (resp && typeof resp === 'object') { for (i = 0; i < fields.length; i += 1) { var v2 = pickNum(resp[fields[i]]); if (v2) return v2; } } return null; }; var extractSpeedFees = function(resp){ var out = { fast: null, medium: null, slow: null }; if (!resp) return out; var info = resp.CommissionInfo || resp.Commission || resp.Data || resp; var list = info && info.CommissionsBySpeed; if (!Array.isArray(list)) return out; for (var i = 0; i < list.length; i += 1) { var item = list[i] || {}; var speed = String(item.Speed || '').toLowerCase(); var fee = pickNum(item.Fee ?? item.Commission ?? item.Value ?? item.Amount); if (isFinite(fee) && fee > 0) { if (speed === 'fast') out.fast = fee; else if (speed === 'medium') out.medium = fee; else if (speed === 'slow') out.slow = fee; } } return out; }; var types = Array.isArray(withdrawalCommissionTypes) ? withdrawalCommissionTypes : []; var rawCalc = Withdrawal_CalculateCommission; var calcList = Array.isArray(rawCalc) ? rawCalc : (rawCalc ? [rawCalc] : []); var feeFast = null; var feeSlow = null; var minSlowSat = null; for (var i = 0; i < calcList.length; i += 1) { var resp = calcList[i]; var speedFees = extractSpeedFees(resp); if (!feeFast && isFinite(speedFees.fast) && speedFees.fast > 0) feeFast = speedFees.fast; if (!feeSlow && isFinite(speedFees.slow) && speedFees.slow > 0) feeSlow = speedFees.slow; if (!minSlowSat) { var info = resp && (resp.CommissionInfo || resp.Commission || resp.Data || resp); var ms = pickNum(info && info.MinSatoshiPerByteSlow); if (isFinite(ms) && ms > 0) minSlowSat = ms; } if ((!feeFast || !feeSlow) && types.length) { var t = Number(types[i]); var fee = extractCommission(resp); if (isFinite(fee) && fee > 0) { if (!feeFast && t === 1) feeFast = fee; if (!feeSlow && t === 3) feeSlow = fee; } } } var slowFee = feeSlow; var fastFee = feeFast; var ctxSource = getByPath(Withdrawal_PrepareCommissionContext, 'Context.SourceAddress'); var ctxDest = getByPath(Withdrawal_PrepareCommissionContext, 'Context.DestinationAddress'); var ctxMerchant = getByPath(Withdrawal_PrepareCommissionContext, 'Context.SourceMerchantId'); var ctxAmount = getByPath(Withdrawal_PrepareCommissionContext, 'Context.Amount'); var srcAddress = withdrawalCommissionSourceAddress || ctxSource || getByPath(Address_SelectSource_Btc, 'MatchedItem.Address'); var destAddress = withdrawalCommissionDestinationAddress || ctxDest || getByPath(Address_SelectDestination_Btc, 'MatchedItem.Address') || srcAddress; var merchantId = withdrawalCommissionMerchantId || ctxMerchant || getByPath(Merchant_SelectSource, 'MatchedItem.Id'); var amount = Number(withdrawalCommissionAmount ?? ctxAmount ?? 0); if (!srcAddress || !destAddress || !merchantId || !isFinite(amount) || amount <= 0 || !(slowFee > 0) || !(fastFee > 0)) { withdrawalReplaceByFeeReady = false; return { Ready: false }; } var scale = Number(withdrawalReplaceByFeeCommissionScale ?? 0.1); if (!isFinite(scale) || scale <= 0) scale = 0.1; var initialFee = slowFee * scale; if (isFinite(minSlowSat) && minSlowSat > 0) { var minFeeBySat = slowFee / minSlowSat; if (isFinite(minFeeBySat) && minFeeBySat > 0 && initialFee < minFeeBySat) initialFee = minFeeBySat; } if (!isFinite(initialFee) || initialFee <= 0) { initialFee = slowFee / 10; } var now = new Date(); var stamp = now.toISOString(); var raw = stamp + '|RBF|' + withdrawalReplaceByFeeCurrency + '|' + merchantId + '|' + amount; var hash = 0; for (i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var comment = '[RBF | ' + withdrawalReplaceByFeeCurrency + ' | Slow/10 -> Fast] | ' + uidTag + ' | TS ' + stamp; withdrawalReplaceByFeeSourceAddress = srcAddress; withdrawalReplaceByFeeDestinationAddress = destAddress; withdrawalReplaceByFeeMerchantId = merchantId; withdrawalReplaceByFeeAmount = amount; withdrawalReplaceByFeeCommissionSlow = slowFee; withdrawalReplaceByFeeCommissionFast = fastFee; withdrawalReplaceByFeeCommissionInitial = initialFee; withdrawalReplaceByFeeUidTag = uidTag; withdrawalReplaceByFeeComment = comment; withdrawalReplaceByFeeReady = true; return { Ready: true, SourceAddress: srcAddress, DestinationAddress: destAddress, MerchantId: merchantId, Amount: amount, CommissionSlow: slowFee, CommissionFast: fastFee, CommissionInitial: initialFee, Comment: comment }; })() }}"
+    dependencies: [Withdrawal_CalculateCommission]
+
+  # Готовим BTC-вывод с комиссией ниже Slow, чтобы затем заменить её через ReplaceByFee.
+  Withdrawal_ReplaceByFee_Prepare:
+    title: Готовим BTC-вывод для ReplaceByFee
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_ReplaceByFee_Prepare
+    continueOnError: true
+    foreach:
+      items: "{{ withdrawalReplaceByFeeReady ? [1] : [] }}"
+      itemVar: rbfItem
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ withdrawalReplaceByFeeCommissionTypePrepare }}"
+        SafetyLevel: "{{ withdrawalReplaceByFeeSafetyLevel }}"
+        WithdrawalStrategy: "{{ withdrawalReplaceByFeeStrategy }}"
+        CurrencySymbol: "{{ withdrawalReplaceByFeeCurrency }}"
+        MerchantIds:
+          - "{{ withdrawalReplaceByFeeMerchantId }}"
+        Addresses:
+          - "{{ withdrawalReplaceByFeeSourceAddress }}"
+        DestinationAddress: "{{ withdrawalReplaceByFeeDestinationAddress }}"
+        RiskLevels: "{{ withdrawalEndpointRiskLevels }}"
+        Amount: "{{ withdrawalReplaceByFeeAmount }}"
+        # Комиссия ниже Slow на порядок.
+        Commission: "{{ withdrawalReplaceByFeeCommissionInitial }}"
+        Comment: "{{ withdrawalReplaceByFeeComment }}"
+    dependencies: [Withdrawal_ReplaceByFee_PrepareContext]
+
+  # Подтверждаем подготовленный BTC-вывод перед ReplaceByFee.
+  Withdrawal_ReplaceByFee_Confirm:
+    title: Подтверждаем BTC-вывод для ReplaceByFee
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_ReplaceByFee_Confirm
+    continueOnError: true
+    foreach:
+      # Берём id из результата foreach (массив).
+      items: "{{ (function(){ var wid = getByPath(Withdrawal_ReplaceByFee_Prepare, '0.WithdrawalId'); return wid ? [wid] : []; })() }}"
+      itemVar: preparedId
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ preparedId }}"
+        SafetyLevel: "{{ withdrawalReplaceByFeeSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Withdrawal_ReplaceByFee_Prepare]
+
+  # Ожидаем TxId по UID-комментарию для BTC ReplaceByFee.
+  Transaction_ReplaceByFee_WaitForTxId:
+    title: Ожидаем TxId для ReplaceByFee (BTC)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_ReplaceByFee_WaitForTxId
+    continueOnError: true
+    foreach:
+      items: "{{ withdrawalReplaceByFeeUidTag ? [withdrawalReplaceByFeeUidTag] : [] }}"
+      itemVar: uidTag
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ uidTag }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ withdrawalReplaceByFeeCurrency }}"
+          TxId:
+            $ne: null
+          Comment:
+            $contains: "{{ uidTag }}"
+        retryAttempts: "{{ withdrawalReplaceByFeeWaitRetryAttempts }}"
+        retryDelayMs: "{{ withdrawalReplaceByFeeWaitRetryDelayMs }}"
+    dependencies: [Withdrawal_ReplaceByFee_Confirm]
+
+  # ReplaceByFee выполняем только при наличии TxId, чтобы не получать ошибку валидации.
+  Withdrawal_ReplaceByFee:
+    title: Пытаемся заменить комиссию у транзакции
+    type: endpoint
+    use: WithdrawalController.replaceByFee
+    continueOnError: true
+    foreach:
+      # Комментарий: используем подготовленный BTC-тx и комиссию Fast.
+      items: "{{ (function(){ var tx = getByPath(Transaction_ReplaceByFee_WaitForTxId, '0.MatchedItem') || Transaction_ReplaceByFee_WaitForTxId?.MatchedItem; var fee = Number(withdrawalReplaceByFeeCommissionFast ?? 0); if (!tx || !tx.TxId || !isFinite(fee) || fee <= 0) return []; return [{ TxId: tx.TxId, Commission: fee }]; })() }}"
+      itemVar: rbfItem
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        TxId: "{{ rbfItem.TxId }}"
+        Commission: "{{ rbfItem.Commission }}"
+        Comment: "RBF coverage"
+    dependencies: [Transaction_ReplaceByFee_WaitForTxId]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_SelectSource
+  - Merchant_SelectDestination
+  - Currency_SelectBySymbol
+  - Currency_SelectBySymbol_Btc
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Address_SelectSource_Btc
+  - Address_SelectDestination_Btc
+  - Withdrawal_PrepareContext
+  - Withdrawal_PrepareCommissionContext
+  - Withdrawal_CalculateCommission
+  - Withdrawal_ReplaceByFee_PrepareContext
+  - Withdrawal_ReplaceByFee_Prepare
+  - Withdrawal_GetPaymentRequests
+  - Withdrawal_GetAmlPendingAddresses
+  - Withdrawal_CalculateSafetyLevelGrossAmount
+  - Withdrawal_Prepare
+  - Withdrawal_CancelPrepare
+  - Transaction_InProcess
+  - Transaction_ListRecent
+  - Withdrawal_CancelTransactions
+  - Withdrawal_ReplaceByFee_Confirm
+  - Transaction_ReplaceByFee_WaitForTxId
+  - Withdrawal_ReplaceByFee

@@ -1,4 +1,5 @@
-﻿scenario: Merchant bulk lifecycle
+scenario: Merchant bulk lifecycle
+UserType: user1  # Запуск от user1
 
 variables:
   bulkMerchantName: null
@@ -12,6 +13,7 @@ steps:
     use: MerchantController.bulkCreateMerchantPrepare
     saveAs: Merchant_BulkPrepare
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Merchants:
@@ -49,6 +51,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
           Search: "{{ bulkMerchantName }}"
@@ -63,14 +66,44 @@ steps:
     expect:
       matched: true
 
+  # Шаг: прямой вызов BulkCreateMerchantRecentList для покрытия эндпоинта.
+  Merchant_BulkRecentListDirect:
+    title: Получаем список последних bulk-операций (direct)
+    type: endpoint
+    use: MerchantController.bulkCreateMerchantRecentList
+    saveAs: Merchant_BulkRecentListDirect
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_BulkCreate]
+
   Merchant_BulkRecentList:
     title: Получаем список последних bulk-операций
     type: endpoint
-    use: MerchantController.bulkCreateMerchantRecentList
+    use: ScenarioHelperController.paginatedList
     saveAs: Merchant_BulkRecentList
     request:
       body:
-        Token: "{{sessionToken}}"
+        controller: "MerchantController"
+        method: "bulkCreateMerchantRecentList"
+        listPath: "Data"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+        # Keep raw response for Allure so Name is visible.
+        includeRawResponses: true
+        match:
+          Name:
+            $contains: "{{ Merchant_BulkPrepare?.Id }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        pageField: null
+        countField: null
+        stopWhenFound: true
+        retryAttempts: 12
+        retryDelayMs: 5000
     dependencies: [Merchant_BulkCreate]
 
   Merchant_BulkRecentLog:
@@ -78,14 +111,20 @@ steps:
     type: endpoint
     use: MerchantController.bulkCreateMerchantRecentLog
     saveAs: Merchant_BulkRecentLog
+    foreach:
+      items: "{{ (() => { const items = Merchant_BulkRecentList?.Items || Merchant_BulkRecentList?.Data || []; const match = items.filter(item => (item?.Name || '').includes(String(Merchant_BulkPrepare?.Id))); return (match.length ? match : items).slice(0, 1); })() }}"
+      itemVar: bulkRecentItem
+      allowEmpty: true
+      label: "{{ bulkRecentItem?.Name || 'нет записей' }}"
     responseFile:
       name: "{order}_bulk_operation_log_{datetime}.xlsx"
       encoding: binary
       responseType: arraybuffer
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-        RecentName: "{{ ensure(((Merchant_BulkRecentList?.Data || []).find(item => (item?.Name || '').includes(String(Merchant_BulkPrepare?.Id)))?.Name) || (Merchant_BulkRecentList?.Data || [])[0]?.Name, 'Не удалось определить имя bulk-операции в списке Merchant_BulkRecentList') }}"
+        RecentName: "{{ ensure(bulkRecentItem?.Name, 'Не нашли подходящее имя bulk операции для скачивания лога') }}"
     dependencies: [Merchant_BulkRecentList]
 
   Merchant_BulkReport:
@@ -97,6 +136,7 @@ steps:
       name: "{order}_merchant_report_{datetime}.xlsx"
       encoding: binary
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Format: 1
@@ -138,6 +178,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
           Search: "{{ bulkMerchantName }}"
@@ -156,6 +197,7 @@ execution_order:
   - Merchant_BulkPrepare
   - Merchant_BulkCreate
   - Merchant_BulkFetchCreated
+  - Merchant_BulkRecentListDirect
   - Merchant_BulkRecentList
   - Merchant_BulkRecentLog
   - Merchant_BulkReport

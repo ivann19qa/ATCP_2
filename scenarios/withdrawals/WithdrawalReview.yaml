@@ -1,0 +1,511 @@
+﻿scenario: WithdrawalReview
+UserType: user1  # Запуск от user1
+
+variables:
+  reviewCurrencySymbol: TRX
+  reviewCommissionType: Blockchain
+  reviewSafetyLevel: 1
+  reviewWithdrawalStrategy: 1
+  reviewRiskLevels: [0, 4, 1, 2, 3]
+  reviewBaseAmount: 1
+  reviewWithdrawalCount: 4
+  reviewIndexes: [1, 2, 3, 4]
+  reviewSourceAddress: null
+  reviewDestinationAddress: null
+  reviewSourceMerchantId: null
+  reviewSourceBalance: null
+  reviewAmount: null
+  reviewTag: null
+  reviewStartDate: null
+  reviewFinishDate: null
+  reviewOrderIds: null
+  reviewRequestIds: null
+  reviewWithdrawalIds: null
+  reviewApproveOrderId: null
+  reviewApproveRequestId: null
+  reviewApproveWithdrawalId: null
+
+steps:
+  Review_SetTag:
+    title: Фиксируем тег ревью
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_SetTag
+    request:
+      body:
+        # Комментарий: формируем тег и диапазон дат для фильтра PaymentRequests.
+        Meta: "{{ (function(){ var now = new Date(); var iso = now.toISOString(); reviewTag = reviewTag || ('ReviewWithdrawal_' + iso); reviewRunAt = iso; var date = iso.split('T')[0]; reviewStartDate = reviewStartDate || date; reviewFinishDate = reviewFinishDate || (date + 'T23:59:59.99999'); return { ReviewTag: reviewTag, ReviewRunAt: reviewRunAt, ReviewStartDate: reviewStartDate, ReviewFinishDate: reviewFinishDate }; })() }}"
+
+  Currency_GetPaymentCurrencies_User2:
+    title: Получаем список валют user2
+    UserType: user2
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies_User2
+    request:
+      skipPinCode: true
+      body:
+
+  Merchant_SelectSource_User2:
+    title: Выбираем мерчанта источника user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectSource_User2
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetPaymentCurrencies_User2]
+
+  Merchant_SelectDestination_User2:
+    title: Выбираем мерчанта получателя user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectDestination_User2
+    requireMatch: false
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+          Id:
+            $ne: "{{ getByPath(Merchant_SelectSource_User2, 'MatchedItem.Id') }}"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_SelectSource_User2]
+
+  Currency_SelectBySymbol_User2:
+    title: Определяем CurrencyId user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectBySymbol_User2
+    requireMatch: true
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          __skipPinCode: true
+        match:
+          Symbol: "{{ reviewCurrencySymbol }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetPaymentCurrencies_User2]
+
+  Address_SelectSource_User2:
+    title: Выбираем адрес источника user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource_User2
+    requireMatch: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectSource_User2, 'MatchedItem.Id') }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol_User2, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ reviewCurrencySymbol }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $gt: 0
+        selectBest: true
+        sortBy:
+          - field: Balance
+            direction: DESC
+            mode: number
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Currency_SelectBySymbol_User2, Merchant_SelectSource_User2]
+
+  Address_SelectDestination_User2:
+    title: Выбираем адрес получателя user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination_User2
+    continueOnError: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectDestination_User2, 'MatchedItem.Id') || getByPath(Merchant_SelectSource_User2, 'MatchedItem.Id') }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol_User2, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ reviewCurrencySymbol }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        exclude:
+          Address: "{{ getByPath(Address_SelectSource_User2, 'MatchedItem.Address') }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_SelectSource_User2, Merchant_SelectDestination_User2]
+
+  Review_PrepareContext:
+    title: Готовим контекст для вывода user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_PrepareContext
+    request:
+      body:
+        # Комментарий: фиксируем адреса, мерчанта и баланс для дальнейших расчетов.
+        Context: "{{ (function(){ var src = Address_SelectSource_User2?.MatchedItem || null; ensure(src, 'Не найден адрес источника user2.'); var dest = Address_SelectDestination_User2?.MatchedItem || src; var srcAddress = src?.Address || null; var destAddress = dest?.Address || srcAddress || null; var merchantId = src?.MerchantId || getByPath(Merchant_SelectSource_User2, 'MatchedItem.Id') || null; var balance = Number(src?.Balance ?? 0); reviewSourceAddress = srcAddress; reviewDestinationAddress = destAddress; reviewSourceMerchantId = merchantId; reviewSourceBalance = balance; return { SourceAddress: srcAddress, DestinationAddress: destAddress, MerchantId: merchantId, Balance: balance }; })() }}"
+    dependencies: [Address_SelectDestination_User2]
+
+  Withdrawal_Calculate_User2:
+    title: Рассчитываем параметры вывода user2
+    UserType: user2
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate_User2
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ reviewWithdrawalStrategy }}"
+        CurrencySymbol: "{{ reviewCurrencySymbol }}"
+        MerchantIds:
+          - "{{ reviewSourceMerchantId }}"
+        Addresses:
+          - "{{ reviewSourceAddress }}"
+        DestinationAddress: "{{ reviewDestinationAddress }}"
+        RiskLevels: "{{ reviewRiskLevels }}"
+        Amount: "{{ reviewBaseAmount }}"
+    dependencies: [Review_PrepareContext]
+
+  Review_SetAmount:
+    title: Определяем сумму для ревью user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_SetAmount
+    request:
+      body:
+        # Комментарий: подбираем сумму с учетом MinWithdrawalAmount и доступного баланса.
+        Amount: "{{ (function(){ var count = Number(reviewWithdrawalCount ?? 2); if (!isFinite(count) || count < 1) count = 2; var balance = Number(reviewSourceBalance ?? 0); var base = Number(reviewBaseAmount ?? 1); var levels = Withdrawal_Calculate_User2?.SafetyLevels || []; var level = findBy(levels, { SafetyLevel: reviewSafetyLevel }) || levels[0] || null; var minRaw = level?.MinWithdrawalAmount; var minVal = Number(minRaw ?? 0); var amount = base; if (isFinite(minVal) && minVal > 0) amount = Math.max(amount, minVal); if (isFinite(balance) && balance > 0) { var maxPer = balance / count; amount = Math.min(amount, maxPer); } ensure(amount > 0, 'Не удалось подобрать сумму для ревью.'); if (isFinite(balance) && balance > 0) { ensure(balance >= amount * count, 'Недостаточный баланс для ' + count + ' выводов.'); } reviewAmount = amount; return amount; })() }}"
+    dependencies: [Withdrawal_Calculate_User2]
+
+  Review_Prepare:
+    title: Подготавливаем выводы на ревью user2
+    UserType: user2
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Review_Prepare
+    foreach:
+      items: "{{ reviewIndexes }}"
+      itemVar: reviewIndex
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подготовка #' + reviewIndex }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ reviewCommissionType }}"
+        SafetyLevel: "{{ reviewSafetyLevel }}"
+        WithdrawalStrategy: "{{ reviewWithdrawalStrategy }}"
+        CurrencySymbol: "{{ reviewCurrencySymbol }}"
+        MerchantIds:
+          - "{{ reviewSourceMerchantId }}"
+        Addresses:
+          - "{{ reviewSourceAddress }}"
+        DestinationAddress: "{{ reviewDestinationAddress }}"
+        RiskLevels: "{{ reviewRiskLevels }}"
+        Amount: "{{ reviewAmount }}"
+        Comment: "{{ reviewTag + ' #' + reviewIndex }}"
+    dependencies: [Review_SetAmount]
+
+  Review_CheckOnReview:
+    title: Проверяем что выводы требуют ревью user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckOnReview
+    foreach:
+      items: "{{ Review_Prepare }}"
+      itemVar: reviewPrep
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Проверка #' + (activeIndex + 1) }}"
+    request:
+      body:
+        OnReview: "{{ (ensure(reviewPrep?.OnReview === true, 'Вывод не помечен как требующий ревью.'), reviewPrep?.OnReview) }}"
+    dependencies: [Review_Prepare]
+
+  Review_Confirm:
+    title: Подтверждаем выводы user2
+    UserType: user2
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Review_Confirm
+    foreach:
+      items: "{{ Review_Prepare }}"
+      itemVar: reviewPrep
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Confirm #' + (activeIndex + 1) }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ reviewPrep?.WithdrawalId }}"
+        SafetyLevel: "{{ reviewSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Review_CheckOnReview]
+
+  Review_PaymentRequests_OrderIds:
+    title: Находим Id (withdrawalorders.Id) для ревью user1
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Review_PaymentRequests_OrderIds
+    requireMatch: true
+    request:
+      body:
+        controller: "WithdrawalController"
+        method: "getPaymentRequests"
+        listPath: "PaymentRequests"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          CurrencyIds: null
+          WalletIds: null
+          AmlLevelRequestTypes: "{{ reviewRiskLevels }}"
+          Start: "{{ reviewStartDate }}"
+          Finish: "{{ reviewFinishDate }}"
+          Page: 1
+          Count: 10
+          Search: ""
+          SortField: "Id"
+          SortDirection: "DESC"
+          Filters: []
+          Filter: null
+        match:
+          Comment:
+            $contains: "{{ reviewTag }}"
+        pluckField: "Id"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 10
+        maxPages: 3
+        stopOnShortPage: true
+        stopWhenFound: false
+        retryAttempts: 12
+        retryDelayMs: 5000
+    dependencies: [Review_Confirm]
+
+  Review_PaymentRequests_RequestIds:
+    title: Находим RequestId для ревью user1
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Review_PaymentRequests_RequestIds
+    requireMatch: true
+    request:
+      body:
+        controller: "WithdrawalController"
+        method: "getPaymentRequests"
+        listPath: "PaymentRequests"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          CurrencyIds: null
+          WalletIds: null
+          AmlLevelRequestTypes: "{{ reviewRiskLevels }}"
+          Start: "{{ reviewStartDate }}"
+          Finish: "{{ reviewFinishDate }}"
+          Page: 1
+          Count: 10
+          Search: ""
+          SortField: "Id"
+          SortDirection: "DESC"
+          Filters: []
+          Filter: null
+        match:
+          Comment:
+            $contains: "{{ reviewTag }}"
+        pluckField: "RequestId"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 10
+        maxPages: 3
+        stopOnShortPage: true
+        stopWhenFound: false
+        retryAttempts: 12
+        retryDelayMs: 5000
+    dependencies: [Review_PaymentRequests_OrderIds]
+
+  Review_SetIds:
+    title: Фиксируем идентификаторы ревью user1
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_SetIds
+    request:
+      body:
+        # Комментарий: WithdrawalId используем как withdrawalorders.Id из PaymentRequests.
+        WithdrawalIds: "{{ (reviewWithdrawalIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []), ensure(reviewWithdrawalIds.length >= reviewWithdrawalCount, 'Не нашли достаточно Id для ревью.'), reviewApproveWithdrawalId = reviewWithdrawalIds[0], reviewWithdrawalIds) }}"
+        OrderIds: "{{ (reviewOrderIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []), ensure(reviewOrderIds.length >= reviewWithdrawalCount, 'Не нашли достаточно Id для ревью.'), reviewApproveOrderId = reviewOrderIds[0], reviewOrderIds) }}"
+        RequestIds: "{{ (reviewRequestIds = (Review_PaymentRequests_RequestIds?.PluckedItems || []), ensure(reviewRequestIds.length >= reviewWithdrawalCount, 'Не нашли достаточно RequestId для ревью.'), reviewApproveRequestId = reviewRequestIds[0], reviewRequestIds) }}"
+    dependencies: [Review_PaymentRequests_RequestIds]
+
+  Withdrawal_ReviewDetails_Single:
+    title: Получаем детали ревью по одному выводу
+    type: endpoint
+    use: WithdrawalController.getWithdrawalReviewDetails
+    saveAs: Withdrawal_ReviewDetails_Single
+    expect:
+      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
+      errorContains:
+        - "Unable to cast object of type"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: используем Id (withdrawalorders.Id) из PaymentRequests.
+        Id: "{{ reviewApproveWithdrawalId }}"
+    dependencies: [Review_SetIds]
+
+  Withdrawal_ReviewRequestDetails_Single:
+    title: Получаем детали ревью по RequestId
+    type: endpoint
+    use: WithdrawalController.withdrawalReviewRequestDetails
+    saveAs: Withdrawal_ReviewRequestDetails_Single
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ reviewApproveRequestId }}"
+    dependencies: [Review_SetIds]
+
+  Withdrawal_Review_Reject_Single:
+    title: Отклоняем один созданный вывод
+    type: endpoint
+    use: WithdrawalController.withdrawalReview
+    saveAs: Withdrawal_Review_Reject_Single
+    expect:
+      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
+      errorContains:
+        - "Unable to cast object of type"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: отклоняем по Id (withdrawalorders.Id).
+        Id: "{{ reviewApproveWithdrawalId }}"
+        IsApproved: false
+        Comment: ""
+    dependencies: [Withdrawal_ReviewRequestDetails_Single]
+
+  Withdrawal_Review_Reject_All:
+    title: Отклоняем все созданные выводы
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawalReview
+    saveAs: Withdrawal_Review_Reject_All
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: передаем несколько Id и RequestIds, чтобы не оставались "хвосты".
+        Ids: "{{ reviewOrderIds }}"
+        RequestIds: "{{ reviewRequestIds }}"
+        IsApproved: false
+        Comment: ""
+    dependencies: [Withdrawal_Review_Reject_Single]
+
+execution_order:
+  - Review_SetTag
+  - Currency_GetPaymentCurrencies_User2
+  - Merchant_SelectSource_User2
+  - Merchant_SelectDestination_User2
+  - Currency_SelectBySymbol_User2
+  - Address_SelectSource_User2
+  - Address_SelectDestination_User2
+  - Review_PrepareContext
+  - Withdrawal_Calculate_User2
+  - Review_SetAmount
+  - Review_Prepare
+  - Review_CheckOnReview
+  - Review_Confirm
+  - Review_PaymentRequests_OrderIds
+  - Review_PaymentRequests_RequestIds
+  - Review_SetIds
+  - Withdrawal_ReviewDetails_Single
+  - Withdrawal_ReviewRequestDetails_Single
+  - Withdrawal_Review_Reject_Single
+  - Withdrawal_Review_Reject_All

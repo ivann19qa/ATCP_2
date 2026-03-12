@@ -1,5 +1,6 @@
 # Сценарий для проверки всех эндпоинтов MobileGroup.
 scenario: MobileGroupEndpoints
+UserType: user1  # Запуск от user1
 variables:
   createdMobileGroupId: null
 

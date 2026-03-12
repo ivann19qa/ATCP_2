@@ -9,20 +9,25 @@ export class ActivityEventController extends BaseController {
     }
 
     /**
-     * Get receive events of activity log
-     */
-    async listDarkWing(payload = {}, token = null) {
-        const result = await this.post('ListDarkWing', payload, token);
-        this.saveArtifact('listDarkWing', result, 'auto');
-        return result;
-    }
-
-    /**
      * AUTO-GENERATED FROM SWAGGER
      */
     async walletReport(payload = {}, token = null) {
         const result = await this.post('WalletReport', payload, token);
         this.saveArtifact('walletReport', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Get receive events of activity log (POST /ActivityEvent/ListTransactionGate)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async listTransactionGate(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('ListTransactionGate', payload);
+        this.saveArtifact('listTransactionGate', result, 'auto');
         return result;
     }
 }

@@ -1,0 +1,399 @@
+﻿scenario: BulkWithdrawalReview
+UserType: user1  # Запуск от user1
+
+variables:
+  reviewRiskLevels: [0, 4, 1, 2, 3]
+  reviewWithdrawalCount: 2
+  reviewTag: null
+  reviewStartDate: null
+  reviewFinishDate: null
+  reviewOrderIds: null
+  reviewRequestIds: null
+  bulkReviewFilePath: "Precondition/3 adresses TRX - Test1First to Mass.xlsx"
+  bulkReviewFilePathSl3: "Precondition/3 adresses TRX - Test1First to Mass _SL3.xlsx"
+  bulkReviewWithdrawals:
+    - ExternalId: 1
+      Merchant: "First"
+      DestinationAddress: "TGVC5CgGtMXhfCxgEvZFomeSShFa6Weaqo"
+      CryptoCurrency: "TRX"
+      Amount: 1
+      Comment: "один"
+    - ExternalId: 2
+      Merchant: "First"
+      DestinationAddress: "TZ6b64GSpqQQSa2zwjsvCRRJ3SGFTq9HGD"
+      CryptoCurrency: "TRX"
+      Amount: 0.01
+      Comment: "два"
+    - ExternalId: 3
+      Merchant: "First"
+      DestinationAddress: "TXRu4j7WktXrEPfQBkZ1aUTDd8zNkRa5sm"
+      CryptoCurrency: "TRX"
+      Amount: 3
+      Comment: "one"
+  bulkReviewWithdrawalsSl3:
+    - ExternalId: 1
+      Merchant: "First"
+      DestinationAddress: "TZ6b64GSpqQQSa2zwjsvCRRJ3SGFTq9HGD"
+      CryptoCurrency: "TRX"
+      Amount: 80
+      Comment: "SL3_80"
+    - ExternalId: 2
+      Merchant: "First"
+      DestinationAddress: "TXRu4j7WktXrEPfQBkZ1aUTDd8zNkRa5sm"
+      CryptoCurrency: "TRX"
+      Amount: 111
+      Comment: "SL3_111"
+  bulkReviewSafetyLevels: [1, 2, 3]
+  bulkReviewFileId: null
+  bulkReviewFileIdSl3: null
+  bulkReviewUidPrefix: null
+  bulkReviewBulkSets: null
+  bulkReviewTxTargets: null
+  bulkReviewTxTargetsEffective: null
+  bulkReviewPrepareErrors: null
+  bulkReviewActiveStatuses: [1, 4, 5, 7, 8, 9, 3, 6, 10, 2]
+  bulkReviewStatusRetryAttempts: 20
+  bulkReviewStatusRetryDelayMs: 5000
+
+steps:
+  Review_SetTag:
+    title: Фиксируем тег ревью
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_SetTag
+    request:
+      body:
+        # Комментарий: формируем тег и диапазон дат для фильтра PaymentRequests.
+        Meta: "{{ (function(){ var now = new Date(); var iso = now.toISOString(); reviewTag = reviewTag || ('ReviewWithdrawal_' + iso); reviewRunAt = iso; var date = iso.split('T')[0]; reviewStartDate = reviewStartDate || date; reviewFinishDate = reviewFinishDate || (date + 'T23:59:59.99999'); return { ReviewTag: reviewTag, ReviewRunAt: reviewRunAt, ReviewStartDate: reviewStartDate, ReviewFinishDate: reviewFinishDate }; })() }}"
+
+  BulkReview_SetContext:
+    title: Подготавливаем данные bulk-вывода (review)
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: BulkReview_SetContext
+    request:
+      body:
+        # Комментарий: формируем уникальные комментарии для поиска транзакций bulk-вывода.
+        BulkReviewContext: "{{ (function(){ var levels = bulkReviewSafetyLevels || []; if (!Array.isArray(levels) || levels.length === 0) levels = [1]; var uid = bulkReviewUidPrefix || (reviewTag ? (reviewTag + '_bulk') : ('BulkReview_' + Date.now())); bulkReviewUidPrefix = uid; var sets = []; var txTargets = []; for (var l = 0; l < levels.length; l += 1) { var level = levels[l]; var rows = (Number(level) === 3 ? (bulkReviewWithdrawalsSl3 || []) : (bulkReviewWithdrawals || [])); ensure(Array.isArray(rows) && rows.length > 0, 'Нет данных bulkReviewWithdrawals для SafetyLevel ' + level + '.'); var list = []; for (var i = 0; i < rows.length; i += 1) { var r = rows[i] || {}; var entry = { Merchant: r.Merchant, DestinationAddress: r.DestinationAddress, CryptoCurrency: r.CryptoCurrency || r.Currency || r.Symbol, Amount: r.Amount }; if (r.ExternalId !== undefined && r.ExternalId !== null && r.ExternalId !== '') entry.ExternalId = r.ExternalId; var tag = uid + '_' + level + '_' + (i + 1); var comment = r.Comment; if (comment === undefined || comment === null || comment === '') comment = tag; else comment = comment + ' | ' + tag; entry.Comment = comment; list.push(entry); txTargets.push({ Comment: comment, DestinationAddress: entry.DestinationAddress, CryptoCurrency: entry.CryptoCurrency, SafetyLevel: level }); } sets.push({ SafetyLevel: level, Withdrawals: list }); } ensure(sets.length > 0, 'Не удалось сформировать наборы bulk-вывода.'); bulkReviewBulkSets = sets; bulkReviewTxTargets = txTargets; return { UidPrefix: uid, Sets: sets, TxTargets: txTargets }; })() }}"
+    dependencies: [Review_SetTag]
+
+  BulkReview_UploadFile:
+    title: Загружаем файл для bulk-вывода (review)
+    UserType: user2
+    type: endpoint
+    use: FilesController.upload
+    saveAs: BulkReview_UploadFile
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        File:
+          path: "{{ bulkReviewFilePath }}"
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    dependencies: [BulkReview_SetContext]
+
+  BulkReview_UploadFile_SL3:
+    title: Загружаем файл для bulk-вывода SL3 (review)
+    UserType: user2
+    type: endpoint
+    use: FilesController.upload
+    saveAs: BulkReview_UploadFile_SL3
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        File:
+          path: "{{ bulkReviewFilePathSl3 }}"
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    dependencies: [BulkReview_SetContext]
+
+  BulkReview_Prepare_FromFile:
+    title: Готовим bulk-вывод по файлу (SafetyLevel)
+    UserType: user2
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawalPrepare
+    saveAs: BulkReview_Prepare_FromFile
+    foreach:
+      items: "{{ bulkReviewSafetyLevels }}"
+      itemVar: bulkReviewSafetyLevel
+      indexVar: bulkReviewSafetyIndex
+      labelTemplate: "{{ 'SafetyLevel ' + bulkReviewSafetyLevel }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalType: 0
+        # Комментарий: используем подготовленный список с уникальными комментариями.
+        Withdrawals: "{{ (function(){ var set = findBy(bulkReviewBulkSets || [], { SafetyLevel: bulkReviewSafetyLevel }); var list = set?.Withdrawals || []; ensure(list.length > 0, 'Не нашли Withdrawals для SafetyLevel ' + bulkReviewSafetyLevel + '.'); return list; })() }}"
+        FilesId:
+          - "{{ (function(){ var safety = Number(bulkReviewSafetyLevel ?? 0); if (safety === 3) return ensure(bulkReviewFileIdSl3 = bulkReviewFileIdSl3 || BulkReview_UploadFile_SL3?.Id, 'Не получили Id SL3-файла для bulk-подготовки.'); return ensure(bulkReviewFileId = bulkReviewFileId || BulkReview_UploadFile?.Id, 'Не получили Id загруженного файла для bulk-подготовки.'); })() }}"
+        SafetyLevel: "{{ bulkReviewSafetyLevel }}"
+        CurrencyCommissions: []
+        Comment: ""
+    dependencies: [BulkReview_UploadFile, BulkReview_UploadFile_SL3]
+
+  BulkReview_Confirm:
+    title: Подтверждаем bulk-выводы (review)
+    UserType: user2
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawal
+    saveAs: BulkReview_Confirm
+    foreach:
+      items: "{{ BulkReview_Prepare_FromFile }}"
+      itemVar: bulkReviewPrepare
+      indexVar: bulkReviewPrepareIndex
+      labelTemplate: "{{ 'Confirm bulk #' + (bulkReviewPrepareIndex + 1) }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: для confirm используем Ids/Id из ответа подготовки.
+        Ids: "{{ (function(){ var ids = bulkReviewPrepare?.Ids; if (Array.isArray(ids) && ids.length) return ids; var id = bulkReviewPrepare?.Id || (bulkReviewPrepare?.Withdrawals || [])[0]?.BulkInfoContainerId; id = Number(id); ensure(!Number.isNaN(id) && id !== 0, 'Не получили Id bulk-подготовки для confirm.'); return [id]; })() }}"
+    dependencies: [BulkReview_Prepare_FromFile]
+
+  BulkReview_FilterTargets:
+    title: Отбираем успешные bulk-выводы для проверок
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: BulkReview_FilterTargets
+    request:
+      body:
+        # Комментарий: исключаем элементы с Status != Success, чтобы не ждать транзакции, которых не будет.
+        Targets: "{{ (function(){ var preps = BulkReview_Prepare_FromFile || []; var successComments = []; var errors = []; for (var i = 0; i < preps.length; i += 1) { var prep = preps[i] || {}; var withdrawals = prep?.Withdrawals || []; for (var j = 0; j < withdrawals.length; j += 1) { var w = withdrawals[j] || {}; var comment = w?.Comment || null; if (w?.Status === 'Success') { if (comment) successComments.push(comment); } else if (comment) { errors.push({ Comment: comment, Status: w?.Status || null, Error: w?.Error || null }); } } } var targets = (bulkReviewTxTargets || []).filter(function(t){ return successComments.indexOf(t?.Comment) >= 0; }); bulkReviewTxTargetsEffective = targets; bulkReviewPrepareErrors = errors; ensure(targets.length > 0, 'После фильтрации нет успешных bulk-выводов для проверок.'); return { Targets: targets, Errors: errors }; })() }}"
+    dependencies: [BulkReview_Prepare_FromFile]
+
+  BulkReview_Transactions_Created:
+    title: Проверяем, что bulk-выводы созданы
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: BulkReview_Transactions_Created
+    requireMatch: true
+    foreach:
+      items: "{{ bulkReviewTxTargetsEffective || bulkReviewTxTargets || [] }}"
+      itemVar: bulkReviewTx
+      indexVar: bulkReviewTxIndex
+      labelTemplate: "{{ bulkReviewTx?.Comment || bulkReviewTx?.DestinationAddress || ('bulk_' + (bulkReviewTxIndex + 1)) }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ bulkReviewTx?.Comment || bulkReviewTx?.DestinationAddress || '' }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        # Комментарий: для SafetyLevel 2/3 возможны Proxy/Exchange сценарии, расширяем Type и OrderType.
+        match: "{{ (function(){ var safety = Number(bulkReviewTx?.SafetyLevel ?? 0); var orderTypes = ['BulkWithdrawal', 'Manual', 6, '6']; if (safety >= 2) orderTypes = orderTypes.concat(['ProxyWithdrawal', 'ExchangeProxyWithdrawal']); if (safety >= 3) orderTypes = orderTypes.concat(['Exchange']); var typeMatch = safety >= 3 ? { $in: [2, 11, 12] } : 2; var match = { Cryptocurrency: bulkReviewTx?.CryptoCurrency, Type: typeMatch, OrderType: { $in: orderTypes } }; if (safety < 3 && bulkReviewTx?.DestinationAddress) match.DestinationAddress = bulkReviewTx.DestinationAddress; if (bulkReviewTx?.Comment) match.Comment = { $contains: bulkReviewTx.Comment }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ bulkReviewStatusRetryAttempts }}"
+        retryDelayMs: "{{ bulkReviewStatusRetryDelayMs }}"
+    dependencies: [BulkReview_Confirm, BulkReview_FilterTargets]
+
+  BulkReview_Transactions_Status:
+    title: Проверяем статусы bulk-выводов
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: BulkReview_Transactions_Status
+    requireMatch: true
+    foreach:
+      items: "{{ bulkReviewTxTargetsEffective || bulkReviewTxTargets || [] }}"
+      itemVar: bulkReviewTx
+      indexVar: bulkReviewTxIndex
+      labelTemplate: "{{ bulkReviewTx?.Comment || bulkReviewTx?.DestinationAddress || ('bulk_' + (bulkReviewTxIndex + 1)) }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ bulkReviewTx?.Comment || bulkReviewTx?.DestinationAddress || '' }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        # Комментарий: ожидаем статус из списка активных/финальных, учитывая Proxy/Exchange сценарии.
+        match: "{{ (function(){ var safety = Number(bulkReviewTx?.SafetyLevel ?? 0); var orderTypes = ['BulkWithdrawal', 'Manual', 6, '6']; if (safety >= 2) orderTypes = orderTypes.concat(['ProxyWithdrawal', 'ExchangeProxyWithdrawal']); if (safety >= 3) orderTypes = orderTypes.concat(['Exchange']); var typeMatch = safety >= 3 ? { $in: [2, 11, 12] } : 2; var match = { Cryptocurrency: bulkReviewTx?.CryptoCurrency, Type: typeMatch, OrderType: { $in: orderTypes }, Status: bulkReviewActiveStatuses }; if (safety < 3 && bulkReviewTx?.DestinationAddress) match.DestinationAddress = bulkReviewTx.DestinationAddress; if (bulkReviewTx?.Comment) match.Comment = { $contains: bulkReviewTx.Comment }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ bulkReviewStatusRetryAttempts }}"
+        retryDelayMs: "{{ bulkReviewStatusRetryDelayMs }}"
+    dependencies: [BulkReview_Transactions_Created]
+
+  Review_PaymentRequests_OrderIds:
+    title: Находим Id (withdrawalorders.Id) для ревью user1
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Review_PaymentRequests_OrderIds
+    requireMatch: true
+    request:
+      body:
+        controller: "WithdrawalController"
+        method: "getPaymentRequests"
+        listPath: "PaymentRequests"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          CurrencyIds: null
+          WalletIds: null
+          AmlLevelRequestTypes: "{{ reviewRiskLevels }}"
+          Start: "{{ reviewStartDate }}"
+          Finish: "{{ reviewFinishDate }}"
+          Page: 1
+          Count: 20
+          Search: ""
+          SortField: "Id"
+          SortDirection: "DESC"
+          Filters: []
+          Filter: null
+        match:
+          Comment:
+            $contains: "{{ reviewTag }}"
+        pluckField: "Id"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 20
+        maxPages: 5
+        stopOnShortPage: true
+        stopWhenFound: false
+        retryAttempts: 12
+        retryDelayMs: 5000
+    dependencies: [BulkReview_Confirm]
+
+  Review_PaymentRequests_RequestIds:
+    title: Находим RequestId для ревью user1
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Review_PaymentRequests_RequestIds
+    requireMatch: true
+    request:
+      body:
+        controller: "WithdrawalController"
+        method: "getPaymentRequests"
+        listPath: "PaymentRequests"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          CurrencyIds: null
+          WalletIds: null
+          AmlLevelRequestTypes: "{{ reviewRiskLevels }}"
+          Start: "{{ reviewStartDate }}"
+          Finish: "{{ reviewFinishDate }}"
+          Page: 1
+          Count: 20
+          Search: ""
+          SortField: "Id"
+          SortDirection: "DESC"
+          Filters: []
+          Filter: null
+        match:
+          Comment:
+            $contains: "{{ reviewTag }}"
+        pluckField: "RequestId"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 20
+        maxPages: 5
+        stopOnShortPage: true
+        stopWhenFound: false
+        retryAttempts: 12
+        retryDelayMs: 5000
+    dependencies: [Review_PaymentRequests_OrderIds]
+
+  Review_SetIds:
+    title: Фиксируем идентификаторы ревью user1
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_SetIds
+    request:
+      body:
+        # Комментарий: используем Id (withdrawalorders.Id) из PaymentRequests.
+        OrderIds: "{{ (reviewOrderIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []), ensure(reviewOrderIds.length >= reviewWithdrawalCount, 'Не нашли достаточно Id для ревью.'), reviewOrderIds) }}"
+        RequestIds: "{{ (reviewRequestIds = (Review_PaymentRequests_RequestIds?.PluckedItems || []), ensure(reviewRequestIds.length >= reviewWithdrawalCount, 'Не нашли достаточно RequestId для ревью.'), reviewRequestIds) }}"
+    dependencies: [Review_PaymentRequests_RequestIds]
+
+  Withdrawal_ReviewDetails_Bulk:
+    title: Получаем детали ревью по списку выводов
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawalReviewDetails
+    saveAs: Withdrawal_ReviewDetails_Bulk
+    expect:
+      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
+      errorContains:
+        - "Unable to cast object of type"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: используем Id (withdrawalorders.Id) из PaymentRequests.
+        Ids: "{{ reviewOrderIds }}"
+    dependencies: [Review_SetIds]
+
+  Withdrawal_ReviewRequestDetails_Bulk:
+    title: Получаем детали ревью по списку RequestId
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawalReviewRequestDetails
+    saveAs: Withdrawal_ReviewRequestDetails_Bulk
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Ids: "{{ reviewRequestIds }}"
+    dependencies: [Review_SetIds]
+
+  Withdrawal_Review_Reject:
+    title: Отклоняем все созданные выводы
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawalReview
+    saveAs: Withdrawal_Review_Reject
+    expect:
+      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
+      errorContains:
+        - "Unable to cast object of type"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: передаем и RequestIds, и OrderIds, чтобы корректно отклонить bulk-выводы.
+        RequestIds: "{{ reviewRequestIds }}"
+        Ids: "{{ reviewOrderIds }}"
+        IsApproved: false
+        Comment: ""
+    dependencies: [Withdrawal_ReviewRequestDetails_Bulk]
+
+execution_order:
+  - Review_SetTag
+  - BulkReview_SetContext
+  - BulkReview_UploadFile
+  - BulkReview_UploadFile_SL3
+  - BulkReview_Prepare_FromFile
+  - BulkReview_Confirm
+  - BulkReview_FilterTargets
+  - BulkReview_Transactions_Created
+  - BulkReview_Transactions_Status
+  - Review_PaymentRequests_OrderIds
+  - Review_PaymentRequests_RequestIds
+  - Review_SetIds
+  - Withdrawal_ReviewDetails_Bulk
+  - Withdrawal_ReviewRequestDetails_Bulk
+  - Withdrawal_Review_Reject

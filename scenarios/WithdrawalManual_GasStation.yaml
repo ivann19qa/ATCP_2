@@ -1,0 +1,415 @@
+scenario: WithdrawalManual_GasStation
+UserType: user1  # Запуск от user1
+
+variables:
+  # Базовые параметры сценария.
+  manualGasStationCurrencySymbol: "TRX"
+  manualGasStationCurrencyId: null
+  manualGasStationMerchantId: null
+  manualGasStationId: null
+  manualGasStationName: null
+  manualGasStationAddress: null
+
+  # Комиссия для ManualWithdrawalPrepare.
+  manualGasStationCommissionType: "Blockchain"
+  manualGasStationCommission: 0
+  manualGasStationCombineIntoOneTransaction: null
+  manualGasStationTransactionSize: null
+
+  # Параметры пополнения газовой станции.
+  manualGasStationTopUpSourceAddress: null
+  # Сумма пополнения задаётся пользователем.
+  manualGasStationTopUpAmount: 20
+  manualGasStationTopUpCommentPrefix: "comment_topup_gs"
+  manualGasStationTopUpComment: null
+
+  # Параметры вывода с газовой станции (заполняются автоматически).
+  manualGasStationSourceAddresses: null
+  manualGasStationDestinationAddress: null
+  manualGasStationAmount: null
+  manualGasStationCommentPrefix: "comment_withdrawal from GSs"
+  manualGasStationComment: null
+  manualGasStationWithdrawalId: null
+
+  # Параметры списка газовых станций по мерчанту.
+  manualGasStationMerchantPage: 1
+  manualGasStationMerchantCount: 20
+  manualGasStationMerchantSearch: ""
+  manualGasStationMerchantSortField: "MerchantCreated"
+  manualGasStationMerchantSortDirection: "DESC"
+  manualGasStationMerchantFilters: []
+
+  # Параметры запроса транзакций в процессе.
+  manualGasStationInProcessFromDate: "2026-03-05"
+  manualGasStationInProcessToDate: "2026-03-05T23:59:59.99999"
+  manualGasStationInProcessPage: 1
+  manualGasStationInProcessCount: 100
+  manualGasStationInProcessSearch: ""
+  manualGasStationInProcessSortField: "Date"
+  manualGasStationInProcessSortDirection: "DESC"
+
+  # Ожидания и тайминги.
+  manualGasStationTxRetryAttempts: 30
+  manualGasStationTxRetryDelayMs: 3000
+  manualGasStationBalanceRetryAttempts: 40
+  manualGasStationBalanceRetryDelayMs: 3000
+
+steps:
+  Billing_GetBalance:
+    title: Получаем баланс биллинга
+    type: endpoint
+    use: BillingController.getBalance
+    saveAs: Billing_GetBalance
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  GasStation_GetByMerchant:
+    title: Получаем газовые станции по мерчанту
+    type: endpoint
+    use: GasStationController.getGasStationsByMerchant
+    saveAs: GasStation_GetByMerchant
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Page: "{{ manualGasStationMerchantPage }}"
+        Count: "{{ manualGasStationMerchantCount }}"
+        Search: "{{ manualGasStationMerchantSearch }}"
+        SortField: "{{ manualGasStationMerchantSortField }}"
+        SortDirection: "{{ manualGasStationMerchantSortDirection }}"
+        Filters: "{{ manualGasStationMerchantFilters }}"
+    dependencies: [Billing_GetBalance]
+
+  Merchant_ListActive:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListActive
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [GasStation_GetByMerchant]
+
+  Merchant_SelectForGasStation:
+    title: Выбираем мерчанта для газовой станции
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Merchant_SelectForGasStation
+    request:
+      body:
+        # Комментарий: берём MerchantId из GasStationsByMerchant, иначе из списка мерчантов.
+        MerchantId: "{{ (function(){ var fromGs = GasStation_GetByMerchant?.MerchantsGasStationsGroup || []; for (var i = 0; i < fromGs.length; i += 1) { var g = fromGs[i]; if (g && g.MerchantId) return (manualGasStationMerchantId = g.MerchantId); } var list = Merchant_ListActive?.Merchants || []; for (i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) return (manualGasStationMerchantId = m.Id); } ensure(false, 'Не удалось определить MerchantId для газовой станции.'); return null; })() }}"
+    dependencies: [Merchant_ListActive]
+
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_SelectForGasStation]
+
+  Currency_SelectForGasStation:
+    title: Выбираем валюту для газовой станции
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Currency_SelectForGasStation
+    request:
+      body:
+        # Комментарий: подбираем CurrencyId по символу, при необходимости берём первую газ-валюту.
+        CurrencyId: "{{ (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var symbol = manualGasStationCurrencySymbol; var found = null; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === symbol) { found = c; break; } } if (!found) { for (i = 0; i < list.length; i += 1) { c = list[i]; if (c && c.IsGas) { found = c; symbol = c.Symbol; break; } } } if (!found) { for (i = 0; i < list.length; i += 1) { c = list[i]; if (c) { found = c; symbol = c.Symbol; break; } } } ensure(found && (found.Id !== undefined && found.Id !== null), 'Не удалось определить CurrencyId для газовой станции.'); manualGasStationCurrencySymbol = symbol; return (manualGasStationCurrencyId = found.Id); })() }}"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Settings_GetBillingSettings:
+    title: Получаем настройки биллинга
+    type: endpoint
+    use: SettingsController.getBillingSettings
+    saveAs: Settings_GetBillingSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_SelectForGasStation]
+
+  GasStation_Create:
+    title: Создаём газовую станцию
+    type: endpoint
+    use: GasStationController.create
+    saveAs: GasStation_Create
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Name: "{{ manualGasStationName = manualGasStationName || ('GS_Auto_' + Date.now()) }}"
+        MerchantId: "{{ ensure(manualGasStationMerchantId, 'Не задан MerchantId для создания газовой станции.') }}"
+        MerchantIds:
+          - "{{ manualGasStationMerchantId }}"
+        Currency: "{{ ensure(manualGasStationCurrencySymbol, 'Не задан символ валюты для газовой станции.') }}"
+        Currencies:
+          - "{{ manualGasStationCurrencySymbol }}"
+        NumberStations: 1
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  GasStation_GetByCurrency:
+    title: Получаем газовые станции по валюте
+    type: endpoint
+    use: GasStationController.getGasStationsByCurrency
+    saveAs: GasStation_GetByCurrency
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CurrencyId: "{{ manualGasStationCurrencyId }}"
+    dependencies: [GasStation_Create]
+
+  GasStation_GetAddresses:
+    title: Получаем адреса газовой станции
+    type: endpoint
+    use: GasStationController.getGasStationAddresses
+    saveAs: GasStation_GetAddresses
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ manualGasStationMerchantId }}"
+        Currency: "{{ manualGasStationCurrencySymbol }}"
+    dependencies: [GasStation_GetByCurrency]
+
+  GasStation_SelectAddress:
+    title: Выбираем адрес газовой станции для пополнения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: GasStation_SelectAddress
+    request:
+      body:
+        # Комментарий: берём первый адрес газовой станции, если список не пуст.
+        Address: "{{ (function(){ var list = GasStation_GetAddresses?.Addresses || []; ensure(list.length > 0, 'Не удалось получить адрес газовой станции.'); return (manualGasStationAddress = list[0]); })() }}"
+    dependencies: [GasStation_GetAddresses]
+
+  Address_ListTopUpSources:
+    title: Подбираем адрес для пополнения газовой станции
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_ListTopUpSources
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Комментарий: используем список активных мерчантов, чтобы найти доступный адрес.
+          MerchantIds: "{{ (function(){ var list = Merchant_ListActive?.Merchants || []; var ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } if (!ids.length && manualGasStationMerchantId) ids = [manualGasStationMerchantId]; ensure(ids.length > 0, 'Не удалось сформировать список мерчантов для подбора адреса.'); return ids; })() }}"
+          CurrencyIds:
+            - "{{ manualGasStationCurrencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $gt: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [GasStation_SelectAddress]
+
+  TopUp_SelectSource:
+    title: Фиксируем адрес для пополнения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: TopUp_SelectSource
+    request:
+      body:
+        # Комментарий: сохраняем адрес источника для пополнения.
+        SourceAddress: "{{ (function(){ var item = Address_ListTopUpSources?.MatchedItem; ensure(item?.Address, 'Не найден адрес для пополнения газовой станции.'); return (manualGasStationTopUpSourceAddress = item.Address); })() }}"
+    dependencies: [Address_ListTopUpSources]
+
+  TopUp_ManualPrepare:
+    title: Подготавливаем пополнение газовой станции
+    type: endpoint
+    use: WithdrawalController.manualWithdrawalPrepare
+    saveAs: TopUp_ManualPrepare
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Addresses:
+          - "{{ manualGasStationTopUpSourceAddress }}"
+        DestinationAddress: "{{ manualGasStationAddress }}"
+        CryptoCurrency: "{{ manualGasStationCurrencySymbol }}"
+        # Комментарий: сумму пополнения задаёт пользователь в manualGasStationTopUpAmount.
+        Amount: "{{ (function(){ var amount = Number(manualGasStationTopUpAmount ?? 0); ensure(isFinite(amount) && amount > 0, 'Не задана сумма пополнения газовой станции.'); var item = Address_ListTopUpSources?.MatchedItem; var bal = Number(item?.Balance ?? 0); ensure(isFinite(bal) && bal > 0, 'Некорректный баланс источника для пополнения.'); var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var decimals = 8; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === manualGasStationCurrencySymbol) { decimals = Number(c.Decimal ?? 8); break; } } if (!isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; amount = Number(amount.toFixed(decimals)); ensure(amount > 0, 'Не удалось сформировать сумму пополнения газовой станции.'); ensure(amount <= bal, 'Сумма пополнения превышает баланс источника.'); return amount; })() }}"
+        CommissionType: "{{ manualGasStationCommissionType }}"
+        Comment: "{{ (manualGasStationTopUpComment = manualGasStationTopUpComment || (manualGasStationTopUpCommentPrefix + ' #' + Date.now())) }}"
+        Commission: "{{ manualGasStationCommission }}"
+        CombineIntoOneTransaction: "{{ manualGasStationCombineIntoOneTransaction }}"
+        TransactionSize: "{{ manualGasStationTransactionSize }}"
+    dependencies: [TopUp_SelectSource]
+
+  TopUp_ManualConfirm:
+    title: Подтверждаем пополнение газовой станции
+    type: endpoint
+    use: WithdrawalController.manualWithdrawal
+    saveAs: TopUp_ManualConfirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ ensure(TopUp_ManualPrepare?.WithdrawalId, 'Не получен WithdrawalId для пополнения газовой станции.') }}"
+    dependencies: [TopUp_ManualPrepare]
+
+  GasStation_WaitBalance:
+    title: Ожидаем зачисление на газовую станцию
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: GasStation_WaitBalance
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ manualGasStationMerchantId }}"
+          CurrencyIds:
+            - "{{ manualGasStationCurrencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Balance"
+          SortDirection: "DESC"
+        match:
+          IsGasStation: true
+          Address: "{{ manualGasStationAddress }}"
+          Balance:
+            $gt: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ manualGasStationBalanceRetryAttempts }}"
+        retryDelayMs: "{{ manualGasStationBalanceRetryDelayMs }}"
+    dependencies: [TopUp_ManualConfirm]
+
+  Withdrawal_Params_FromGasStation:
+    title: Формируем параметры вывода с газовой станции
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_Params_FromGasStation
+    request:
+      body:
+        # Комментарий: используем полный баланс газовой станции и адрес источника/получателя.
+        Amount: "{{ (function(){ var item = GasStation_WaitBalance?.MatchedItem; var bal = Number(item?.Balance ?? 0); ensure(isFinite(bal) && bal > 0, 'Баланс газовой станции не найден или равен нулю.'); var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var decimals = 8; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === manualGasStationCurrencySymbol) { decimals = Number(c.Decimal ?? 8); break; } } if (!isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; bal = Number(bal.toFixed(decimals)); manualGasStationAmount = bal; manualGasStationSourceAddresses = [manualGasStationAddress]; manualGasStationDestinationAddress = manualGasStationTopUpSourceAddress; ensure(manualGasStationDestinationAddress, 'Не определён адрес получателя для вывода с газовой станции.'); return bal; })() }}"
+    dependencies: [GasStation_WaitBalance]
+
+  Withdrawal_ManualPrepare:
+    title: Подготавливаем ручной вывод с газовой станции
+    type: endpoint
+    use: WithdrawalController.manualWithdrawalPrepare
+    saveAs: Withdrawal_ManualPrepare
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Addresses: "{{ ensure(manualGasStationSourceAddresses, 'Не заданы адреса списания для ручного вывода.') }}"
+        DestinationAddress: "{{ ensure(manualGasStationDestinationAddress, 'Не задан адрес получателя для ручного вывода.') }}"
+        CryptoCurrency: "{{ ensure(manualGasStationCurrencySymbol, 'Не задана валюта ручного вывода.') }}"
+        Amount: "{{ ensure(manualGasStationAmount, 'Не задана сумма ручного вывода.') }}"
+        CommissionType: "{{ ensure(manualGasStationCommissionType, 'Не задан CommissionType для ручного вывода.') }}"
+        # Комментарий: фиксируем для поиска транзакции и DB-проверки.
+        Comment: "{{ (manualGasStationComment = manualGasStationComment || (manualGasStationCommentPrefix + ' #' + Date.now())) }}"
+        Commission: "{{ manualGasStationCommission }}"
+        CombineIntoOneTransaction: "{{ manualGasStationCombineIntoOneTransaction }}"
+        TransactionSize: "{{ manualGasStationTransactionSize }}"
+    dependencies: [Withdrawal_Params_FromGasStation]
+
+  Withdrawal_ManualConfirm:
+    title: Подтверждаем ручной вывод
+    type: endpoint
+    use: WithdrawalController.manualWithdrawal
+    saveAs: Withdrawal_ManualConfirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: подтверждаем именно подготовленную заявку.
+        Id: "{{ (manualGasStationWithdrawalId = manualGasStationWithdrawalId || ensure(Withdrawal_ManualPrepare?.WithdrawalId, 'Не получен WithdrawalId из ManualWithdrawalPrepare.')) }}"
+    dependencies: [Withdrawal_ManualPrepare]
+
+  Transaction_InProcess:
+    title: Получаем транзакции в процессе по фильтру
+    type: endpoint
+    use: TransactionController.getTransactionsInProcess
+    saveAs: Transaction_InProcess
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        FromDate: "{{ manualGasStationInProcessFromDate }}"
+        ToDate: "{{ manualGasStationInProcessToDate }}"
+        Page: "{{ manualGasStationInProcessPage }}"
+        Count: "{{ manualGasStationInProcessCount }}"
+        # Комментарий: используем комментарий вывода для сужения выборки.
+        Search: "{{ manualGasStationInProcessSearch || manualGasStationComment || '' }}"
+        SortField: "{{ manualGasStationInProcessSortField }}"
+        SortDirection: "{{ manualGasStationInProcessSortDirection }}"
+        Filter: null
+    dependencies: [Withdrawal_ManualConfirm]
+
+  Db_Transaction_TxId:
+    title: Проверяем в БД наличие TxId у ручного вывода
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Transaction_TxId
+    request:
+      body:
+        # Комментарий: ищем по комментарию, чтобы сопоставить созданную транзакцию.
+        sql: "SELECT Id, Status, TxId, Comment, Created FROM wallet.transactions WHERE Comment LIKE ? ORDER BY Created DESC LIMIT 5"
+        params:
+          - "{{ '%' + ensure(manualGasStationComment, 'Не удалось сформировать комментарий для поиска TxId.') + '%' }}"
+        match:
+          TxId:
+            $ne: null
+        limit: 5
+        retryAttempts: "{{ manualGasStationTxRetryAttempts }}"
+        retryDelayMs: "{{ manualGasStationTxRetryDelayMs }}"
+    expect:
+      matched: true
+    dependencies: [Transaction_InProcess]
+
+execution_order:
+  - Billing_GetBalance
+  - GasStation_GetByMerchant
+  - Merchant_ListActive
+  - Merchant_SelectForGasStation
+  - Currency_GetPaymentCurrencies
+  - Currency_SelectForGasStation
+  #- Settings_GetBillingSettings
+  - GasStation_Create
+  - GasStation_GetByCurrency
+  - GasStation_GetAddresses
+  - GasStation_SelectAddress
+  - Address_ListTopUpSources
+  - TopUp_SelectSource
+  - TopUp_ManualPrepare
+  - TopUp_ManualConfirm
+  - GasStation_WaitBalance
+  - Withdrawal_Params_FromGasStation
+  - Withdrawal_ManualPrepare
+  - Withdrawal_ManualConfirm
+  - Transaction_InProcess
+  - Db_Transaction_TxId

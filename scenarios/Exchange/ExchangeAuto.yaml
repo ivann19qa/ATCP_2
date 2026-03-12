@@ -1,0 +1,462 @@
+scenario: ExchangeAuto
+UserType: user1  # Запуск от user1
+
+variables:
+  # Параметры авто-обмена по умолчанию. Меняйте под стенд.
+  autoExchangeSourceCurrency: TRX
+  autoExchangeReceiveCurrency: ETH
+  # Фиксированные пороги (высокие значения, чтобы авто-обмен не срабатывал на реальные средства).
+  autoExchangeTriggerAmountFixed: 999999
+  autoExchangeMinimalBalanceFixed: 100000
+  # Префикс метки для тестовых правил (используется в чистке).
+  autoExchangeLabelPrefix: "autoexchange AT"
+  # Фиксированные данные (задайте под стенд).
+  autoExchangeFixedMerchantId: null
+  autoExchangeFixedDestinationAddress: ""
+  autoExchangeLabel: ""
+  autoExchangeMerchantId: null
+  autoExchangeDestinationAddress: ""
+
+steps:
+  # Предусловие: чистим тестовые авто-обмены по label-префиксу.
+  Db_AutoExchange_PreCleanup:
+    title: "DB: чистим тестовые авто-обмены по label-префиксу"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_AutoExchange_PreCleanup
+    request:
+      body:
+        # Комментарий: сначала просматриваем, затем удаляем.
+        sql: "SELECT a.Id, a.Label FROM wallet.autoexchanges AS a WHERE a.Label LIKE CONCAT(?, '%'); DELETE FROM wallet.autoexchanges WHERE Label LIKE CONCAT(?, '%');"
+        splitStatements: true
+        params:
+          - "{{ autoExchangeLabelPrefix }}"
+  # Предусловие: готовим AML-значения для адресов.
+  Db_PrepareAmlRisk:
+    title: "Предусловие: готовим AML-значения для адресов"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_PrepareAmlRisk
+    request:
+      body:
+        sqlFile: "Precondition/AML_Risk prepare.sql"
+        splitStatements: true
+
+  # Подготовка: выбираем самого старого активного не-proxy мерчанта.
+  Merchant_SelectSource:
+    title: Подготовка авто выбираем самого старого активного мерчанта
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectSource
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    expect:
+      matched: true
+
+  # Выбираем провайдера обмена по умолчанию для авто-правил.
+  Exchanger_SelectProvider:
+    title: Подготовка авто выбираем провайдера по умолчанию
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Exchanger_SelectProvider
+    request:
+      body:
+        controller: "ExchangerController"
+        method: "getProviders"
+        listPath: "Providers"
+        baseBody:
+          Token: "{{sessionToken}}"
+        match:
+          IsDefault: true
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_SelectSource]
+
+  Currency_GetPaymentCurrencies:
+    title: Подготовка авто получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Exchanger_SelectProvider]
+
+  # Находим CurrencyId валюты источника (для проверки уникальности).
+  Currency_SelectSource:
+    title: Подготовка авто выбираем CurrencyId источника
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectSource
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          Token: "{{sessionToken}}"
+        match:
+          Symbol: "{{ autoExchangeSourceCurrency }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  # Находим CurrencyId валюты назначения для выбора адреса.
+  Currency_SelectDestination:
+    title: Подготовка авто выбираем CurrencyId назначения
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectDestination
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          Token: "{{sessionToken}}"
+        match:
+          Symbol: "{{ autoExchangeReceiveCurrency }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  # Адрес назначения для результата авто-обмена.
+  # Проверяем существующие авто-обмены до создания.
+  Exchanger_GetAutoExchanges_BeforeCreate:
+    title: Авто получаем список правил (до создания)
+    type: endpoint
+    use: ExchangerController.getAutoExchanges
+    saveAs: Exchanger_GetAutoExchanges_BeforeCreate
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 200
+    dependencies: [Currency_SelectSource]
+
+  # Фиксируем мерчанта (или берём из Merchant_SelectSource).
+  AutoExchange_SelectMerchant:
+    title: Подготовка авто фиксируем мерчанта
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: AutoExchange_SelectMerchant
+    request:
+      body:
+        SelectedMerchant: "{{ (function(){ /* Комментарий: если задан фиксированный мерчант, используем его. */ var fixedRaw = autoExchangeFixedMerchantId; var fixedId = Number(fixedRaw); if (Number.isFinite(fixedId) && fixedId > 0) { autoExchangeMerchantId = fixedId; return { Id: fixedId, Reason: 'fixed' }; } var matched = getByPath(Merchant_SelectSource, 'MatchedItem'); ensure(matched && matched.Id, 'Не найден мерчант для автообмена.'); autoExchangeMerchantId = matched.Id; return { Id: matched.Id, Name: matched.Name || null, Reason: 'matched' }; })() }}"
+    dependencies: [Merchant_SelectSource]
+
+  # Ищем конфликтующие правила по мерчанту/валюте.
+  AutoExchange_FindExistingForMerchant:
+    title: Проверка конфликтующих авто-обменов
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: AutoExchange_FindExistingForMerchant
+    request:
+      body:
+        Existing: "{{ (function(){ /* Комментарий: ищем правила с тем же источником и мерчантом. */ var merchantId = Number(autoExchangeMerchantId); ensure(Number.isFinite(merchantId) && merchantId > 0, 'Не выбран мерчант для автообмена.'); var sourceCurrencyId = Number(getByPath(Currency_SelectSource, 'MatchedItem.Id')); var sourceCurrencySymbol = autoExchangeSourceCurrency; var autoExchanges = Exchanger_GetAutoExchanges_BeforeCreate?.AutoExchanges || []; var ids = []; for (var i = 0; i < autoExchanges.length; i += 1) { var ax = autoExchanges[i] || {}; var axCurrencyId = Number(ax.SourceCurrencyId); var sameCurrency = false; if (Number.isFinite(sourceCurrencyId) && sourceCurrencyId > 0 && Number.isFinite(axCurrencyId)) { sameCurrency = axCurrencyId === sourceCurrencyId; } else { var axSymbol = ax.SourceCurrency || ax.SourceCurrencySymbol; sameCurrency = axSymbol ? String(axSymbol) === String(sourceCurrencySymbol) : true; } if (!sameCurrency) continue; var merchantIds = []; var srcMerchants = ax.SourceMerchants; if (Array.isArray(srcMerchants)) { for (var j = 0; j < srcMerchants.length; j += 1) { var sm = srcMerchants[j]; if (sm && sm.Id !== undefined && sm.Id !== null) merchantIds.push(Number(sm.Id)); } } if (Array.isArray(ax.SourceMerchantIds)) { for (var k = 0; k < ax.SourceMerchantIds.length; k += 1) { merchantIds.push(Number(ax.SourceMerchantIds[k])); } } if (ax.SourceMerchantId !== undefined && ax.SourceMerchantId !== null) { merchantIds.push(Number(ax.SourceMerchantId)); } merchantIds = merchantIds.filter(function(v){ return Number.isFinite(v); }); if (merchantIds.indexOf(merchantId) < 0) continue; if (ax.Id !== undefined && ax.Id !== null) ids.push(ax.Id); } return { MerchantId: merchantId, SourceCurrencyId: Number.isFinite(sourceCurrencyId) ? sourceCurrencyId : null, ExistingIds: ids, ExistingCount: ids.length }; })() }}"
+    dependencies: [AutoExchange_SelectMerchant, Exchanger_GetAutoExchanges_BeforeCreate]
+
+  # Удаляем конфликтующие правила перед созданием.
+  Exchanger_DeleteAutoExchange_PreCreate:
+    title: Авто удаляем конфликтующие правила
+    type: endpoint
+    use: ExchangerController.deleteAutoExchange
+    saveAs: Exchanger_DeleteAutoExchange_PreCreate
+    foreach:
+      items: "{{ getByPath(AutoExchange_FindExistingForMerchant, 'Existing.ExistingIds') || [] }}"
+      itemVar: existingAutoExchangeId
+      indexVar: existingAutoExchangeIndex
+      labelTemplate: "{{ 'AutoExchange ' + existingAutoExchangeId }}"
+      # Комментарий: если конфликтов нет, шаг не должен падать.
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ existingAutoExchangeId }}"
+    dependencies: [AutoExchange_FindExistingForMerchant]
+
+  Address_SelectDestination:
+    title: Подготовка авто выбираем адрес назначения
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ autoExchangeMerchantId }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectDestination, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_SelectDestination, AutoExchange_SelectMerchant]
+
+  # Фиксируем адрес назначения (или берём из Address_SelectDestination).
+  AutoExchange_SelectDestinationAddress:
+    title: Подготовка авто фиксируем адрес назначения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: AutoExchange_SelectDestinationAddress
+    request:
+      body:
+        SelectedAddress: "{{ (function(){ /* Комментарий: если задан фиксированный адрес, используем его. */ var fixed = autoExchangeFixedDestinationAddress; var items = Address_SelectDestination?.Items || []; if (fixed) { var found = items.find(function(it){ return it && it.Address === fixed; }); ensure(found, 'Фиксированный адрес назначения не найден среди адресов мерчанта.'); autoExchangeDestinationAddress = fixed; return fixed; } var matched = getByPath(Address_SelectDestination, 'MatchedItem.Address'); ensure(matched, 'Не найден адрес назначения для автообмена.'); autoExchangeDestinationAddress = matched; return matched; })() }}"
+    dependencies: [Address_SelectDestination]
+
+  Exchanger_CreateAutoExchange:
+    title: Авто создаем правило CreateAutoExchange
+    type: endpoint
+    use: ExchangerController.createAutoExchange
+    saveAs: Exchanger_CreateAutoExchange
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Label: "{{ autoExchangeLabel = autoExchangeLabel || (autoExchangeLabelPrefix + '_' + Date.now()) }}"
+        IsEnable: true
+        SourceCurrency: "{{ autoExchangeSourceCurrency }}"
+        ReceiveCurrency: "{{ autoExchangeReceiveCurrency }}"
+        SourceMerchantIds:
+          - "{{ autoExchangeMerchantId }}"
+        ProviderName: "{{ getByPath(Exchanger_SelectProvider, 'MatchedItem.ProviderName') }}"
+        DestinationAddress: "{{ autoExchangeDestinationAddress }}"
+        MinimalAddressBalance: "{{ autoExchangeMinimalBalanceFixed }}"
+        TriggerAmount: "{{ autoExchangeTriggerAmountFixed }}"
+    dependencies: [AutoExchange_SelectDestinationAddress, Exchanger_DeleteAutoExchange_PreCreate]
+
+  Exchanger_GetAutoExchanges:
+    title: Авто получаем список правил GetAutoExchanges
+    type: endpoint
+    use: ExchangerController.getAutoExchanges
+    saveAs: Exchanger_GetAutoExchanges
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 50
+    dependencies: [Exchanger_CreateAutoExchange]
+
+  # Выбираем созданное правило по Label.
+  Exchanger_SelectAutoExchange:
+    title: Авто выбираем созданное правило
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Exchanger_SelectAutoExchange
+    request:
+      body:
+        controller: "ExchangerController"
+        method: "getAutoExchanges"
+        listPath: "AutoExchanges"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 50
+        match:
+          Label: "{{ autoExchangeLabel }}"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Exchanger_GetAutoExchanges]
+
+  Exchanger_GetAutoExchange:
+    title: Авто получаем правило GetAutoExchange
+    type: endpoint
+    use: ExchangerController.getAutoExchange
+    saveAs: Exchanger_GetAutoExchange
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ getByPath(Exchanger_SelectAutoExchange, 'MatchedItem.Id') }}"
+    dependencies: [Exchanger_SelectAutoExchange]
+
+  Exchanger_EditAutoExchange:
+    title: Авто изменяем правило EditAutoExchange
+    type: endpoint
+    use: ExchangerController.editAutoExchange
+    saveAs: Exchanger_EditAutoExchange
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ getByPath(Exchanger_SelectAutoExchange, 'MatchedItem.Id') }}"
+        Label: "{{ autoExchangeLabel }}"
+        IsEnable: true
+        SourceCurrency: "{{ autoExchangeSourceCurrency }}"
+        ReceiveCurrency: "{{ autoExchangeReceiveCurrency }}"
+        SourceMerchantIds:
+          - "{{ autoExchangeMerchantId }}"
+        ProviderName: "{{ getByPath(Exchanger_SelectProvider, 'MatchedItem.ProviderName') }}"
+        DestinationAddress: "{{ autoExchangeDestinationAddress }}"
+        MinimalAddressBalance: "{{ autoExchangeMinimalBalanceFixed }}"
+        TriggerAmount: "{{ autoExchangeTriggerAmountFixed }}"
+    dependencies: [Exchanger_GetAutoExchange]
+
+  Exchanger_GetSteps:
+    title: Авто получаем шаги GetSteps
+    type: endpoint
+    use: ExchangerController.getSteps
+    saveAs: Exchanger_GetSteps
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+        SortField: "Date"
+        SortDirection: "DESC"
+    dependencies: [Exchanger_EditAutoExchange]
+
+  Exchanger_GetStepsReport:
+    title: Авто получаем отчет GetStepsReport
+    type: endpoint
+    use: ExchangerController.getStepsReport
+    saveAs: Exchanger_GetStepsReport
+    responseFile:
+      name: "exchange_steps_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Format: 1
+        FromDate: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+        Page: 1
+        Count: 20
+    dependencies: [Exchanger_GetSteps]
+
+  Exchanger_GetAutoSwapReport:
+    title: Авто получаем отчет GetAutoSwapReport
+    type: endpoint
+    use: ExchangerController.getAutoSwapReport
+    saveAs: Exchanger_GetAutoSwapReport
+    responseFile:
+      name: "exchange_auto_swap_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Format: 1
+        FromDate: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+        Page: 1
+        Count: 20
+    dependencies: [Exchanger_GetStepsReport]
+
+  Exchanger_DeleteAutoExchange:
+    title: Авто удаляем правило DeleteAutoExchange
+    type: endpoint
+    use: ExchangerController.deleteAutoExchange
+    saveAs: Exchanger_DeleteAutoExchange
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ getByPath(Exchanger_SelectAutoExchange, 'MatchedItem.Id') }}"
+    dependencies: [Exchanger_GetAutoSwapReport]
+
+  # Контроль: проверяем удаление правила в БД.
+  Db_AutoExchange_CheckDeleted:
+    title: "DB: проверяем удаление авто-обмена"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_AutoExchange_CheckDeleted
+    request:
+      body:
+        sql: "SELECT a.Id, a.SourceMerchantIdsRaw, a.SourceCurrencyId, a.ReceiveCurrencyId, a.SendMode, a.UserId, a.TriggerAmount, a.MinimalAddressBalance, a.SwapCount, a.LastSwapDate, a.Label, a.CommissionType, a.IsEnable, a.IsDeleted, a.DestinationMerchantId, a.DestinationAddress, a.ProviderName, a.Created, a.Modified FROM wallet.autoexchanges AS a WHERE a.Label = ?"
+        params:
+          - "{{ autoExchangeLabel }}"
+        limit: 1
+    dependencies: [Exchanger_DeleteAutoExchange]
+
+  AutoExchange_AssertDeleted:
+    title: Проверяем, что авто-обмен удален в БД
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: AutoExchange_AssertDeleted
+    request:
+      body:
+        Deleted: "{{ (function(){ /* Комментарий: допускаем hard-delete (0 строк) или soft-delete (IsDeleted=1). */ var rows = getByPath(Db_AutoExchange_CheckDeleted, 'Rows') || []; if (!rows.length) { return { RowsCount: 0, IsDeleted: null }; } var row = rows[0] || {}; var isDeleted = row.IsDeleted; var isDeletedFlag = isDeleted === true || String(isDeleted) === '1'; ensure(isDeletedFlag, 'Автообмен не помечен как удаленный в БД (IsDeleted=' + isDeleted + ').'); return { RowsCount: rows.length, IsDeleted: isDeleted }; })() }}"
+    dependencies: [Db_AutoExchange_CheckDeleted]
+
+execution_order:
+  - Db_AutoExchange_PreCleanup
+  - Db_PrepareAmlRisk
+  - Merchant_SelectSource
+  - Exchanger_SelectProvider
+  - Currency_GetPaymentCurrencies
+  - Currency_SelectSource
+  - Currency_SelectDestination
+  - Exchanger_GetAutoExchanges_BeforeCreate
+  - AutoExchange_SelectMerchant
+  - AutoExchange_FindExistingForMerchant
+ #- Exchanger_DeleteAutoExchange_PreCreate
+  - Address_SelectDestination
+  - AutoExchange_SelectDestinationAddress
+  - Exchanger_CreateAutoExchange
+  - Exchanger_GetAutoExchanges
+  - Exchanger_SelectAutoExchange
+  - Exchanger_GetAutoExchange
+  - Exchanger_EditAutoExchange
+  - Exchanger_GetSteps
+  - Exchanger_GetStepsReport
+  - Exchanger_GetAutoSwapReport
+  - Exchanger_DeleteAutoExchange
+  - Db_AutoExchange_CheckDeleted
+  - AutoExchange_AssertDeleted

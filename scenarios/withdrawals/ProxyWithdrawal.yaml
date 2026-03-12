@@ -1,0 +1,6 @@
+﻿# Proxy withdrawal scenarios
+ProxyWithdrawal_Simple.yaml | true  
+ProxyWithdrawal_Cancel.yaml | true
+ProxyWithdrawal_Force.yaml | true
+ProxyWithdrawal_Coverage.yaml | true  
+BulkWithdrawal.yaml | true 

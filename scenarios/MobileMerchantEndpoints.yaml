@@ -1,5 +1,6 @@
 # Сценарий для проверки всех эндпоинтов MobileMerchant по аналогии с существующими покрытием.
 scenario: MobileMerchantEndpoints
+UserType: user1  # Запуск от user1
 
 steps:
   # Шаг 1: получаем базовый список мерчантов, чтобы переиспользовать Id в следующих вызовах.
@@ -15,6 +16,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         pageField: Page

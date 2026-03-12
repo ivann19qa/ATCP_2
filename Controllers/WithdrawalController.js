@@ -59,42 +59,6 @@ class WithdrawalController extends BaseController {
     
     // --- Methods for Manual Withdrawal ---
 
-    /**
-     * Prepares a manual withdrawal (POST /Withdrawal/ManualWithdrawalPrepare).
-     * @param {object} payload - Object with Addresses, DestinationAddress, Amount, and Token.
-     * @returns {object} API response with WithdrawalId and fee/balance information.
-     */
-    async manualWithdrawalPrepare(payload) {
-        if (!payload?.DestinationAddress || !payload?.Amount) throw new Error('DestinationAddress and Amount are required.');
-        const result = await this.post('ManualWithdrawalPrepare', payload);
-        this.saveArtifact('manualWithdrawalPrepare', result, 'prepare');
-        return result;
-    }
-
-    /**
-     * Initiates a manual withdrawal (POST /Withdrawal/ManualWithdrawal).
-     * @param {object} payload - Object with prepared withdrawal Id, PinCode, and Token.
-     * @returns {object} API response.
-     */
-    async manualWithdrawal(payload) {
-        if (!payload?.Id) throw new Error('Prepared withdrawal Id is required.');
-        const result = await this.post('ManualWithdrawal', payload);
-        this.saveArtifact('manualWithdrawal', result, payload.Id);
-        return result;
-    }
-
-    /**
-     * Confirms a manual withdrawal (POST /Withdrawal/ManualWithdrawalConfirm).
-     * @param {object} payload - Object with prepared withdrawal Id, PinCode, and Token.
-     * @returns {object} API response.
-     */
-    async manualWithdrawalConfirm(payload) {
-        if (!payload?.Id) throw new Error('Prepared withdrawal Id is required.');
-        const result = await this.post('ManualWithdrawalConfirm', payload);
-        this.saveArtifact('manualWithdrawalConfirm', result, payload.Id);
-        return result;
-    }
-    
     // --- Methods for Fees and Reports ---
 
     /**
@@ -128,25 +92,29 @@ class WithdrawalController extends BaseController {
      * @param {object} payload - Object with WithdrawalType, Withdrawals (array), and Token.
      * @returns {object} API response with prepared data.
      */
-    async bulkWithdrawalPrepare(payload) {
-        if (!payload?.Withdrawals || payload.Withdrawals.length === 0) throw new Error('Withdrawals are required.');
-        const result = await this.post('BulkWithdrawalPrepare', payload);
-        this.saveArtifact('bulkWithdrawalPrepare', result, 'prepare');
-        return result;
-    }
+  async bulkWithdrawalPrepare(payload) {
+      // Allow file-based import (FilesId) without inline Withdrawals.
+      const hasWithdrawals = Array.isArray(payload?.Withdrawals) && payload.Withdrawals.length > 0;
+      const hasFiles = Array.isArray(payload?.FilesId) && payload.FilesId.length > 0;
+      if (!hasWithdrawals && !hasFiles) throw new Error('Withdrawals or FilesId are required.');
+      const result = await this.post('BulkWithdrawalPrepare', payload);
+      this.saveArtifact('bulkWithdrawalPrepare', result, 'prepare');
+      return result;
+  }
 
-    /**
-     * Performs a bulk withdrawal (POST /Withdrawal/BulklWithdrawal).
-     * NOTE: Endpoint name "BulklWithdrawal" is kept as in the original code.
-     * @param {object} payload - Object with prepared withdrawal Id (or Ids), PinCode, and Token.
-     * @returns {object} API response.
-     */
-    async bulkWithdrawal(payload) {
-        if (!payload?.Id && (!payload?.Ids || payload.Ids.length === 0)) throw new Error('Id or Ids are required.');
-        const result = await this.post('BulklWithdrawal', payload);
-        this.saveArtifact('bulkWithdrawal', result, payload.Id ?? 'bulk');
-        return result;
-    }
+    /**
+     * Performs a bulk withdrawal (POST /Withdrawal/BulklWithdrawal).
+     * NOTE: The backend on the stand exposes "BulklWithdrawal".
+     * @param {object} payload - Object with prepared withdrawal Id (or Ids), PinCode, and Token.
+     * @returns {object} API response.
+     */
+    async bulkWithdrawal(payload) {
+        if (!payload?.Id && (!payload?.Ids || payload.Ids.length === 0)) throw new Error('Id or Ids are required.');
+        // Use the actual endpoint name from the stand.
+        const result = await this.post('BulklWithdrawal', payload);
+        this.saveArtifact('bulkWithdrawal', result, payload.Id ?? 'bulk');
+        return result;
+    }
     
     // --- Methods for Proxy Withdrawal ---
 
@@ -446,6 +414,48 @@ Limited to 200 items
     async confirm(payload = {}, token = null) {
         const result = await this.post('Confirm', payload, token);
         this.saveArtifact('confirm', result, 'auto');
+        return result;
+    }
+
+    /**
+     * AUTO-GENERATED (POST /Withdrawal/ManualWithdrawalPrepare)
+     * @param {object} payload - Object with required fields: Token, Amount, CommissionType, CryptoCurrency, DestinationAddress
+     * @returns {object} API response
+     */
+    async manualWithdrawalPrepare(payload) {
+		if (!payload?.Token || !payload?.Amount || !payload?.CommissionType || !payload?.CryptoCurrency || !payload?.DestinationAddress) {
+			throw new Error('Token, Amount, CommissionType, CryptoCurrency, DestinationAddress are required.');
+		}
+        const result = await this.post('ManualWithdrawalPrepare', payload);
+        this.saveArtifact('manualWithdrawalPrepare', result, 'auto');
+        return result;
+    }
+
+    /**
+     * AUTO-GENERATED (POST /Withdrawal/ManualWithdrawal)
+     * @param {object} payload - Object with required fields: Token, PinCode, Id
+     * @returns {object} API response
+     */
+    async manualWithdrawal(payload) {
+		if (!payload?.Token || !payload?.PinCode || !payload?.Id) {
+			throw new Error('Token, PinCode, Id are required.');
+		}
+        const result = await this.post('ManualWithdrawal', payload);
+        this.saveArtifact('manualWithdrawal', result, 'id_or_name');
+        return result;
+    }
+
+    /**
+     * AUTO-GENERATED (POST /Withdrawal/ManualWithdrawalConfirm)
+     * @param {object} payload - Object with required fields: Token, PinCode, Id
+     * @returns {object} API response
+     */
+    async manualWithdrawalConfirm(payload) {
+		if (!payload?.Token || !payload?.PinCode || !payload?.Id) {
+			throw new Error('Token, PinCode, Id are required.');
+		}
+        const result = await this.post('ManualWithdrawalConfirm', payload);
+        this.saveArtifact('manualWithdrawalConfirm', result, 'id_or_name');
         return result;
     }
 }

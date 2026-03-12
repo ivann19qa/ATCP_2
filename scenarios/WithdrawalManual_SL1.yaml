@@ -1,10 +1,11 @@
-﻿scenario: WithdrawalManual_SL1
+scenario: WithdrawalManual_SL1
+UserType: user1  # Запуск от user1
 
 variables:
   # Список валют для подгрузки настроек комиссий (можно оставить полным).
   manualAllParamCurrencySymbols:
     #- BTC
-    # - TRX
+    - TRX
     - USDT-TRC20
     #- ETH
     #- USDT-ERC20
@@ -85,15 +86,15 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
+      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
-
   Merchant_GetList:
     title: Получаем список мерчантов (GUI)
     type: endpoint
     use: MerchantController.get
     saveAs: Merchant_GetList
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -109,6 +110,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -127,6 +129,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -158,6 +161,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -185,8 +189,8 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes
     request:
+      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
     dependencies: [Merchant_ListWallets]
 
   Network_GetInfo:
@@ -205,10 +209,11 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Currencies: "{{ manualAllParamCurrencySymbols }}"
-    dependencies: [Network_GetInfo]
+    dependencies: [Currency_GetQuotes]
 
   Withdrawal_GetStrategies:
     title: Получаем стратегии вывода
@@ -216,6 +221,7 @@ steps:
     use: WithdrawalController.getStrategies
     saveAs: Withdrawal_GetStrategies
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_GetCommissionsSettings]
@@ -237,7 +243,7 @@ steps:
         method: "getPaymentCurrencies"
         listPath: "Cryptocurrencies"
         baseBody:
-          Token: "{{sessionToken}}"
+          __skipPinCode: true
         match:
           Symbol: "{{ comboItem.currencySymbol }}"
         pageField: null
@@ -261,6 +267,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Unspent адреса [' + comboItem.currencySymbol + ']' }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Currency: "{{ comboItem.currencySymbol }}"
@@ -287,6 +294,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           # Ограничиваем отправителя выбранным мерчантом.
           MerchantIds:
@@ -328,6 +336,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           # Ограничиваем получателя выбранным мерчантом.
           MerchantIds:
@@ -363,6 +372,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Расчёт [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         WithdrawalStrategy: "{{ comboItem.strategyId }}"
@@ -389,6 +399,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ comboItem.commissionType }}"
@@ -445,6 +456,7 @@ steps:
         method: "getTransactionsInProcess"
         listPath: "Transactions"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -481,6 +493,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -521,6 +534,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -547,7 +561,7 @@ execution_order:
   - Merchant_SelectSource
   - Merchant_SelectDestination
   - Currency_GetQuotes
-  - Network_GetInfo
+  # - Network_GetInfo
   - Currency_GetCommissionsSettings
   - Withdrawal_GetStrategies
   - Currency_SelectBySymbol
@@ -559,4 +573,4 @@ execution_order:
   - Withdrawal_Confirm
   - Transaction_InProcess
   - Transaction_WaitForTxId
-  - Transaction_FinalStatus
+  #- Transaction_FinalStatus

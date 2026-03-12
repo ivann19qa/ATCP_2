@@ -1,0 +1,509 @@
+# Сценарий покрывает пользовательские эндпоинты AdminController (user1).
+scenario: AdminEndpoints_User1
+UserType: user1  # Запуск от user1
+
+variables:
+  # Id user1 нужен для DB-вставки устройства до Admin.GetSelf.
+  adminUserId: 13
+  adminDeviceId: null
+  # FingerPrint должен быть base64 (иначе ListUserDevices вернёт ошибку).
+  adminDeviceFingerprint: null
+  adminDeviceHost: "172.20.2.29"
+  adminDeviceBrowser: "chrome"
+  adminDeviceOs: "Windows 11"
+  adminDeviceValidateCode: "HWU1JJ"
+  adminGuiSettingsOriginal: null
+  adminGuiSettingsModified: null
+  adminSelfEditName: TestAdmin
+  adminSelfSnapshotReady: false
+  adminSelfOriginalEmail: null
+  adminSelfOriginalName: null
+  adminSelfOriginalLanguage: null
+  adminSelfOriginalNotifyDeposit: null
+  adminSelfOriginalNotifyWithdraw: null
+  adminSelfOriginalNotifyAutoWithdraw: null
+  notificationSeed: null
+  # Значения ниже нужны, чтобы шаги уведомлений не пропускались.
+  notificationComment: "pu-pu-pu"
+  createdNotificationId: null
+  adminNotificationEvent: "Deposit"
+  adminNotificationChatId: "-1002763178196"
+  adminNotificationParameters:
+    MerchantIds: [1]
+    TriggerAmountUsd: 1000000
+  adminNotificationTestCode: 8755
+  allowDeviceRemoval: true
+
+steps:
+  # Шаг 0: Добавляем тестовое устройство в БД (для List/Remove).
+  Db_InsertUserDevice:
+    title: "DB: добавляем тестовое устройство user1"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_InsertUserDevice
+    request:
+      body:
+        # Комментарий: используем исходный SQL без значения FingerPrint.
+        sql: "INSERT INTO wallet.userdevices (UserId, FingerPrint, IsAuthorized, IsEnabled, Host, Browser, OS, ValidateCode, ValidateCodeDate, Created, Modified) VALUES (13,'',0,1,'172.20.2.29','chrome','Windows 11','HWU1JJ','2026-02-20 13:33:16.116688','2026-02-20 13:33:16.116685','2026-02-20 13:33:16.116685')"
+
+  # Шаг 1: Получаем профиль текущего пользователя, чтобы использовать Id и настройки.
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_GetSelf
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  # Шаг 1.1: Сохраняем исходные параметры профиля, чтобы восстановить их в конце сценария.
+  Admin_SelfSnapshot:
+    title: Admin.SelfSnapshot
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Admin_SelfSnapshot
+    request:
+      body:
+        # Комментарий: фиксируем исходные значения до изменений.
+        Snapshot: "{{ (function(){ var data = ensure(Admin_GetSelf?.Data, 'Не удалось получить данные профиля из Admin.GetSelf'); var email = ensure(data.Email, 'Не удалось получить Email из Admin.GetSelf'); var name = ensure(data.Name, 'Не удалось получить Name из Admin.GetSelf'); var language = ensure(data.Language, 'Не удалось получить Language из Admin.GetSelf'); var notifyDeposit = data.NotifyAboutDeposit; if (typeof notifyDeposit !== 'boolean') { throw new Error('Не удалось получить NotifyAboutDeposit из Admin.GetSelf'); } var notifyWithdraw = data.NotifyAboutWithdraw; if (typeof notifyWithdraw !== 'boolean') { throw new Error('Не удалось получить NotifyAboutWithdraw из Admin.GetSelf'); } var notifyAutoWithdraw = data.NotifyAboutAutoWithdraw; if (typeof notifyAutoWithdraw !== 'boolean') { throw new Error('Не удалось получить NotifyAboutAutoWithdraw из Admin.GetSelf'); } adminSelfOriginalEmail = email; adminSelfOriginalName = name; adminSelfOriginalLanguage = language; adminSelfOriginalNotifyDeposit = notifyDeposit; adminSelfOriginalNotifyWithdraw = notifyWithdraw; adminSelfOriginalNotifyAutoWithdraw = notifyAutoWithdraw; adminSelfSnapshotReady = true; return { Email: email, Name: name, Language: language, NotifyAboutDeposit: notifyDeposit, NotifyAboutWithdraw: notifyWithdraw, NotifyAboutAutoWithdraw: notifyAutoWithdraw }; })() }}"
+    dependencies: [Admin_GetSelf]
+
+  # Шаг 2: Читаем профиль пользователя для проверки /Admin/UserProfile.
+  Admin_UserProfile:
+    title: Admin.UserProfile
+    type: endpoint
+    use: AdminController.getUserProfile
+    saveAs: Admin_UserProfile
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  # Шаг 3: Получаем GUI настройки.
+  Admin_GetGuiSettings:
+    title: Admin.GetGuiSettings
+    type: endpoint
+    use: AdminController.getGuiSettings
+    saveAs: Admin_GetGuiSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  # Шаг 4: Изменяем текущие GUI настройки.
+  Admin_SetGuiSettings_Modify:
+    title: Admin.SetGuiSettings.Modify
+    type: endpoint
+    use: AdminController.setGuiSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: сохраняем исходные настройки и добавляем маркер, чтобы изменить строку.
+        Data: "{{ (function(){ var current = Admin_GetGuiSettings?.Data; var original = (current !== undefined && current !== null) ? current : '{}'; if (typeof original !== 'string') { try { original = JSON.stringify(original); } catch (e) { original = String(original); } } adminGuiSettingsOriginal = adminGuiSettingsOriginal || original; var modified = null; var stamp = new Date().toISOString(); try { var parsed = JSON.parse(original); if (parsed && typeof parsed === 'object') { if (!parsed.__autoAdminProbe || typeof parsed.__autoAdminProbe !== 'object') { parsed.__autoAdminProbe = {}; } parsed.__autoAdminProbe.lastUpdated = stamp; modified = JSON.stringify(parsed); } else { modified = original + ' ' + stamp; } } catch (e) { modified = original + ' ' + stamp; } adminGuiSettingsModified = modified; return modified; })() }}"
+    dependencies: [Admin_GetGuiSettings]
+
+  # Шаг 5: Проверяем, что настройки применились (читаем через GetGuiSettings).
+  Admin_GetGuiSettings_AfterModify:
+    title: Admin.GetGuiSettings.AfterModify
+    type: endpoint
+    use: AdminController.getGuiSettings
+    saveAs: Admin_GetGuiSettings_AfterModify
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Admin_SetGuiSettings_Modify]
+
+  # Шаг 6: Возвращаем GUI настройки в исходное состояние.
+  Admin_SetGuiSettings_Restore:
+    title: Admin.SetGuiSettings.Restore
+    type: endpoint
+    use: AdminController.setGuiSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: проверяем, что изменения применились, и возвращаем исходные настройки.
+        Data: "{{ (function(){ var actual = Admin_GetGuiSettings_AfterModify?.Data; var expected = adminGuiSettingsModified; var normalize = function(v){ if (v === undefined || v === null) return ''; if (typeof v === 'string') { try { return JSON.stringify(JSON.parse(v)); } catch (e) { return v.trim(); } } try { return JSON.stringify(v); } catch (e) { return String(v); } }; ensure(normalize(actual) === normalize(expected), 'GUI настройки после изменения не совпали с ожидаемыми.'); return adminGuiSettingsOriginal; })() }}"
+    dependencies: [Admin_GetGuiSettings_AfterModify]
+
+  # Шаг 7: Проверяем, что настройки восстановились (читаем через GetGuiSettings).
+  Admin_GetGuiSettings_AfterRestore:
+    title: Admin.GetGuiSettings.AfterRestore
+    type: endpoint
+    use: AdminController.getGuiSettings
+    saveAs: Admin_GetGuiSettings_AfterRestore
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Admin_SetGuiSettings_Restore]
+
+  # Шаг 8: Валидируем PIN-код.
+  Admin_ValidatePinCode:
+    title: Admin.ValidatePinCode
+    type: endpoint
+    use: AdminController.validatePinCode
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: проверяем, что настройки восстановились, и валидируем PIN.
+        PinCode: "{{ (function(){ var actual = Admin_GetGuiSettings_AfterRestore?.Data; var expected = adminGuiSettingsOriginal; var normalize = function(v){ if (v === undefined || v === null) return ''; if (typeof v === 'string') { try { return JSON.stringify(JSON.parse(v)); } catch (e) { return v.trim(); } } try { return JSON.stringify(v); } catch (e) { return String(v); } }; ensure(normalize(actual) === normalize(expected), 'GUI настройки после восстановления не совпали с исходными.'); return '${env:PINCODE}'; })() }}"
+
+  # Шаг 9: Обновляем профиль текущего пользователя теми же значениями.
+  Admin_SelfEdit:
+    title: Admin.SelfEdit
+    type: endpoint
+    use: AdminController.editSelf
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Email: "{{ ensure(adminSelfOriginalEmail, 'Не удалось получить Email из Admin.SelfSnapshot') }}"
+        # Комментарий: имя "root" зарезервировано — подставляем безопасное имя.
+        Name: "{{ (function(){ var original = ensure(adminSelfOriginalName, 'Не удалось получить Name из Admin.SelfSnapshot'); var candidate = adminSelfEditName || original; var normalized = String(candidate).trim().toLowerCase(); if (normalized === 'root') { adminSelfEditName = adminSelfEditName || 'root_admin'; return adminSelfEditName; } return candidate; })() }}"
+        Language: "{{ ensure(adminSelfOriginalLanguage, 'Не удалось получить Language из Admin.SelfSnapshot') }}"
+        # Комментарий: проверяем boolean-поля, чтобы не потерять значение false.
+        NotifyAboutDeposit: "{{ (() => { const value = adminSelfOriginalNotifyDeposit; if (typeof value !== 'boolean') throw new Error('Не удалось получить NotifyAboutDeposit из Admin.SelfSnapshot'); return value; })() }}"
+        NotifyAboutWithdraw: "{{ (() => { const value = adminSelfOriginalNotifyWithdraw; if (typeof value !== 'boolean') throw new Error('Не удалось получить NotifyAboutWithdraw из Admin.SelfSnapshot'); return value; })() }}"
+        NotifyAboutAutoWithdraw: "{{ (() => { const value = adminSelfOriginalNotifyAutoWithdraw; if (typeof value !== 'boolean') throw new Error('Не удалось получить NotifyAboutAutoWithdraw из Admin.SelfSnapshot'); return value; })() }}"
+    dependencies: [Admin_SelfSnapshot]
+
+  # Шаг 10: Отправляем текущий язык интерфейса.
+  Admin_ChangeInterfaceLanguage:
+    title: Admin.ChangeInterfaceLanguage
+    type: endpoint
+    use: AdminController.changeInterfaceLanguage
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Language: "{{ ensure(Admin_GetSelf?.Data?.Language, 'Не удалось получить Language из Admin.GetSelf') }}"
+    dependencies: [Admin_GetSelf]
+
+  # Шаг 11: Повторно устанавливаем текущее значение EnableNotifications.
+  Admin_EnableNotifications:
+    title: Admin.EnableNotifications
+    type: endpoint
+    use: AdminController.enableNotifications
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: берём текущее значение, чтобы не менять настройки.
+        Enable: "{{ (() => { const value = Admin_GetSelf?.Data?.EnableNotifications; if (typeof value !== 'boolean') throw new Error('Не удалось получить EnableNotifications из Admin.GetSelf'); return value; })() }}"
+    dependencies: [Admin_GetSelf]
+
+  # Шаг 12: Получаем список доступных мерчантов.
+  Admin_ListAvailableMerchants:
+    title: Admin.ListAvailableMerchants
+    type: endpoint
+    use: AdminController.listAvailableMerchants
+    saveAs: Admin_ListAvailableMerchants
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Page: 1
+        Count: 20
+    dependencies: [Admin_GetSelf]
+
+  # Шаг 13: Получаем список устройств пользователя.
+  Admin_ListUserDevices:
+    title: Admin.ListUserDevices
+    type: endpoint
+    use: AdminController.listUserDevices
+    saveAs: Admin_ListUserDevices
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Page: 1
+        Count: 20
+    dependencies: [Db_InsertUserDevice, Admin_GetSelf]
+
+  # Шаг 14: Выбираем последнее устройство по максимальному Id для authorize/remove.
+  Admin_SelectUserDevice:
+    title: Admin.SelectUserDevice
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Admin_SelectUserDevice
+    request:
+      body:
+        # Комментарий: Devices может быть массивом или объектом, выбираем устройство с максимальным Id.
+        SelectedDevice: "{{ (() => { const raw = Admin_ListUserDevices?.Devices; const list = Array.isArray(raw) ? raw : (raw ? [raw] : []); let picked = null; let pickedId = null; for (const item of list) { const rawId = item?.Id; if (rawId === undefined || rawId === null) continue; const numId = Number(rawId); if (!Number.isFinite(numId)) continue; if (picked === null || numId > pickedId) { picked = item; pickedId = numId; } } const device = picked || (list.length ? list[list.length - 1] : null); if (device?.Id) { adminDeviceId = adminDeviceId || device.Id; } return device; })() }}"
+    dependencies: [Admin_ListUserDevices]
+
+  # Шаг 15: Авторизуем устройство (если оно найдено).
+  Admin_AuthorizeUserDevice:
+    title: Admin.AuthorizeUserDevice
+    type: endpoint
+    use: AdminController.authorizeUserDevice
+    foreach:
+      items: "{{ Admin_SelectUserDevice?.SelectedDevice?.Id ? [1] : [] }}"
+      itemVar: deviceAuthorizeFlag
+      label: "device-authorize"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ Admin_SelectUserDevice?.SelectedDevice?.Id }}"
+    dependencies: [Admin_SelectUserDevice]
+
+  # Шаг 16: Удаляем устройство (по флагу allowDeviceRemoval).
+  Admin_RemoveUserDevice:
+    title: Admin.RemoveUserDevice
+    type: endpoint
+    use: AdminController.removeUserDevice
+    continueOnError: true
+    foreach:
+      items: "{{ (allowDeviceRemoval && Admin_SelectUserDevice?.SelectedDevice?.Id) ? [1] : [] }}"
+      itemVar: deviceRemoveFlag
+      label: "device-remove"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ Admin_SelectUserDevice?.SelectedDevice?.Id }}"
+    dependencies: [Admin_SelectUserDevice]
+
+  # Шаг 17: Читаем историю логинов.
+  Admin_ListLoginHistory:
+    title: Admin.ListLoginHistory
+    type: endpoint
+    use: AdminController.listLoginHistory
+    saveAs: Admin_ListLoginHistory
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Page: 1
+        Count: 20
+    dependencies: [Admin_GetSelf]
+
+  # Шаг 18: Выгружаем отчет по логинам.
+  Admin_ListLoginHistoryReport:
+    title: Admin.ListLoginHistoryReport
+    type: endpoint
+    use: AdminController.listLoginHistoryReport
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Format: 1
+        FromDate: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
+        ToDate: "{{ new Date().toISOString() }}"
+    responseFile:
+      name: "admin_login_history_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    dependencies: [Admin_ListLoginHistory]
+
+  # Шаг 19: Получаем список уведомлений пользователя.
+  Admin_ListNotifications:
+    title: Admin.ListNotifications
+    type: endpoint
+    use: AdminController.listNotifications
+    saveAs: Admin_ListNotifications
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Page: 1
+        Count: 50
+    dependencies: [Admin_GetSelf]
+
+  # Шаг 20: Подбираем Event/ChatId для уведомлений из существующих данных или переменных.
+  Admin_NotificationSeed:
+    title: Admin.NotificationSeed
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Admin_NotificationSeed
+    request:
+      body:
+        # Комментарий: не угадываем значения, берем их из списка или пользовательских переменных.
+        Seed: "{{ (notificationSeed = notificationSeed || (() => { const raw = Admin_ListNotifications?.Notifications || []; const list = Array.isArray(raw) ? raw : (raw ? [raw] : []); const template = list[0] || null; const event = adminNotificationEvent || template?.Event || null; const chatId = adminNotificationChatId || template?.ChatId || null; const parameters = adminNotificationParameters || template?.Parameters || {}; return { Event: event, ChatId: chatId, Parameters: parameters, Ready: Boolean(event && chatId) }; })(), notificationSeed) }}"
+    dependencies: [Admin_ListNotifications]
+
+  # Шаг 21: Создаем уведомление (если есть Event и ChatId).
+  Admin_AddNotification:
+    title: Admin.AddNotification
+    type: endpoint
+    use: AdminController.addNotification
+    foreach:
+      items: "{{ notificationSeed?.Ready ? [1] : [] }}"
+      itemVar: notificationAddFlag
+      label: "notification-add"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Event: "{{ notificationSeed?.Event }}"
+        ChatId: "{{ notificationSeed?.ChatId }}"
+        Parameters: "{{ notificationSeed?.Parameters || {} }}"
+        Enabled: true
+        # Комментарий: уникальный комментарий нужен, чтобы найти запись для Edit/Delete.
+        Comment: "{{ notificationComment = notificationComment || ('AutoAdminNotification_' + Date.now()) }}"
+    dependencies: [Admin_NotificationSeed]
+
+  # Шаг 22: Перечитываем уведомления после добавления.
+  Admin_ListNotifications_AfterAdd:
+    title: Admin.ListNotifications.AfterAdd
+    type: endpoint
+    use: AdminController.listNotifications
+    saveAs: Admin_ListNotifications_AfterAdd
+    foreach:
+      items: "{{ notificationComment ? [1] : [] }}"
+      itemVar: notificationListFlag
+      label: "notification-list-after-add"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Page: 1
+        Count: 200
+        Search: ""
+        SortDirection: "ASC"
+    dependencies: [Admin_AddNotification]
+
+  # Шаг 23: Находим созданное уведомление по Comment.
+  Admin_SelectCreatedNotification:
+    title: Admin.SelectCreatedNotification
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Admin_SelectCreatedNotification
+    foreach:
+      items: "{{ notificationComment ? [1] : [] }}"
+      itemVar: notificationSelectFlag
+      label: "notification-select"
+      allowEmpty: true
+    request:
+      body:
+        # Комментарий: пытаемся найти уведомление по Comment, иначе по Event/ChatId.
+        Notification: "{{ (() => { const source = Admin_ListNotifications_AfterAdd; const raw = Array.isArray(source) ? source[0]?.Notifications : source?.Notifications; const list = Array.isArray(raw) ? raw : (raw ? [raw] : []); let found = list.find(n => n && n.Comment === notificationComment); if (!found && notificationSeed?.Event && notificationSeed?.ChatId) { found = list.find(n => n && n.Event === notificationSeed.Event && n.ChatId === notificationSeed.ChatId); } if (found?.Id) { createdNotificationId = createdNotificationId || found.Id; } return found || null; })() }}"
+    dependencies: [Admin_ListNotifications_AfterAdd]
+
+  # Шаг 24: Тестовое уведомление (требует code от пользователя).
+  Admin_TestNotification:
+    title: Admin.TestNotification
+    type: endpoint
+    use: AdminController.testNotification
+    continueOnError: true
+    foreach:
+      items: "{{ (adminNotificationTestCode && notificationSeed?.ChatId) ? [1] : [] }}"
+      itemVar: notificationTestFlag
+      label: "notification-test"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        ChatId: "{{ notificationSeed?.ChatId }}"
+        Code: "{{ adminNotificationTestCode }}"
+    dependencies: [Admin_NotificationSeed]
+
+  # Шаг 25: Редактируем созданное уведомление (если Id найден).
+  Admin_EditNotification:
+    title: Admin.EditNotification
+    type: endpoint
+    use: AdminController.editNotification
+    foreach:
+      items: "{{ createdNotificationId ? [1] : [] }}"
+      itemVar: notificationEditFlag
+      label: "notification-edit"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ createdNotificationId }}"
+        UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
+        Event: "{{ ensure(Admin_SelectCreatedNotification?.Notification?.Event || notificationSeed?.Event, 'Не удалось определить Event для EditNotification') }}"
+        ChatId: "{{ ensure(Admin_SelectCreatedNotification?.Notification?.ChatId || notificationSeed?.ChatId, 'Не удалось определить ChatId для EditNotification') }}"
+        Parameters: "{{ Admin_SelectCreatedNotification?.Notification?.Parameters || notificationSeed?.Parameters || {} }}"
+        Enabled: "{{ (() => { const value = Admin_SelectCreatedNotification?.Notification?.Enabled; return (typeof value === 'boolean') ? value : true; })() }}"
+        Comment: "{{ notificationComment + '_edited' }}"
+    dependencies: [Admin_SelectCreatedNotification]
+
+  # Шаг 26: Удаляем созданное уведомление.
+  Admin_DeleteNotification:
+    title: Admin.DeleteNotification
+    type: endpoint
+    use: AdminController.deleteNotification
+    foreach:
+      items: "{{ createdNotificationId ? [1] : [] }}"
+      itemVar: notificationDeleteFlag
+      label: "notification-delete"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ createdNotificationId }}"
+    dependencies: [Admin_EditNotification]
+
+  # Шаг 27: Возвращаем параметры профиля в исходное состояние.
+  Admin_SelfRestore:
+    title: Admin.SelfRestore
+    type: endpoint
+    use: AdminController.editSelf
+    alwaysRun: true
+    foreach:
+      items: "{{ adminSelfSnapshotReady ? [1] : [] }}"
+      itemVar: selfRestoreFlag
+      label: "self-restore"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: возвращаем значения из снимка до изменения.
+        Email: "{{ adminSelfOriginalEmail }}"
+        Name: "{{ adminSelfOriginalName }}"
+        Language: "{{ adminSelfOriginalLanguage }}"
+        NotifyAboutDeposit: "{{ adminSelfOriginalNotifyDeposit }}"
+        NotifyAboutWithdraw: "{{ adminSelfOriginalNotifyWithdraw }}"
+        NotifyAboutAutoWithdraw: "{{ adminSelfOriginalNotifyAutoWithdraw }}"
+    dependencies: [Admin_SelfSnapshot]
+
+execution_order:
+  - Db_InsertUserDevice
+  - Admin_GetSelf
+  - Admin_SelfSnapshot
+  - Admin_UserProfile
+  - Admin_GetGuiSettings
+  - Admin_SetGuiSettings_Modify
+  - Admin_GetGuiSettings_AfterModify
+  - Admin_SetGuiSettings_Restore
+  - Admin_GetGuiSettings_AfterRestore
+  - Admin_ValidatePinCode
+  - Admin_SelfEdit
+  - Admin_ChangeInterfaceLanguage
+  - Admin_EnableNotifications
+  - Admin_ListAvailableMerchants
+  - Admin_ListUserDevices
+  - Admin_SelectUserDevice
+  - Admin_AuthorizeUserDevice
+  - Admin_RemoveUserDevice
+  - Admin_ListLoginHistory
+  - Admin_ListLoginHistoryReport
+  - Admin_ListNotifications
+  - Admin_NotificationSeed
+  - Admin_AddNotification
+  - Admin_ListNotifications_AfterAdd
+  - Admin_SelectCreatedNotification
+  - Admin_TestNotification
+  - Admin_EditNotification
+  - Admin_DeleteNotification
+  - Admin_SelfRestore

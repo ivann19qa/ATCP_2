@@ -1,5 +1,6 @@
 # Transaction controller smoke checks covering each method.
 scenario: TransactionEndpoints
+UserType: user1  # Zapusk ot user1
 variables: {}
 steps:
   # Step 1: retrieve transactions currently in process.
@@ -9,6 +10,7 @@ steps:
     use: TransactionController.getTransactionsInProcess
     saveAs: Transaction_InProcess
     request:
+      skipPinCode: true
       endpoint: /GetTransactionsInProcess
       body:
         Token: "{{sessionToken}}"
@@ -22,6 +24,7 @@ steps:
     use: TransactionController.getTransactions
     saveAs: Transaction_List
     request:
+      skipPinCode: true
       endpoint: /GetTransactions
       body:
         Token: "{{sessionToken}}"
@@ -37,6 +40,7 @@ steps:
     use: TransactionController.getTransaction
     saveAs: Transaction_Details
     request:
+      skipPinCode: true
       endpoint: /GetTransaction
       body:
         Token: "{{sessionToken}}"
@@ -49,6 +53,7 @@ steps:
     type: endpoint
     use: TransactionController.listRepeat
     request:
+      skipPinCode: true
       endpoint: /ListRepeat
       body:
         Token: "{{sessionToken}}"
@@ -61,6 +66,7 @@ steps:
     type: endpoint
     use: TransactionController.setComment
     request:
+      skipPinCode: true
       endpoint: /SetComment
       body:
         Token: "{{sessionToken}}"
@@ -74,6 +80,7 @@ steps:
     type: endpoint
     use: TransactionController.sendNotificationManually
     request:
+      skipPinCode: true
       endpoint: /SendNotificationManually
       body:
         Token: "{{sessionToken}}"
@@ -100,6 +107,7 @@ steps:
     type: endpoint
     use: TransactionController.getBulkWithdrawalReport
     request:
+      skipPinCode: true
       endpoint: /GetBulkWithdrawalReport
       body:
         Token: "{{sessionToken}}"
@@ -117,6 +125,7 @@ steps:
     type: endpoint
     use: TransactionController.getTransactionsReport
     request:
+      skipPinCode: true
       endpoint: /GetTransactionsReport
       body:
         Token: "{{sessionToken}}"

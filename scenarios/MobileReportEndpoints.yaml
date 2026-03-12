@@ -1,5 +1,6 @@
 # Сценарий проверяет все публичные POST-эндпоинты контроллера MobileReport, включая скачивание файлов.
 scenario: MobileReportEndpoints
+UserType: user1  # Запуск от user1
 variables: {}
 
 steps:

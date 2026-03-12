@@ -1,6 +1,6 @@
 import path from 'path';
 import fs from 'fs';
-import { loadEnv, requireEnv, resolveFromRepo } from './env.js';
+import { loadEnv, requireEnv, resolveFromRepo, resolveUserKey } from './env.js';
 
 export const FOLDER_NAMES = 
 {
@@ -12,7 +12,21 @@ export const FOLDER_NAMES =
 // Объекты API_CONTROLLER и API_URLS удалены, так как они больше не используются.
 
 const DEFAULT_PORT = '8646';
-const AUTH_ARTIFACT = resolveFromRepo(FOLDER_NAMES.ARTIFACTS, FOLDER_NAMES.AUTH, 'session.json');
+const LEGACY_AUTH_ARTIFACT = resolveFromRepo(FOLDER_NAMES.ARTIFACTS, FOLDER_NAMES.AUTH, 'session.json');
+
+function isRootUserType(userType) {
+    const raw = String(userType ?? process.env.AUTO_USER_TYPE ?? '').trim().toLowerCase();
+    return !raw || raw === 'root' || raw === 'common' || raw === 'default';
+}
+
+function resolveAuthArtifactsDir({ userKey, userType } = {}) {
+    const env = loadEnv(undefined, { useCache: true, userType });
+    const resolvedKey = userKey || resolveUserKey(env, { userType });
+    if (!resolvedKey || resolvedKey === 'common') {
+        return resolveFromRepo(FOLDER_NAMES.ARTIFACTS, FOLDER_NAMES.AUTH);
+    }
+    return resolveFromRepo(FOLDER_NAMES.ARTIFACTS, FOLDER_NAMES.AUTH, resolvedKey);
+}
 
 export function normalizeServerUrl(rawUrl, port = DEFAULT_PORT) {
     if (!rawUrl) {
@@ -39,35 +53,51 @@ export function getApiBaseUrlByController(controllerName, env = loadEnv()) {
     // УДАЛЕН ИЗБЫТОЧНЫЙ SWITCH, который ранее был здесь
 }
 
-export function getSessionArtifactPath() {
-    return AUTH_ARTIFACT;
+export function getSessionArtifactPath({ userKey, userType } = {}) {
+    const dir = resolveAuthArtifactsDir({ userKey, userType });
+    return path.join(dir, 'session.json');
 }
 
 export function loadStoredSession() {
-    if (!fs.existsSync(AUTH_ARTIFACT)) {
+    const primary = getSessionArtifactPath({});
+    if (fs.existsSync(primary)) {
+        try {
+            const raw = fs.readFileSync(primary, 'utf8');
+            return JSON.parse(raw);
+        } catch (error) {
+            console.warn('?? ??????? ????????? session.json, ????? ???????? ????????? ?????:', error.message);
+            return null;
+        }
+    }
+    if (!isRootUserType()) {
+        return null;
+    }
+    if (!fs.existsSync(LEGACY_AUTH_ARTIFACT)) {
         return null;
     }
     try {
-        const raw = fs.readFileSync(AUTH_ARTIFACT, 'utf8');
+        const raw = fs.readFileSync(LEGACY_AUTH_ARTIFACT, 'utf8');
         return JSON.parse(raw);
     } catch (error) {
-        console.warn('Не удалось прочитать session.json, будет выполнен повторный логин:', error.message);
+        console.warn('?? ??????? ????????? session.json, ????? ???????? ????????? ?????:', error.message);
         return null;
     }
 }
 
 export function saveSession(data) {
-    const dir = path.dirname(AUTH_ARTIFACT);
+    const targetPath = getSessionArtifactPath({});
+    const dir = path.dirname(targetPath);
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(AUTH_ARTIFACT, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(targetPath, JSON.stringify(data, null, 2), 'utf8');
 }
 
 export function clearSession() {
-    if (fs.existsSync(AUTH_ARTIFACT)) {
-        fs.unlinkSync(AUTH_ARTIFACT);
-        console.log(`Сессия очищена: ${AUTH_ARTIFACT}`);
+    const targetPath = getSessionArtifactPath({});
+    if (fs.existsSync(targetPath)) {
+        fs.unlinkSync(targetPath);
+        console.log(`?????? ???????: ${targetPath}`);
     }
 }
 

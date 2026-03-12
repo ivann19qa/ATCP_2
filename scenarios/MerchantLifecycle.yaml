@@ -1,4 +1,5 @@
 scenario: Merchant lifecycle
+UserType: user1  # Запуск от user1
 
 variables:
   merchantName: null
@@ -31,6 +32,7 @@ steps:
     use: MerchantController.getMerchant
     saveAs: Merchant_GetDetails
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Id: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -47,6 +49,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         match:
@@ -67,6 +70,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsArchive: false
@@ -82,6 +86,7 @@ steps:
     type: endpoint
     use: MerchantController.setFavoriteMerchant
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -99,6 +104,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsFavoriteOnTop: true
@@ -131,7 +137,7 @@ steps:
         CallBackToken: "auto-callback-token-updated"
         Logo: null
         AmlAllow: false
-        UsersId: []
+        # Комментарий: UsersId не передаем, чтобы не сбрасывать привязку к пользователю.
     dependencies: [Merchant_SetFavoriteTrue]
 
   Merchant_GetAfterEdit:
@@ -145,6 +151,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsArchive: false
@@ -161,6 +168,7 @@ steps:
     type: endpoint
     use: MerchantController.setFavoriteMerchant
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -177,6 +185,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsArchive: false
@@ -194,23 +203,27 @@ steps:
     use: AddressController.create
     saveAs: Address_CreateForMerchant
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
         Currency: "BTC"
     dependencies: [Merchant_SetFavoriteFalse]
 
-  ##Merchant_GetAddressCount:
-   ## title: Читаем количество адресов мерчанта
-   ## type: endpoint
-   ## use: MerchantController.getAddressCountByMerchant
-   ## saveAs: Merchant_GetAddressCount
-   ## request:
-   ##   body:
-    ##    Token: "{{sessionToken}}"
-    ##    MerchantIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
-     ##   QuarantineFilter: false
-   ## dependencies: [Address_CreateForMerchant]
+  # Шаг: получаем количество адресов мерчанта.
+  Merchant_GetAddressCount:
+    title: Читаем количество адресов мерчанта
+    type: endpoint
+    use: MerchantController.getAddressCountByMerchant
+    saveAs: Merchant_GetAddressCount
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        MerchantIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
+        QuarantineFilter: false
+    dependencies: [Address_CreateForMerchant]
 
   Merchant_GetBalance:
     title: Получаем суммарный баланс мерчанта
@@ -218,6 +231,7 @@ steps:
     use: MerchantController.getBalance
     saveAs: Merchant_GetBalance
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantchIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
@@ -231,6 +245,7 @@ steps:
     use: MerchantController.getBalanceGroupByCurrency
     saveAs: Merchant_GetBalanceGroupByCurrency
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -248,6 +263,7 @@ steps:
         method: "getBalanceByMerchants"
         listPath: "Items"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           SortField: "MerchantId"
@@ -283,6 +299,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: true
         match:
@@ -316,6 +333,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         match:
@@ -358,6 +376,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         match:
@@ -381,7 +400,7 @@ execution_order:
   - Merchant_SetFavoriteFalse
   - Merchant_ListAfterFavoriteCleanup
   - Address_CreateForMerchant
-  ## - Merchant_GetAddressCount
+  - Merchant_GetAddressCount
   - Merchant_GetBalance
   - Merchant_GetBalanceGroupByCurrency
   - Merchant_GetBalanceByMerchants

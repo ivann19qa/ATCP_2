@@ -1,14 +1,16 @@
 scenario: ActivityEvent
+UserType: user1  # Запуск от user1
 
 steps:
-  # 0. Получениен списка ListDarkWing
-  ListDarkWing:
-    title: DarkWing List all
+  # 0. Получениен списка ListTransactionGate
+  TransactionGate:
+    title: TransactionGate
     type: endpoint
-    use: ActivityEventController.listDarkWing
-    saveAs: ListDarkWing
+    use: ActivityEventController.listTransactionGate
+    saveAs: TransactionGate
     request:
-      endpoint: /ListDarkWing
+      skipPinCode: true
+      endpoint: /ListTransactionGate
       body:
         Limit: 100
         Token: "{{sessionToken}}"
@@ -20,6 +22,7 @@ steps:
     type: endpoint
     use: ActivityEventController.walletReport
     request:
+      skipPinCode: true
       endpoint: /WalletReport
       body:
         # Пример фиксированной даты/времени:
@@ -27,13 +30,13 @@ steps:
         # Пример рандомной даты из прошлого (последние 30 дней):
         # Date: "{{ new Date(Date.now() - Math.floor(Math.random() * 30) * 24 * 60 * 60 * 1000).toISOString() }}"
         # Пример использования данных из предыдущего шага:
-        # Date:"{{ findBy(ListDarkWing?.ActivityEvents || [], { Status: 'Success' })?.Date }}"
-        # Пример использования данных за дату случайного события из ответа ListDarkWing, а при отсутствии данных подставляет текущий момент
-        # Date:"{{ pickRandom(ListDarkWing?.ActivityEvents || [])?.Date || new Date().toISOString() }}"
+        # Date:"{{ findBy(TransactionGate?.ActivityEvents || [], { Status: 'Success' })?.Date }}"
+        # Пример использования данных за дату случайного события из ответа TransactionGate, а при отсутствии данных подставляет текущий момент
+        # Date:"{{ pickRandom(TransactionGate?.ActivityEvents || [])?.Date || new Date().toISOString() }}"
         Date: "{{ new Date(Date.now() - Math.floor(Math.random() * 30) * 24 * 60 * 60 * 1000).toISOString() }}"
         Token: "{{sessionToken}}"
     dependencies: []
 
 execution_order:
-  -  ListDarkWing
+  -  TransactionGate
   -  WalletReport

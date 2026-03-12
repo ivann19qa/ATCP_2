@@ -1,4 +1,5 @@
 scenario: Merchant List
+UserType: user1  # Запуск от user1
 
 variables:
   merchantForcedId: null        # Зафиксируй Id, если нужен конкретный мерчант
@@ -12,6 +13,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchants_listMerchants
     request:
+      skipPinCode: true
       endpoint: /MerchantList
       body:
         IsArchive: false
@@ -24,6 +26,7 @@ steps:
     type: endpoint
     use: MerchantController.getMerchant
     request:
+      skipPinCode: true
       endpoint: /GetMerchant
       body:
         # Примеры:

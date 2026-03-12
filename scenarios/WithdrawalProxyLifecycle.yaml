@@ -1,0 +1,251 @@
+scenario: Withdrawal proxy lifecycle
+UserType: user1  # Запуск от user1
+
+variables:
+  preferredMerchantId: null
+  proxyMerchantId: null
+  proxyMerchantName: null
+  proxyMerchantLabel: null
+  proxyCurrencySymbol: null
+  proxyCurrencyId: null
+  proxySourceAddress: null
+  proxySourceAddressId: null
+  proxySourceBalance: null
+  proxyDestinationAddress: null
+  proxyAmount: null
+  proxyWithdrawalId: null
+  proxyCoverWithdrawalId: null
+  proxyCancelWithdrawalId: null
+  proxyReportFrom: null
+  proxyReportTo: null
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для прокси-выводов
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Address_SelectProxySource:
+    title: Подбираем адрес для прокси-вывода
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectProxySource
+    request:
+      body:
+        controller: "AddressController"
+        method: "getAddresses"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $ne: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Merchant_ListWallets]
+
+  Withdrawal_GetProxyWithdrawals:
+    title: Получаем список прокси-выводов
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawals
+    saveAs: Withdrawal_GetProxyWithdrawals
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+    dependencies: [Address_SelectProxySource]
+
+  Withdrawal_ProxyPrepare:
+    title: Подготавливаем прокси-вывод
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalPrepare
+    saveAs: Withdrawal_ProxyPrepare
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Инициализируем переменные для прокси-сценария из выбранного адреса.
+        Addresses:
+          - "{{ (ensure(proxySourceAddress = proxySourceAddress || Address_SelectProxySource?.MatchedItem, 'Не найден адрес для прокси-вывода.'), proxySourceAddressId = proxySourceAddress.Id, proxyDestinationAddress = proxyDestinationAddress || proxySourceAddress.Address, proxyMerchantId = proxySourceAddress.MerchantId, proxyCurrencySymbol = proxySourceAddress.CurrencySymbol, proxyCurrencyId = proxySourceAddress.CurrencyId, proxySourceBalance = Number(proxySourceAddress?.Balance ?? proxySourceAddress?.BalanceUSD ?? 0), ensure(proxySourceBalance > 0 ? proxySourceBalance : null, 'Баланс адреса для прокси-вывода равен 0.'), proxyAmount = proxyAmount || (function(){ var bal = Number(proxySourceAddress?.Balance ?? 0); if (!isFinite(bal) || bal <= 0) return 0; if (proxyCurrencySymbol === 'BTC') return Number(Math.min(bal, 0.001).toFixed(8)); var val = Math.min(bal, Math.max(bal * 0.05, 0.0001)); return Number(val.toFixed(8)); })(), proxyMerchantName = (findBy(Merchant_ListWallets?.Merchants || [], { Id: proxyMerchantId })?.Name || ('Merchant #' + proxyMerchantId)), proxyMerchantLabel = (findBy(Merchant_ListWallets?.Merchants || [], { Id: proxyMerchantId })?.Label || proxyMerchantName), proxyDestinationAddress) }}"
+        DestinationAddress: "{{ proxyDestinationAddress }}"
+        CryptoCurrency: "{{ proxyCurrencySymbol }}"
+        Amount: "{{ proxyAmount }}"
+    dependencies: [Withdrawal_GetProxyWithdrawals]
+
+  Withdrawal_ProxyConfirm:
+    title: Подтверждаем прокси-вывод
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalConfirm
+    saveAs: Withdrawal_ProxyConfirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ (ensure(proxyWithdrawalId = proxyWithdrawalId || Withdrawal_ProxyPrepare?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyPrepare?.WithdrawalId, 'Не получили Id подготовленного прокси-вывода.'), proxyWithdrawalId) }}"
+        SendMode: 0
+    dependencies: [Withdrawal_ProxyPrepare]
+
+  Withdrawal_GetProxyWithdrawal:
+    title: Получаем детали прокси-вывода
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawal
+    saveAs: Withdrawal_GetProxyWithdrawal
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
+    dependencies: [Withdrawal_ProxyConfirm]
+
+  Withdrawal_ProxyWithdrawalsStatus:
+    title: Проверяем статусы прокси-выводов
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawalsStatus
+    saveAs: Withdrawal_ProxyWithdrawalsStatus
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Withdrawal_GetProxyWithdrawal]
+
+  Withdrawal_RepeatProxyTransaction:
+    title: Повторяем прокси-транзакцию
+    type: endpoint
+    use: WithdrawalController.repeatProxyTransaction
+    saveAs: Withdrawal_RepeatProxyTransaction
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ proxyWithdrawalId }}"
+    dependencies: [Withdrawal_ProxyWithdrawalsStatus]
+
+  Withdrawal_ProxyForce:
+    title: Принудительно запускаем прокси-вывод
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalForce
+    saveAs: Withdrawal_ProxyForce
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ proxyWithdrawalId }}"
+    dependencies: [Withdrawal_RepeatProxyTransaction]
+
+  Withdrawal_ProxyCoverShortfallPrepare:
+    title: Подготавливаем покрытие недостачи по прокси-выводу
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalCoverShortfallPrepare
+    saveAs: Withdrawal_ProxyCoverShortfallPrepare
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
+        Addresses:
+          - "{{ proxyDestinationAddress }}"
+    dependencies: [Withdrawal_ProxyForce]
+
+  Withdrawal_ProxyCoverShortfallConfirm:
+    title: Подтверждаем покрытие недостачи по прокси-выводу
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalCoverShortfallConfirm
+    saveAs: Withdrawal_ProxyCoverShortfallConfirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ (ensure(proxyCoverWithdrawalId = proxyCoverWithdrawalId || Withdrawal_ProxyCoverShortfallPrepare?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyCoverShortfallPrepare?.WithdrawalId, 'Не получили Id подготовленного покрытия недостачи.'), proxyCoverWithdrawalId) }}"
+    dependencies: [Withdrawal_ProxyCoverShortfallPrepare]
+
+  Withdrawal_ProxyPrepareCancel:
+    title: Подготавливаем прокси-вывод для отмены
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalPrepare
+    saveAs: Withdrawal_ProxyPrepareCancel
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Addresses:
+          - "{{ proxyDestinationAddress }}"
+        DestinationAddress: "{{ proxyDestinationAddress }}"
+        CryptoCurrency: "{{ proxyCurrencySymbol }}"
+        Amount: "{{ proxyAmount }}"
+    dependencies: [Withdrawal_ProxyCoverShortfallConfirm]
+
+  Withdrawal_ProxyCancel:
+    title: Отменяем прокси-вывод
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalCancel
+    saveAs: Withdrawal_ProxyCancel
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Ids:
+          - "{{ (ensure(proxyCancelWithdrawalId = proxyCancelWithdrawalId || Withdrawal_ProxyPrepareCancel?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyPrepareCancel?.WithdrawalId, 'Не получили Id для отмены прокси-вывода.'), proxyCancelWithdrawalId) }}"
+    dependencies: [Withdrawal_ProxyPrepareCancel]
+
+  Withdrawal_GetProxyWithdrawalReport:
+    title: Запрашиваем отчет по прокси-выводам
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawalReport
+    saveAs: Withdrawal_GetProxyWithdrawalReport
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        FromDate: "{{ proxyReportFrom = proxyReportFrom || (new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()) }}"
+        ToDate: "{{ proxyReportTo = proxyReportTo || (new Date().toISOString()) }}"
+        Format: 1
+        Page: 1
+        Count: 20
+        Filters: []
+    dependencies: [Withdrawal_ProxyCancel]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Address_SelectProxySource
+  - Withdrawal_GetProxyWithdrawals
+  - Withdrawal_ProxyPrepare
+  - Withdrawal_ProxyConfirm
+  - Withdrawal_GetProxyWithdrawal
+  - Withdrawal_ProxyWithdrawalsStatus
+  - Withdrawal_RepeatProxyTransaction
+  - Withdrawal_ProxyForce
+  - Withdrawal_ProxyCoverShortfallPrepare
+  - Withdrawal_ProxyCoverShortfallConfirm
+  - Withdrawal_ProxyPrepareCancel
+  - Withdrawal_ProxyCancel
+  - Withdrawal_GetProxyWithdrawalReport

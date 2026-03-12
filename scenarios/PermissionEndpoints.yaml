@@ -14,6 +14,7 @@ steps:
         method: "getAllPermissions"
         listPath: "Permissions"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
         pageField: null
         countField: null
@@ -26,6 +27,7 @@ steps:
     use: AdminController.getSelf
     saveAs: Admin_CurrentSelf
     request:
+      skipPinCode: true
       endpoint: /Self
       body: {}
 
@@ -35,9 +37,10 @@ steps:
     type: endpoint
     use: PermissionController.getUserPermissions
     request:
+      skipPinCode: true
       endpoint: /GetUserPermissions
       body:
-        UserId: "{{ ensure(Admin_CurrentSelf?.Data?.Id, 'Не получилось получить UserId в Admin.GetSelf') }}"
+        UserId: "{{ ensure(Admin_CurrentSelf?.Data?.Id, 'РќРµ СѓРґР°Р»РѕСЃСЊ РїРѕР»СѓС‡РёС‚СЊ UserId РёР· Admin.GetSelf') }}"
     dependencies: [Admin_GetSelf]
 
   # Step 4: enumerate permission presets that can be reused later.
@@ -52,6 +55,7 @@ steps:
         method: "getPermissionPresets"
         listPath: "PermissionPresets"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
         pageField: null
         countField: null
@@ -69,6 +73,7 @@ steps:
         method: "getAvailablePlugins"
         listPath: "Plugins"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
         pageField: null
         countField: null

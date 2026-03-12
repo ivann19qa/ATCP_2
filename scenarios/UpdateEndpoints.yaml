@@ -1,4 +1,5 @@
 scenario: UpdateEndpoints
+UserType: user1  # Zapusk ot user1
 steps:
   Update_UpdateWalletNow:
     title: Update.UpdateWalletNow
@@ -10,3 +11,5 @@ steps:
         PinCode: "${env:PINCODE}"
     expect:
       matched: true
+execution_order:
+  - Update_UpdateWalletNow

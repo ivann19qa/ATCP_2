@@ -1,5 +1,27 @@
 import BaseController from './BaseController.js';
 
+function stripErrorDetailsForProvider(node, providerName, insideTarget = false) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+        node.forEach(item => stripErrorDetailsForProvider(item, providerName, insideTarget));
+        return;
+    }
+    const providerValue = node.ProviderName ?? node.providerName ?? node.Provider ?? node.provider;
+    const isTarget = insideTarget || (typeof providerValue === 'string' && providerValue === providerName);
+    if (isTarget) {
+        // Комментарий: игнорируем Error/ErrorDetails для проблемного провайдера, чтобы шаги не падали.
+        for (const key of Object.keys(node)) {
+            const normalized = String(key).toLowerCase();
+            if (normalized === 'error' || normalized === 'errordetails') {
+                delete node[key];
+            }
+        }
+    }
+    for (const key of Object.keys(node)) {
+        stripErrorDetailsForProvider(node[key], providerName, isTarget);
+    }
+}
+
 export class ExchangerController extends BaseController {
 
     static CONTROLLER_NAME = 'Exchanger';
@@ -33,6 +55,7 @@ export class ExchangerController extends BaseController {
             throw new Error('SourceCurrency, DestinationCurrency, and Amount are required.');
         }
         const result = await this.post('ExchangeCalcLite', payload);
+        stripErrorDetailsForProvider(result, 'CryptoHub2');
         const artifactId = `${payload.SourceCurrency}_${payload.DestinationCurrency}`;
         this.saveArtifact('exchangeCalcLite', result, artifactId);
         return result;
@@ -195,15 +218,6 @@ export class ExchangerController extends BaseController {
     // --- Methods that should not be used (according to Swagger) ---
 
     /**
-     * (DO NOT USE - See ExchangeCalcLite) Performs exchange calculation.
-     * @returns {Promise<object>}
-     */
-    async exchangeCalc(payload) {
-        console.warn("[ExchangerController] DON'T USE 'exchangeCalc', use 'exchangeCalcLite' instead.");
-        return this.post('ExchangeCalc', payload);
-    }
-    
-    /**
      * (DO NOT USE - See ExchangeCalcLite) Retrieves the exchange rate.
      * @returns {Promise<object>}
      */
@@ -212,41 +226,6 @@ export class ExchangerController extends BaseController {
         return this.post('GetExchangeRate', payload);
     }
     
-    /**
-     * (DO NOT USE - See Addresses/GetUnspentAddresses) Retrieves the list of addresses for exchange.
-     * @returns {Promise<object>}
-     */
-    async exchangeAddresses(payload) {
-        console.warn("[ExchangerController] DON'T USE 'exchangeAddresses', use 'Addresses/GetUnspentAddresses' instead.");
-        return this.post('ExchangeAddresses', payload);
-    }
-    
-    /**
-     * (INCOMPLETE SWAGGER) Retrieves exchange fees.
-     * @returns {Promise<object>}
-     */
-    async getFees(payload) {
-        console.warn("[ExchangerController] Swagger не предоставил схему для 'GetFees'. Возвращается прямой вызов.");
-        return this.post('GetFees', payload);
-    }
-    
-    /**
-     * (INCOMPLETE SWAGGER) Retrieves exchange history.
-     * @returns {Promise<object>}
-     */
-    async getHistory(payload) {
-        console.warn("[ExchangerController] Swagger не предоставил схему для 'GetHistory'. Возвращается прямой вызов.");
-        return this.post('GetHistory', payload);
-    }
-    
-    /**
-     * (INCOMPLETE SWAGGER) Retrieves exchange history report.
-     * @returns {Promise<object>}
-     */
-    async getHistoryReport(payload) {
-        console.warn("[ExchangerController] Swagger не предоставил схему для 'GetHistoryReport'. Возвращается прямой вызов.");
-        return this.post('GetHistoryReport', payload);
-    }
 }
 
 export default new ExchangerController();

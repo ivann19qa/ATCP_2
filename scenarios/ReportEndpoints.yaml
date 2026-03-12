@@ -1,5 +1,6 @@
 # Сценарий покрывает весь ReportController.
 scenario: ReportEndpoints
+UserType: user1  # Запуск от user1
 variables:
   reportMerchantIds: null
 steps:
@@ -16,6 +17,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         pageSize: 50
@@ -27,6 +29,7 @@ steps:
     type: endpoint
     use: ReportController.getBalance
     request:
+      skipPinCode: true
       endpoint: /GetBalance
       body:
         MerchantIds: "{{ (() => { reportMerchantIds = reportMerchantIds || (Report_MerchantList?.Items || []).map(m => m?.Id).filter(id => id); ensure(reportMerchantIds.length, 'Не удалось собрать мерчанты для отчетов.'); return reportMerchantIds.slice(0, 5); })() }}"
@@ -40,6 +43,7 @@ steps:
     type: endpoint
     use: ReportController.balanceReportExport
     request:
+      skipPinCode: true
       endpoint: /BalanceReportExport
       body:
         MerchantIds: "{{ (() => { reportMerchantIds = reportMerchantIds || (Report_MerchantList?.Items || []).map(m => m?.Id).filter(id => id); ensure(reportMerchantIds.length, 'Не удалось собрать мерчанты для отчетов.'); return reportMerchantIds.slice(0, 5); })() }}"
@@ -54,6 +58,7 @@ steps:
     type: endpoint
     use: ReportController.entityChanges
     request:
+      skipPinCode: true
       endpoint: /EntityChanges
       body:
         TimeBegin: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
@@ -67,6 +72,7 @@ steps:
     type: endpoint
     use: ReportController.getLogs
     request:
+      skipPinCode: true
       endpoint: /GetLogs
       body:
         FromDate: "{{ new Date(Date.now() - 60 * 60 * 1000).toISOString() }}"

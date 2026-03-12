@@ -1,0 +1,35 @@
+            "nullable": true
+          },
+          "Token": {
+            "minLength": 1,
+            "type": "string",
+            "description": "The session key of the user."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProxyWithdrawalStatus": {
+        "enum": [
+          "0 - None",
+          "1 - AggregationOfFunds",
+          "2 - Completed",
+          "3 - SendingError",
+          "4 - ReadyToSend",
+          "5 - SendingPayment",
+          "6 - Canceled",
+          "7 - PartiallyCompleted",
+          "8 - InterventionRequired"
+        ],
+        "type": "integer",
+        "description": "Proxy withdrawal status: None = 0, AggregationOfFunds = 1, Completed = 2, SendingError = 3, ReadyToSend = 4,\r\nSendingPayment = 5, Canceled = 6, PartiallyCompleted = 7, InterventionRequire = 8",
+        "format": "int32"
+      },
+      "ProxyWithdrawalsStatusResponse": {
+        "type": "object",
+        "properties": {
+          "InterventionRequired": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "SendingError": {
+            "type": "integer",

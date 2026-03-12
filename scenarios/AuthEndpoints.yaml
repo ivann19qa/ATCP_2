@@ -1,0 +1,220 @@
+# Важно: сценарий должен запускаться от имени root.
+scenario: AuthEndpoints
+UserType: user1  # Запуск от user1
+
+variables:
+  # Коды для 2FA и валидации устройства задаются вручную (иначе шаги будут пропущены).
+  authTwoFaCode: null
+  authDeviceValidateCode: null
+  authFingerPrint: null
+  authCurrencySymbol: null
+
+steps:
+  Auth_LoginConfig:
+    title: Получаем конфигурацию авторизации
+    type: endpoint
+    use: AuthController.loginConfig
+    saveAs: Auth_LoginConfig
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: генерируем уникальный fingerprint для smoke-проверки.
+        FingerPrint: "{{ (authFingerPrint = authFingerPrint || ('AuthSmoke_' + Date.now()), authFingerPrint) }}"
+
+  Auth_Generate2FA:
+    title: Генерируем данные для 2FA
+    type: endpoint
+    use: AuthController.generate2FA
+    saveAs: Auth_Generate2FA
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  Auth_Validate2FA:
+    title: Валидируем 2FA (если задан код)
+    type: endpoint
+    use: AuthController.validate2FA
+    continueOnError: true
+    foreach:
+      items: "{{ authTwoFaCode ? [1] : [] }}"
+      itemVar: twoFaFlag
+      label: "2fa-validate"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: код 2FA вводится вручную.
+        Code: "{{ ensure(authTwoFaCode, 'Укажите authTwoFaCode для Validate2FA.') }}"
+    dependencies: [Auth_Generate2FA]
+
+  Auth_UserDeviceList:
+    title: Получаем список устройств пользователя
+    type: endpoint
+    use: AuthController.getUserDeviceList
+    saveAs: Auth_UserDeviceList
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  Auth_AddUserDevice:
+    title: Добавляем новое устройство пользователя
+    type: endpoint
+    use: AuthController.addUserDevice
+    saveAs: Auth_AddUserDevice
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: используем тот же fingerprint, чтобы потом найти устройство.
+        FingerPrint: "{{ ensure(authFingerPrint, 'Не удалось сформировать fingerprint для AddUserDevice.') }}"
+        Browser: "SmokeTest"
+        OS: "Automation"
+        Language: "ru"
+    dependencies: [Auth_UserDeviceList]
+
+  Auth_UserDeviceList_AfterAdd:
+    title: Обновляем список устройств после добавления
+    type: endpoint
+    use: AuthController.getUserDeviceList
+    saveAs: Auth_UserDeviceList_AfterAdd
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Auth_AddUserDevice]
+
+  Auth_SelectNewDevice:
+    title: Выбираем устройство для дальнейших операций
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_SelectNewDevice
+    continueOnError: true
+    request:
+      body:
+        # Комментарий: ищем добавленное устройство по fingerprint, иначе берём первое доступное.
+        TargetDevice: "{{ (function(){ var list = Auth_UserDeviceList_AfterAdd?.UserDevices || Auth_UserDeviceList?.UserDevices || []; var fp = authFingerPrint; if (fp) { var match = list.find(function(d){ return d && d.FingerPrint === fp; }); if (match) return match; } return list[0] || null; })() }}"
+    dependencies: [Auth_UserDeviceList_AfterAdd]
+
+  Auth_ValidateUserDevice:
+    title: Валидируем устройство (если задан код)
+    type: endpoint
+    use: AuthController.validateUserDevice
+    continueOnError: true
+    foreach:
+      items: "{{ authDeviceValidateCode && Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
+      itemVar: deviceValidateFlag
+      label: "device-validate"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для ValidateUserDevice.') }}"
+        # Комментарий: код валидации устройства задаётся вручную.
+        ValidateCode: "{{ ensure(authDeviceValidateCode, 'Укажите authDeviceValidateCode для ValidateUserDevice.') }}"
+    dependencies: [Auth_SelectNewDevice]
+
+  Auth_EnableUserDevice:
+    title: Включаем устройство
+    type: endpoint
+    use: AuthController.enableUserDevice
+    continueOnError: true
+    foreach:
+      items: "{{ Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
+      itemVar: deviceEnableFlag
+      label: "device-enable"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для EnableUserDevice.') }}"
+    dependencies: [Auth_SelectNewDevice]
+
+  Auth_DisableUserDevice:
+    title: Отключаем устройство
+    type: endpoint
+    use: AuthController.disableUserDevice
+    continueOnError: true
+    foreach:
+      items: "{{ Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
+      itemVar: deviceDisableFlag
+      label: "device-disable"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для DisableUserDevice.') }}"
+    dependencies: [Auth_EnableUserDevice]
+
+  Auth_DeleteUserDevice:
+    title: Удаляем устройство
+    type: endpoint
+    use: AuthController.deleteUserDevice
+    continueOnError: true
+    foreach:
+      items: "{{ Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
+      itemVar: deviceDeleteFlag
+      label: "device-delete"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для DeleteUserDevice.') }}"
+    dependencies: [Auth_DisableUserDevice]
+
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для расчёта долга
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body: {}
+
+  Auth_IsBlockedWallet:
+    title: Проверяем, заблокирован ли кошелёк
+    type: endpoint
+    use: AuthController.isBlockedWallet
+    saveAs: Auth_IsBlockedWallet
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  Auth_GetPayWalletDebtDetails:
+    title: Получаем детали задолженности по кошельку
+    type: endpoint
+    use: AuthController.getPayWalletDebtDetails
+    saveAs: Auth_GetPayWalletDebtDetails
+    disabled: true
+    continueOnError: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: берём первую доступную валюту из справочника.
+        Currency: "{{ (authCurrencySymbol = authCurrencySymbol || (Currency_GetPaymentCurrencies?.Cryptocurrencies || [])[0]?.Symbol, ensure(authCurrencySymbol, 'Не удалось определить валюту для GetPayWalletDebtDetails.')) }}"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+execution_order:
+  - Auth_LoginConfig
+  # - Auth_Generate2FA
+  # - Auth_Validate2FA
+  - Auth_UserDeviceList
+  - Auth_AddUserDevice
+  - Auth_UserDeviceList_AfterAdd
+  - Auth_SelectNewDevice
+  #- Auth_ValidateUserDevice
+  - Auth_EnableUserDevice
+  - Auth_DisableUserDevice
+  - Auth_DeleteUserDevice
+  - Currency_GetPaymentCurrencies
+  #- Auth_GetPayWalletDebtDetails
+  - Auth_IsBlockedWallet

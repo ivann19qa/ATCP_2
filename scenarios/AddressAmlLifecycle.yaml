@@ -1,4 +1,5 @@
 scenario: Address AML lifecycle
+UserType: user1  # Запуск от user1
 
 variables:
   addressMerchantName: null
@@ -36,6 +37,7 @@ steps:
     use: MerchantController.getMerchant
     saveAs: Merchant_GetAmlOwner
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Id: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
@@ -47,8 +49,8 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
+      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
     dependencies: [Merchant_GetAmlOwner]
 
   Address_GetAddressesLight:
@@ -62,10 +64,11 @@ steps:
       indexVar: addressCurrencyIndex
       label: "{{ addressCurrency.Symbol }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         CurrencyIds: "{{ [addressCurrency.Id] }}"
-        MerchantIds: "{{ [Merchant_CreateAmlOwner?.Merchant?.Id] }}"
+        MerchantsIds: "{{ [Merchant_CreateAmlOwner?.Merchant?.Id] }}"
     dependencies: [Currency_GetPaymentCurrencies]
 
   Address_CalculateActivation:
@@ -79,6 +82,7 @@ steps:
       indexVar: addressCurrencyIndex
       label: "{{ addressCurrency.Symbol }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
@@ -96,6 +100,7 @@ steps:
       indexVar: addressCurrencyIndex
       label: "{{ addressCurrency.Symbol }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
@@ -108,6 +113,7 @@ steps:
     use: AddressController.addressesView
     saveAs: Address_VerifyInView
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         IsArchiveMerchant: false
@@ -126,13 +132,9 @@ steps:
     use: AddressController.getAddresses
     saveAs: Address_GetAddressesList
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-        IsArchiveMerchant: false
-        CurrencyIds: null
-        MerchantIds: null
-        FromDate: null
-        ToDate: null
         Page: 1
         Count: 50
         Search: ""
@@ -147,12 +149,6 @@ steps:
               Source: "MerchantLabel"
               List:
                 - "{{ addressMerchantLabel }}"
-        AmlLevelRequestTypes:
-          - 0
-          - 4
-          - 1
-          - 2
-          - 3
     dependencies: [Address_VerifyInView]
 
   Aml_CheckAddresses:
@@ -184,6 +180,7 @@ steps:
       itemVar: amlAddress
       label: "{{ amlAddress.CurrencySymbol || amlAddress.Address }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Address: "{{ amlAddress.Address }}"
@@ -200,6 +197,7 @@ steps:
       itemVar: amlAddress
       label: "{{ amlAddress.CurrencySymbol || amlAddress.Address }}"
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Address: "{{ amlAddress.Address }}"
@@ -212,13 +210,12 @@ steps:
     use: AmlController.history
     saveAs: Aml_History
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-        MerchantId: "{{ Merchant_CreateAmlOwner?.Merchant?.Id }}"
         FromDate: "{{ amlHistoryFrom = amlHistoryFrom || new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString() }}"
         ToDate: "{{ amlHistoryTo = amlHistoryTo || new Date(Date.now() + 5 * 60 * 1000).toISOString() }}"
         Offset: 0
-        Limit: 50
     dependencies: [Aml_AddressAmlDetails]
 
   Aml_AmlCheckDetails:
@@ -226,6 +223,7 @@ steps:
     type: endpoint
     use: AmlController.amlCheckDetails
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Id: "{{ ensure(amlRecentCheckItem = (Aml_History?.AmlData || []).find(item => item?.MerchantName === Merchant_CreateAmlOwner?.Merchant?.Name && (amlAddressTargets || []).some(addr => addr.Address === item.Address)), 'Не нашли AML-проверку нового мерчанта.'), amlRecentCheckItem?.Id }}"
@@ -237,6 +235,7 @@ steps:
     use: AmlController.amlCheckAddressesStatuses
     saveAs: Aml_AmlCheckAddressesStatuses
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Addresses: "{{ ensure(amlAddressTargets && amlAddressTargets.length, 'Нет адресов для получения статусов AML.'), amlAddressTargets.map(addr => addr.Address) }}"
@@ -253,6 +252,7 @@ steps:
       encoding: binary
       responseType: arraybuffer
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         FromDate: "{{ amlHistoryFrom || new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString() }}"
@@ -305,9 +305,9 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
-          Search: "{{ addressMerchantName }}"
         match:
           Name: "{{ addressMerchantName }}"
         startPage: 1
@@ -329,8 +329,8 @@ steps:
         method: "getAddresses"
         listPath: "Addresses"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
-          IsArchiveMerchant: false
           Page: 1
           Count: 100
           Search: ""
@@ -363,6 +363,7 @@ steps:
     use: AmlController.getAddressAml
     saveAs: Aml_GetLegacyAddressInfo
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Address: "{{ ensure(amlLegacyAddress?.Address, 'Не определён адрес для получения AML-профиля.'), amlLegacyAddress.Address }}"
@@ -374,6 +375,7 @@ steps:
     type: endpoint
     use: AmlController.addressAmlDetails
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Address: "{{ amlLegacyAddress.Address }}"

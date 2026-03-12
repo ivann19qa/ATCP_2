@@ -25,7 +25,7 @@
     "report:full": "npm run clean:results && npm run test:merchant && npm run report:generate && npm run report:open",
     "clean:results": "rimraf allure-results",
     "clean:report": "rimraf allure-report",
-    "controllers:run": "node runner/runControllerScenarioOnly.js --file", 
+    "controllers:run": "node runner/runControllerScenarioOnly.js --file",
     "controllers:run:catalog": "node runner/runControllerCatalog.js",
     "version:patch": "node tools/updateVersion.js patch",
     "version:minor": "node tools/updateVersion.js minor",
@@ -36,6 +36,8 @@
     "axios": "^1.6.7",
     "dotenv": "^16.4.5",
     "form-data": "^4.0.0",
+    "mysql2": "^3.16.3",
+    "ssh2": "^1.17.0",
     "yaml": "^2.8.1"
   },
   "devDependencies": {

@@ -1,5 +1,6 @@
 # Сценарий для MobileAddressController: проверяем список и массовое создание адресов.
 scenario: MobileAddressEndpoints
+UserType: user1  # Запуск от user1
 variables: {}
 
 steps:
@@ -10,6 +11,7 @@ steps:
     use: AdminController.getSelf
     saveAs: Admin_CurrentSelf
     request:
+      skipPinCode: true
       endpoint: /Self
       body: {}
 
@@ -26,6 +28,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         pageSize: 10

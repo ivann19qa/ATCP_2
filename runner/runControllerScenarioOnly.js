@@ -14,7 +14,7 @@ import { createLogger } from './logger.js';
 
 import { loadControllers } from './controllerLoader.js';
 
-import { resolveFromRepo, loadEnv } from '../lib/common/env.js';
+import { resolveFromRepo, loadEnv, resolveUserKey } from '../lib/common/env.js';
 
 import { writeJson } from './artifacts.js';
 
@@ -22,11 +22,11 @@ import { getEndpointById } from './endpointRegistry.js';
 
 import { runnerLogin } from './login.js';
 
-import { writeTestResult, writeAttachment } from './allureWriter.js';
+import { writeTestResult, writeAttachment, setAllureUserScope } from './allureWriter.js';
 
 import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
-import { saveHtmlReport } from './htmlReporter.js';
+import { saveHtmlReport, saveScenarioStatisticsReport } from './htmlReporter.js';
 import { formatStepTitle } from './titleFormatter.js';
 
 import { getSettings } from '../tests/common/settings.js';
@@ -38,14 +38,13 @@ const __filename = fileURLToPath(import.meta.url);
 
 
 // Disable controller-level Allure noise when running scripted scenarios.
+const catalogRunFromEnv = process.env.CATALOG_RUN === '1';
 
 if (process.env.CATALOG_RUN !== '1') {
 
   process.env.CATALOG_RUN = '1';
 
 }
-
-
 
 function getByPath(source, path, defaultValue = undefined) {
 
@@ -154,6 +153,25 @@ function ensureValue(value, message = 'Значение обязательно �
 const templateHelpers = { filterBy, pickRandom, findBy, getByPath, ensure: ensureValue };
 
 const settings = getSettings();
+const cleanupEnabledRaw = settings?.cleanup?.enabled;
+const cleanupEnabled =
+  cleanupEnabledRaw === undefined ||
+  cleanupEnabledRaw === true ||
+  cleanupEnabledRaw === 1 ||
+  String(cleanupEnabledRaw).toLowerCase() === 'true';
+const includeAllureRaw = settings?.cleanup?.includeAllure;
+const includeAllure =
+  includeAllureRaw === true ||
+  includeAllureRaw === 1 ||
+  String(includeAllureRaw).toLowerCase() === 'true';
+// Use settings.cleanup.includeAllure; keep results across catalog scenarios.
+const shouldCleanupAllure = !catalogRunFromEnv && cleanupEnabled && includeAllure;
+const allureResultsDir = resolveFromRepo('allure-results');
+try {
+  if (shouldCleanupAllure && fs.existsSync(allureResultsDir)) {
+    fs.rmSync(allureResultsDir, { recursive: true, force: true });
+  }
+} catch {}
 
 const helperReportingConfigMap =
   settings?.scenario?.helperReporting && typeof settings.scenario.helperReporting === 'object'
@@ -364,6 +382,49 @@ adjustFrameHeight();
 
 
 
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function findNestedErrorDetails(node, path = '', visited = new Set()) {
+  if (!node || typeof node !== 'object') return null;
+  if (visited.has(node)) return null;
+  visited.add(node);
+
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      const childPath = `${path}[${i}]`;
+      const found = findNestedErrorDetails(node[i], childPath, visited);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  // Ищем пару Error/ErrorDetails в одном объекте.
+  const keys = Object.keys(node);
+  const errorKey = keys.find(key => key.toLowerCase() === 'error');
+  const detailsKey = keys.find(key => key.toLowerCase() === 'errordetails');
+  if (errorKey && detailsKey) {
+    const errorValue = node[errorKey];
+    const detailsValue = node[detailsKey];
+    if (isNonEmptyString(errorValue) && isNonEmptyString(detailsValue)) {
+      return {
+        error: errorValue.trim(),
+        details: detailsValue.trim(),
+        path: path || 'root',
+      };
+    }
+  }
+
+  for (const key of keys) {
+    const childPath = path ? `${path}.${key}` : key;
+    const found = findNestedErrorDetails(node[key], childPath, visited);
+    if (found) return found;
+  }
+
+  return null;
+}
+
 function detectStatusError(response) {
 
   if (!response || typeof response !== 'object') return null;
@@ -414,6 +475,14 @@ function detectStatusError(response) {
 
   }
 
+  // Обнаруживаем вложенные Error/ErrorDetails даже при Status=Success.
+  const nestedError = findNestedErrorDetails(response);
+  if (nestedError) {
+    return {
+      message: `В ответе найдено Error/ErrorDetails (${nestedError.path}): ${nestedError.error} / ${nestedError.details}`,
+    };
+  }
+
   if (response.response && response.response !== response && typeof response.response === 'object') {
 
     return detectStatusError(response.response);
@@ -424,7 +493,35 @@ function detectStatusError(response) {
 
 }
 
+function summarizeScenarioEntries(entries = []) {
+  // Итоговый статус сценария по статусам шагов.
+  const counts = { passed: 0, failed: 0, broken: 0, skipped: 0 };
+  for (const entry of entries) {
+    const status = entry?.status;
+    if (status && Object.prototype.hasOwnProperty.call(counts, status)) counts[status] += 1;
+  }
+  const hasEntries = entries.length > 0;
+  const allPassed = hasEntries && entries.every(entry => entry?.status === 'passed');
+  // PASSED только если все шаги завершились PASSED.
+  let status = 'skipped';
+  if (counts.failed > 0) status = 'failed';
+  else if (counts.broken > 0) status = 'broken';
+  else if (allPassed) status = 'passed';
+  else if (counts.skipped > 0) status = 'skipped';
+  else if (counts.passed > 0) status = 'skipped';
+  return { status, counts };
+}
 
+function writeScenarioStatsFile(targetPath, payload) {
+  if (!targetPath) return null;
+  // Пишем файл статистики сценария для родительского процесса (catalog).
+  const absolutePath = path.isAbsolute(targetPath)
+    ? targetPath
+    : path.resolve(process.cwd(), targetPath);
+  fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
+  fs.writeFileSync(absolutePath, JSON.stringify(payload, null, 2), 'utf8');
+  return absolutePath;
+}
 
 function fillTemplateString(template, values) {
 
@@ -552,7 +649,7 @@ function writeResponseFileIfNeeded({ step, cleanResponse, scenarioSafeName, user
 
 function parseArgs(argv) {
 
-  const args = { file: null, user: null, envFile: null };
+  const args = { file: null, user: null, envFile: null, statsPath: null };
 
   for (let i = 2; i < argv.length; i++) {
 
@@ -563,6 +660,8 @@ function parseArgs(argv) {
     else if (a === '--user' || a === '-u') args.user = argv[++i];
 
     else if (a === '--env' || a === '-e') args.envFile = argv[++i];
+
+    else if (a === '--stats' || a === '--stats-path') args.statsPath = argv[++i];
 
   }
 
@@ -624,22 +723,34 @@ function substitute(value, ctx) {
 
 
 
-function getPinCodeFromEnvTxt() {
-
-  const envFile = path.resolve(process.cwd(), 'env.txt');
-
-  if (!fs.existsSync(envFile)) return null;
-
-  for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
-
-    const [k, v] = line.split('=');
-
-    if (k?.trim() === 'PINCODE') return v?.trim();
-
+function applyEnvToProcess(env) {
+  if (!env || typeof env !== 'object') return;
+  // Подставляем значения из env.txt в process.env для ${env:...} в сценариях.
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || value === null) continue;
+    process.env[String(key)] = String(value);
   }
+}
 
-  return null;
+function getPinCodeFromEnv(userType) {
+  try {
+    const env = loadEnv(undefined, { useCache: true, userType });
+    return env.PINCODE ?? null;
+  } catch {
+    return null;
+  }
+}
 
+function normalizeUserTypeValue(value) {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  return trimmed ? trimmed : null;
+}
+
+function resolveUserTypeFromObject(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const raw = obj.UserType ?? obj.userType ?? obj.user_type ?? null;
+  return normalizeUserTypeValue(raw);
 }
 
 function stripInternalMetaFields(value) {
@@ -806,105 +917,99 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
   if (args.envFile) process.env.AUTO_ENV_FILE = args.envFile;
 
+  const scenFile = path.isAbsolute(args.file)
+    ? args.file
+    : path.resolve(process.cwd(), args.file);
 
+  if (!fs.existsSync(scenFile)) {
+    throw new Error(`???? ???????? ?? ??????: ${scenFile}`);
+  }
+
+  const raw = YAML.parse(fs.readFileSync(scenFile, 'utf8'));
+  const scenarioUserTypeRaw = resolveUserTypeFromObject(raw);
+  const cliUserRaw = normalizeUserTypeValue(args.user);
+  const envUserRaw = normalizeUserTypeValue(process.env.AUTO_USER_TYPE);
+  const scenarioUserType = scenarioUserTypeRaw || cliUserRaw || envUserRaw || null;
+
+  // UserType из сценария всегда приоритетнее --user.
+  if (scenarioUserType) process.env.AUTO_USER_TYPE = String(scenarioUserType).trim();
+
+  const envVars = loadEnv(undefined, { useCache: false, userType: scenarioUserType || undefined }) || {};
+  applyEnvToProcess(envVars);
+  const userKey = resolveUserKey(envVars, { userType: scenarioUserType || undefined });
+  process.env.AUTO_USER_KEY = userKey;
 
   const logger = createLogger({});
+  const sessionCache = new Map();
 
-  // Всегда обновляем токен, чтобы избежать устаревшей сессии.
-  const login = await runnerLogin({ forceRefresh: true });
+  // Основная сессия сценария (по UserType сценария) создаётся один раз.
+  const login = await runnerLogin({ forceRefresh: !catalogRunFromEnv });
+  sessionCache.set(userKey || 'common', { ...login, userKey, userType: scenarioUserType });
+  let sessionToken = login.sessionToken;
 
-  const sessionToken = login.sessionToken;
+  const resolveStepSession = async (stepUserType) => {
+    const normalizedStepUserType = normalizeUserTypeValue(stepUserType);
+    if (normalizedStepUserType) {
+      process.env.AUTO_USER_TYPE = String(normalizedStepUserType).trim();
+    } else {
+      delete process.env.AUTO_USER_TYPE;
+    }
+    // AUTO_USER_KEY не меняем: артефакты и отчёты остаются у пользователя сценария.
 
-
+    const stepEnvVars =
+      loadEnv(undefined, { useCache: true, userType: normalizedStepUserType || undefined }) || {};
+    applyEnvToProcess(stepEnvVars);
+    const stepUserKey = resolveUserKey(stepEnvVars, { userType: normalizedStepUserType || undefined });
+    const cacheKey = stepUserKey || 'common';
+    let stepSession = sessionCache.get(cacheKey);
+    if (!stepSession) {
+      // Кэшируем сессии по пользователям, чтобы не логиниться на каждом шаге.
+      const newLogin = await runnerLogin({ forceRefresh: !catalogRunFromEnv });
+      stepSession = { ...newLogin, userKey: stepUserKey, userType: normalizedStepUserType };
+      sessionCache.set(cacheKey, stepSession);
+    }
+    return { session: stepSession, env: stepEnvVars, userKey: stepUserKey, userType: normalizedStepUserType };
+  };
 
   await loadControllers();
 
-
-
-  const scenFile = path.isAbsolute(args.file)
-
-    ? args.file
-
-    : path.resolve(process.cwd(), args.file);
-
-
-
-  if (!fs.existsSync(scenFile)) {
-
-    throw new Error(`╨д╨░╨╣╨╗ ╨╜╨╡ ╨╜╨░╨╣╨┤╨╡╨╜: ${scenFile}`);
-
-  }
-
-
-
-  const raw = YAML.parse(fs.readFileSync(scenFile, 'utf8'));
-
   const scen = normalizeScenario(raw);
-
   const scenName = scen.scenario || path.basename(scenFile, '.yaml');
-
   const scenarioNameSafe =
-
     sanitizeSegment(scen.scenario || scenName || 'scenario', 'scenario');
 
-
-
-  const userArtifactsKey = (args.user || 'user').trim() || 'user';
-
+  const userArtifactsKey = userKey || (args.user || 'user').trim() || 'user';
   const artifactsDir = resolveFromRepo(
-
     'artifacts',
-
     'users',
-
     userArtifactsKey,
-
     'controllerRuns',
-
     `${scenName}_${new Date().toISOString().replace(/[:.]/g, '-')}`
-
   );
-
   fs.mkdirSync(artifactsDir, { recursive: true });
 
-
-
   const initialVars =
-
     scen.variables && typeof scen.variables === 'object'
-
       ? JSON.parse(JSON.stringify(scen.variables))
-
       : {};
-
   const ctx = { sessionToken, vars: { ...initialVars } };
-
   ctx.vars.sessionToken = sessionToken;
 
-
-
-  const envVars = loadEnv(undefined, { useCache: true }) || {};
-
   const envLoginEmail = envVars.LOGIN_EMAIL || envVars.login_email;
-
-
-
-  const cliUser = (args.user || '').trim() || null;
-
+  // ??? ??????? ?????????? email ?? env, ????? ????? ????????? ? USER_*.
   const userScopeForReports =
-    cliUser ||
+    envLoginEmail ||
     login.loginResponse?.User?.Email ||
     login.loginResponse?.Email ||
     login.loginResponse?.UserName ||
-    envLoginEmail ||
-    process.env.AUTO_USER_KEY ||
+    userKey ||
     'session';
 
+  setAllureUserScope(userScopeForReports);
   const sanitizedUserScopeValue = sanitizeUserScopeValue(userScopeForReports);
 
-
-
   const runStartedAt = Date.now();
+  const statsFileTarget = args.statsPath || null;
 
   const htmlReportEntries = [];
 
@@ -968,6 +1073,14 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       continue;
     }
 
+    const stepUserTypeRaw = resolveUserTypeFromObject(step);
+    const stepUserType = stepUserTypeRaw || scenarioUserType || null;
+    // Переключаем пользователя для шага (если указан), сессия берётся из кэша.
+    const stepContext = await resolveStepSession(stepUserType);
+    sessionToken = stepContext.session.sessionToken;
+    ctx.sessionToken = sessionToken;
+    ctx.vars.sessionToken = sessionToken;
+
     const ep = await getEndpointById(step.use);
     if (!ep) throw new Error(`Endpoint ?? ??????: ${step.use}`);
 
@@ -977,7 +1090,46 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       ? foreachPlan.items.map((item, index) => ({ item, index }))
       : [{ item: null, index: 0 }];
 
+    // Если foreach пуст — фиксируем skipped, чтобы статистика была корректной.
     if (foreachPlan && iterationEntries.length === 0) {
+      const orderIndex = ++stepCounter;
+      const skipTitleSource = step.title || stepName;
+      const formattedSkipTitle = formatStepTitle(skipTitleSource);
+      const skipTitleText = formattedSkipTitle.text || skipTitleSource;
+      const skipTitleHtml = formattedSkipTitle.html || skipTitleText;
+      const skipReason = 'Шаг пропущен: foreach пуст.';
+      logger.warn(`[skip] ${stepName} пропущен: foreach пуст`);
+      htmlReportEntries.push({
+        order: orderIndex,
+        title: skipTitleText,
+        titleHtml: skipTitleHtml,
+        endpoint: step.use || stepName,
+        status: 'skipped',
+        startedAtIso: null,
+        durationMs: 0,
+        request: null,
+        response: null,
+        errorMessage: skipReason,
+        downloadFile: null,
+        skipReason: skipReason,
+      });
+      if (step.title) {
+        writeTestResult(
+          {
+            name: `[${String(orderIndex).padStart(3, '0')}] ${skipTitleText}`,
+            fullName: `${scen.scenario} / ${skipTitleText}`,
+            status: 'skipped',
+            labels: [
+              { name: 'suite', value: scen.scenario },
+              { name: 'subSuite', value: scen.scenario },
+              { name: 'ep', value: step.use || stepName },
+            ],
+            description: 'Шаг пропущен: foreach пуст.',
+            attachments: [],
+          },
+          { startedAt: Date.now(), durationMs: 0 }
+        );
+      }
       ctx.vars[varName] = [];
       continue;
     }
@@ -1045,7 +1197,7 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       const pinResolved =
         Object.prototype.hasOwnProperty.call(payload, 'PinCode') && hasMeaningfulValue(payload.PinCode);
       if (!shouldSkipPin && !pinResolved) {
-        const pinFromEnv = getPinCodeFromEnvTxt() ?? '';
+        const pinFromEnv = getPinCodeFromEnv(stepUserType) ?? '';
         if (pinFromEnv !== '') {
           payload.PinCode = pinFromEnv;
         }
@@ -1113,36 +1265,62 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         payload.__meta = meta;
         metaApplied = true;
       };
-      if (canAttachMeta && step.responseFile) {
-        const rfCfg =
-          typeof step.responseFile === 'object' && step.responseFile !== null
-            ? step.responseFile
-            : {};
-        const desiredResponseType =
-          rfCfg.responseType || (rfCfg.encoding === 'binary' ? 'arraybuffer' : null);
-        if (desiredResponseType) {
+      const attachMeta = () => {
+        if (canAttachMeta && step.responseFile) {
+          const rfCfg =
+            typeof step.responseFile === 'object' && step.responseFile !== null
+              ? step.responseFile
+              : {};
+          const desiredResponseType =
+            rfCfg.responseType || (rfCfg.encoding === 'binary' ? 'arraybuffer' : null);
+          if (desiredResponseType) {
+            applyMeta(meta => {
+              meta.responseType = meta.responseType || desiredResponseType;
+            });
+          }
+        }
+        if (timeoutLimit) {
           applyMeta(meta => {
-            meta.responseType = meta.responseType || desiredResponseType;
+            meta.timeoutMs = timeoutLimit;
           });
         }
-      }
-      if (timeoutLimit) {
-        applyMeta(meta => {
-          meta.timeoutMs = timeoutLimit;
-        });
-      }
+      };
 
+      attachMeta();
       try {
         result = await ep.execute(payload);
       } catch (err) {
         error = err;
-      } finally {
-        if (metaApplied && payload && typeof payload === 'object') {
-          delete payload.__meta;
+      }
+
+      const isTokenInvalidError = err => {
+        const message = String(err?.message || '').toLowerCase();
+        return message.includes('tokeninvaliderror');
+      };
+      if (error && injectedFields.has('Token') && isTokenInvalidError(error)) {
+        // Refresh session once on TokenInvalidError to keep long steps running.
+        try {
+          logger.warn(`[auth-refresh] ${iterationStepName}: refreshing session token`);
+          const refreshed = await runnerLogin({ forceRefresh: true });
+          const cacheKey = stepContext.userKey || 'common';
+          sessionCache.set(cacheKey, { ...refreshed, userKey: stepContext.userKey, userType: stepUserType });
+          sessionToken = refreshed.sessionToken;
+          ctx.sessionToken = sessionToken;
+          ctx.vars.sessionToken = sessionToken;
+          payload.Token = sessionToken;
+          attachMeta();
+          result = await ep.execute(payload);
+          error = null;
+        } catch (refreshErr) {
+          error = refreshErr;
         }
-        if (payload && typeof payload === 'object') {
-          stripInternalMetaFields(payload);
-        }
+      }
+
+      if (metaApplied && payload && typeof payload === 'object') {
+        delete payload.__meta;
+      }
+      if (payload && typeof payload === 'object') {
+        stripInternalMetaFields(payload);
       }
 
       const durationMs = Date.now() - started;
@@ -1234,7 +1412,11 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
           const expectedMatch = step.expect?.matched;
           const requireMatch = step.requireMatch ?? expectedMatch === undefined;
           if (expectedMatch === true && !matchedValue) {
-            error = new Error('Ожидалось, что запрос найдёт сущность, но этого не произошло.');
+            // Позволяем сценариям задавать своё сообщение при отсутствии match.
+            const customMessage = step.expect?.matchedErrorMessage || step.expect?.matchedMessage;
+            error = new Error(
+              customMessage || 'Ожидалось, что запрос найдёт сущность, но этого не произошло.'
+            );
           } else if (expectedMatch === false && matchedValue) {
             error = new Error('Ожидалось отсутствие совпадения, однако оно произошло.');
           } else if (expectedMatch === undefined && requireMatch && !matchedValue) {
@@ -1379,6 +1561,8 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
   const runFinishedAt = Date.now();
 
   let htmlReportPath = null;
+  let statsReportPath = null;
+  let statsFilePath = null;
 
   try {
 
@@ -1404,6 +1588,71 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
     logger.warn(`[report] Не удалось сохранить HTML-отчёт: ${reportError.message}`);
 
+  }
+
+  if (statsFileTarget) {
+    try {
+      const scenarioSummary = summarizeScenarioEntries(htmlReportEntries);
+      const scenarioDurationMs = Math.max(1, runFinishedAt - runStartedAt);
+      const scenarioFileRel = path.relative(repoRoot, scenFile).replace(/\\/g, '/');
+      const scenarioName = scen.scenario || scenName;
+      const scenarioStatus = scenarioSummary.status;
+      const scenarioExitCode = (scenarioStatus === 'failed' || scenarioStatus === 'broken') ? 1 : 0;
+
+      // Передаём путь к детальному HTML-отчёту для сводной статистики каталога.
+      statsFilePath = writeScenarioStatsFile(statsFileTarget, {
+        name: scenarioName,
+        file: scenarioFileRel,
+        startedAt: runStartedAt,
+        finishedAt: runFinishedAt,
+        durationMs: scenarioDurationMs,
+        status: scenarioStatus,
+        exitCode: scenarioExitCode,
+        htmlReportPath: htmlReportPath || null,
+      });
+      if (statsFilePath) {
+        logger.info(`[report] Scenario stats file: ${statsFilePath}`);
+      }
+    } catch (statsFileError) {
+      logger.warn(`[report] Не удалось записать stats файл сценария: ${statsFileError.message}`);
+    }
+  }
+
+  if (!catalogRunFromEnv) {
+    try {
+      const scenarioSummary = summarizeScenarioEntries(htmlReportEntries);
+      const scenarioDurationMs = Math.max(1, runFinishedAt - runStartedAt);
+      const scenarioFileRel = path.relative(repoRoot, scenFile).replace(/\\/g, '/');
+      const scenarioStatus = scenarioSummary.status;
+      const scenarioExitCode = (scenarioStatus === 'failed' || scenarioStatus === 'broken') ? 1 : 0;
+
+      // Формируем сводный отчет по сценариям за одну сессию.
+      statsReportPath = saveScenarioStatisticsReport({
+        sessionName: scenName,
+        runs: [
+          {
+            name: scenName,
+            file: scenarioFileRel,
+            startedAt: runStartedAt,
+            finishedAt: runFinishedAt,
+            durationMs: scenarioDurationMs,
+            status: scenarioStatus,
+            exitCode: scenarioExitCode,
+            // Ссылка на детальный HTML-отчёт на странице статистики сценариев.
+            htmlReportPath: htmlReportPath || null,
+          },
+        ],
+        startedAt: runStartedAt,
+        finishedAt: runFinishedAt,
+        userScope: userScopeForReports,
+        sourceLabel: scenarioFileRel,
+      });
+      if (statsReportPath) {
+        logger.info(`[report] Scenario statistics saved: ${statsReportPath}`);
+      }
+    } catch (statsError) {
+      logger.warn(`[report] Не удалось сохранить статистику сценариев: ${statsError.message}`);
+    }
   }
 
 

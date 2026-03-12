@@ -1,5 +1,6 @@
 # Проверка всех методов WalletBackupController, включая негативный RestoreWallet.
 scenario: WalletBackupEndpoints
+UserType: root  # Запуск от root
 variables:
   initialBackupEnabled: null
 steps:
@@ -9,34 +10,38 @@ steps:
     use: WalletBackupController.getSettings
     saveAs: WalletBackup_Settings
     request:
+      skipPinCode: true
       endpoint: /GetSettings
       body: {}
-
-  WalletBackup_SetSettingsEnable:
-    title: WalletBackup.SetSettingsEnable
-    type: endpoint
-    use: WalletBackupController.setSettings
-    request:
-      endpoint: /SetSettings
-      body:
-        EnableBackup: true
-    saveAs: WalletBackup_SettingEnabled
 
   WalletBackup_SetSettingsDisable:
     title: WalletBackup.SetSettingsDisable
     type: endpoint
     use: WalletBackupController.setSettings
     request:
+      skipPinCode: true
       endpoint: /SetSettings
       body:
         EnableBackup: false
     saveAs: WalletBackup_SettingDisabled
+
+  WalletBackup_SetSettingsEnable:
+    title: WalletBackup.SetSettingsEnable
+    type: endpoint
+    use: WalletBackupController.setSettings
+    request:
+      skipPinCode: true
+      endpoint: /SetSettings
+      body:
+        EnableBackup: true
+    saveAs: WalletBackup_SettingEnabled
 
   WalletBackup_GetStorageAuthUrl:
     title: WalletBackup.GetStorageAuthUrl
     type: endpoint
     use: WalletBackupController.getStorageAuthUrl
     request:
+      skipPinCode: true
       endpoint: /GetStorageAuthUrl
       body: {}
 
@@ -45,35 +50,39 @@ steps:
     type: endpoint
     use: WalletBackupController.getLastBackupInfo
     request:
+      skipPinCode: true
       endpoint: /GetLastBackupInfo
       body: {}
 
-  WalletBackup_RestoreWalletInvalid:
-    title: WalletBackup.RestoreWalletInvalid
+  WalletBackup_RestoreWallet:
+    title: WalletBackup.RestoreWallet
     type: endpoint
     use: WalletBackupController.restoreWallet
     request:
       endpoint: /RestoreWallet
       body:
-        PinCode: "invalid-pin"
+        File:
+          path: "Precondition/walletbackup.dat"
+        RootKey:
+          path: "${env:KEY_PATH}"
+        PinCode: "${env:PINCODE}"
         Token: "{{sessionToken}}"
-    expect:
-      errorContains: ["Backup file", "Root admin key", "The File field is required"]
-    continueOnError: true
 
   WalletBackup_CancelRestoreWallet:
     title: WalletBackup.CancelRestoreWallet
     type: endpoint
     use: WalletBackupController.cancelRestoreWallet
     request:
+      skipPinCode: true
       endpoint: /CancelRestoreWallet
       body: {}
+  dependencies: [WalletBackup_RestoreWallet]
 
 execution_order:
   - WalletBackup_GetSettings
-  - WalletBackup_SetSettingsEnable
   - WalletBackup_SetSettingsDisable
+  - WalletBackup_SetSettingsEnable
   - WalletBackup_GetStorageAuthUrl
   - WalletBackup_GetLastBackupInfo
-  - WalletBackup_RestoreWalletInvalid
+  - WalletBackup_RestoreWallet
   - WalletBackup_CancelRestoreWallet

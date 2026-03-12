@@ -1,0 +1,52 @@
+# Сценарий покрывает эндпоинты CountryController.
+scenario: CountryEndpoints
+UserType: root
+
+variables:
+  countryUpdateBatch: null
+  countryOriginalCountries: null
+  # Можно задавать число, список или строку через запятую (например: [1, 2, 3] или "1, 2, 3").
+  countryToggleId: 1, 2, 3
+
+steps:
+  # Шаг 1: получаем список стран.
+  Country_GetAll:
+    title: Country.GetAll
+    type: endpoint
+    use: CountryController.getAll
+    saveAs: Country_GetAll
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  # Шаг 2: меняем значение IsBlocked для выбранной страны.
+  Country_Update_Toggle:
+    title: Country.Update (toggle IsBlocked)
+    type: endpoint
+    use: CountryController.update
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: обновляем только выбранные страны, чтобы не зацепить "blocked by default".
+        Countries: "{{ (() => { const list = Country_GetAll?.Countries || []; ensure(list.length, 'Не получили список стран для Country.Update.'); const rawIds = Array.isArray(countryToggleId) ? countryToggleId : String(countryToggleId).split(',').map(x => x.trim()).filter(Boolean).map(Number); const ids = rawIds.filter(n => Number.isFinite(n)); ensure(ids.length, 'Не заданы корректные ID для обновления.'); const targets = list.filter(c => ids.includes(c.Id)); ensure(targets.length === ids.length, 'Не нашли все страны для обновления. Ожидаемые ID: ' + ids.join(', ')); const original = targets.map(c => ({ Id: c.Id, IsBlocked: c.IsBlocked })); countryOriginalCountries = original; const updated = targets.map(c => ({ Id: c.Id, IsBlocked: !c.IsBlocked })); countryUpdateBatch = updated; return updated; })() }}"
+    dependencies: [Country_GetAll]
+
+  # Шаг 3: возвращаем страны в исходное состояние.
+  Country_Update_Restore:
+    title: Country.Update (restore)
+    type: endpoint
+    use: CountryController.update
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: отправляем сохранённые исходные флаги IsBlocked.
+        Countries: "{{ (() => { const original = countryOriginalCountries || []; ensure(original.length, 'Не сохранили исходный список стран для восстановления.'); return original; })() }}"
+    dependencies: [Country_Update_Toggle]
+
+execution_order:
+  - Country_GetAll
+  - Country_Update_Toggle
+  - Country_Update_Restore

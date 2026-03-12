@@ -1,0 +1,431 @@
+scenario: Withdrawal manual lifecycle
+UserType: user1  # Запуск от user1
+
+variables:
+  preferredCurrencySymbol: null
+  preferredMerchantId: null
+  manualCurrencySymbol: null
+  manualCurrencyId: null
+  manualMerchantIds: null
+  manualMerchantId: null
+  manualCurrencyCandidates: null
+  manualSourceAddress: null
+  manualSourceAddressId: null
+  manualSourceUnspentBalance: null
+  manualDestinationAddress: null
+  # Сумма вывода задаётся пользователем; по умолчанию 3.
+  manualAmount: 3
+  # Уровень безопасности для сценария.
+  manualSafetyLevel: 1
+  # Префикс комментария для идентификации сценария в транзакциях.
+  manualCommentPrefix: "Withdrawal manual lifecycle"
+  manualComment: null
+  manualCommissionType: null
+  manualWithdrawalStrategyId: null
+  manualPrepareId: null
+  manualCompletionRetryAttempts: 20
+  manualCompletionRetryDelayMs: 60000
+  manualRequireFinalStatus: true
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют для ручного вывода
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+  Merchant_GetList:
+    title: Получаем список мерчантов (GUI)
+    type: endpoint
+    use: MerchantController.get
+    saveAs: Merchant_GetList
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 50
+        Search: ""
+        SortField: "Id"
+        SortDirection: "ASC"
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Merchant_GetList]
+
+  Address_GetUnspentAddresses:
+    title: Получаем unspent адреса по всем валютам и мерчантам
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_GetUnspentAddresses
+    # Комментарий: дальше выберем адрес с unspent > 0, поэтому match может быть пустым для отдельных валют.
+    requireMatch: false
+    foreach:
+      items: "{{ (manualCurrencyCandidates = manualCurrencyCandidates || (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var symbols = []; var i = 0; for (; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol) symbols.push(c.Symbol); } ensure(symbols.length, 'Не удалось выбрать валюты для поиска unspent-адресов.'); return symbols; })(), manualCurrencyCandidates) }}"
+      itemVar: currencySymbol
+      indexVar: currencyIndex
+      labelTemplate: "{{ currencySymbol }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "getUnspentAddresses"
+        listPath: "UnspentAddresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Комментарий: используем всех активных мерчантов, чтобы не зависеть от одного кошелька.
+          MerchantIds: "{{ (manualMerchantIds = manualMerchantIds || (function(){ var list = Merchant_ListWallets?.Merchants || []; var ids = []; var i = 0; for (; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), ensure(manualMerchantIds && manualMerchantIds.length, 'Не удалось собрать список мерчантов.'), manualMerchantIds) }}"
+          Currency: "{{ currencySymbol }}"
+          IsGasStation: false
+        match:
+          IsGasStation: false
+          UnspentBalance:
+            $gt: 0
+        # Комментарий: выбираем лучший unspent-адрес по балансу.
+        selectBest: true
+        sortBy:
+          - field: UnspentBalance
+            direction: DESC
+            mode: number
+          - field: RiskScore
+            direction: ASC
+            mode: number
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_ListWallets]
+
+  Address_SelectBestUnspent:
+    title: Выбираем валюту, мерчанта и адрес с доступным unspent
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Address_SelectBestUnspent
+    request:
+      body:
+        # Комментарий: если задана preferredCurrencySymbol/manualCurrencySymbol, пытаемся взять её, иначе берём максимум unspent.
+        Selection: "{{ (function(){ var symbols = manualCurrencyCandidates || []; var results = Address_GetUnspentAddresses || []; var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var preferred = manualCurrencySymbol || preferredCurrencySymbol || null; var best = null; var preferredBest = null; function currencyIdBySymbol(sym){ for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === sym) return c.Id; } return null; } for (var i = 0; i < symbols.length; i += 1) { var res = results[i]; var item = res?.MatchedItem; if (!item || !item.Address) continue; var bal = Number(item.UnspentBalance ?? item.Balance ?? 0); if (!isFinite(bal) || bal <= 0) continue; var sym = symbols[i]; var currencyId = currencyIdBySymbol(sym); if (currencyId === undefined || currencyId === null) continue; var mid = item.MerchantId; if (mid === undefined || mid === null) continue; var candidate = { currencySymbol: sym, currencyId: currencyId, merchantId: mid, address: item.Address, addressId: item.Id, unspentBalance: bal }; if (!best || bal > best.unspentBalance) best = candidate; if (preferred && sym === preferred && (!preferredBest || bal > preferredBest.unspentBalance)) preferredBest = candidate; } var chosen = preferredBest || best; ensure(chosen, 'Не удалось найти unspent-адреса с положительным балансом.'); manualCurrencySymbol = chosen.currencySymbol; manualCurrencyId = chosen.currencyId; manualMerchantId = chosen.merchantId; manualSourceAddress = chosen.address; manualSourceAddressId = chosen.addressId; manualSourceUnspentBalance = chosen.unspentBalance; return chosen; })() }}"
+    dependencies: [Address_GetUnspentAddresses]
+
+  Merchant_GetSelected:
+    title: Получаем мерчанта-отправителя по выбранному unspent
+    type: endpoint
+    use: MerchantController.getMerchant
+    saveAs: Merchant_GetSelected
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ (ensure(manualMerchantId = manualMerchantId || preferredMerchantId, 'Не удалось выбрать мерчанта для ручного вывода.'), manualCurrencyId = manualCurrencyId || (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var i = 0; for (; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === manualCurrencySymbol) return c.Id; } return null; })(), ensure(manualCurrencyId, 'Не удалось определить CurrencyId.'), manualMerchantId) }}"
+    dependencies: [Address_SelectBestUnspent]
+
+  Address_AddressesView:
+    title: Открываем список адресов по мерчанту и валюте
+    type: endpoint
+    use: AddressController.addressesView
+    saveAs: Address_AddressesView
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        MerchantIds:
+          - "{{ manualMerchantId }}"
+        CurrencyIds:
+          - "{{ manualCurrencyId }}"
+        IsArchiveMerchant: false
+        Page: 1
+        Count: 50
+        Search: ""
+        SortDirection: "ASC"
+        Filters: []
+    dependencies: [Merchant_GetSelected]
+
+  Address_SelectSource:
+    title: Выбираем адрес отправителя (unspent/баланс)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ manualMerchantId }}"
+          CurrencyIds:
+            - "{{ manualCurrencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        # Комментарий: если адрес уже выбран по unspent, ищем его; иначе берём любой с балансом.
+        match: "{{ (function(){ var base = { IsGasStation: false, IsOnQuarantine: false, isActivated: true }; if (manualSourceAddress) { base.Address = manualSourceAddress; return base; } base.Balance = { $ne: 0 }; return base; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Address_AddressesView]
+
+  Address_SelectDestination:
+    title: Выбираем адрес получателя на другом мерчанте
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ manualMerchantIds }}"
+          CurrencyIds:
+            - "{{ manualCurrencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          MerchantId:
+            $ne: "{{ manualMerchantId }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Address_SelectSource]
+
+  Currency_GetQuotes:
+    title: Получаем актуальные котировки
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      skipPinCode: true
+      body:
+    dependencies: [Address_SelectDestination]
+
+  Network_GetInfo:
+    title: Получаем данные сети
+    type: endpoint
+    use: NetworkController.getInfo
+    saveAs: Network_GetInfo
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetQuotes]
+
+  Currency_GetCommissionsSettings:
+    title: Получаем настройки комиссий по валюте
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Currencies:
+          - "{{ manualCurrencySymbol }}"
+    dependencies: [Currency_GetQuotes]
+
+  Withdrawal_GetStrategies:
+    title: Выбираем стратегию вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+  Withdrawal_Calculate:
+    title: Рассчитываем параметры ручного вывода (SafetyLevel 1)
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ (manualWithdrawalStrategyId = manualWithdrawalStrategyId || Withdrawal_GetStrategies?.DefaultStrategyId || 1, manualWithdrawalStrategyId) }}"
+        CurrencySymbol: "{{ manualCurrencySymbol }}"
+        MerchantIds:
+          - "{{ manualMerchantId }}"
+        Addresses:
+          - "{{ (ensure(manualSourceAddress = manualSourceAddress || Address_SelectSource?.MatchedItem?.Address, 'Не найден адрес отправителя.'), manualSourceAddressId = manualSourceAddressId || Address_SelectSource?.MatchedItem?.Id, manualSourceAddress) }}"
+        DestinationAddress: "{{ (ensure(manualDestinationAddress = manualDestinationAddress || Address_SelectDestination?.MatchedItem?.Address, 'Не найден адрес получателя.'), manualDestinationAddress) }}"
+        RiskLevels: [0, 4, 1, 2, 3]
+        # Комментарий: сумма задаётся пользователем, по умолчанию 3; при нехватке баланса ограничиваем доступным unspent.
+        Amount: "{{ (ensure(manualAmount = (function(){ var item = Address_SelectSource?.MatchedItem; var bal = Number(manualSourceUnspentBalance ?? item?.UnspentBalance ?? item?.Balance ?? 0); if (!isFinite(bal) || bal <= 0) return null; var raw = Number(manualAmount ?? 3); if (!isFinite(raw) || raw <= 0) raw = 3; var amount = raw > bal ? bal : raw; var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var decimals = 8; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === manualCurrencySymbol) { decimals = Number(c.Decimal ?? 8); break; } } if (!isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; amount = Number(amount.toFixed(decimals)); if (!(amount > 0)) return null; return amount; })(), 'Не удалось рассчитать сумму вывода.'), manualAmount) }}"
+    dependencies: [Withdrawal_GetStrategies]
+
+  Withdrawal_Prepare:
+    title: Подготавливаем вывод (SafetyLevel 1)
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Выбираем доступный тип комиссии по настройкам валюты.
+        CommissionType: "{{ (manualCommissionType = (manualCommissionType !== null && manualCommissionType !== undefined ? manualCommissionType : (function(){ var list = Currency_GetCommissionsSettings?.CurrencyCommissions || []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry) continue; var symbol = entry.CurrencySymbol || entry.Symbol; if (symbol && symbol !== manualCurrencySymbol) continue; if (entry.IsDefault) return entry.CommissionType; } for (i = 0; i < list.length; i += 1) { var item = list[i]; if (!item) continue; var sym = item.CurrencySymbol || item.Symbol; if (sym && sym !== manualCurrencySymbol) continue; if (item.IsAvailable) return item.CommissionType; } for (i = 0; i < list.length; i += 1) { var fallback = list[i]; if (!fallback) continue; var fsym = fallback.CurrencySymbol || fallback.Symbol; if (fsym && fsym !== manualCurrencySymbol) continue; if (fallback.CommissionType !== undefined && fallback.CommissionType !== null) return fallback.CommissionType; } return null; })()), manualCommissionType) }}"
+        SafetyLevel: "{{ manualSafetyLevel }}"
+        WithdrawalStrategy: "{{ manualWithdrawalStrategyId }}"
+        CurrencySymbol: "{{ manualCurrencySymbol }}"
+        MerchantIds:
+          - "{{ manualMerchantId }}"
+        Addresses:
+          - "{{ manualSourceAddress }}"
+        DestinationAddress: "{{ manualDestinationAddress }}"
+        RiskLevels: [0, 4, 1, 2, 3]
+        Amount: "{{ manualAmount }}"
+        # Комментарий: добавляем метку сценария для поиска созданной транзакции.
+        Comment: "{{ (manualComment = manualComment || (function(){ var now = new Date(); var stamp = now.toISOString(); var prefix = manualCommentPrefix || 'Withdrawal manual lifecycle'; var safetyLevel = Number(manualSafetyLevel ?? 1); if (!isFinite(safetyLevel) || safetyLevel <= 0) safetyLevel = 1; var strategyId = manualWithdrawalStrategyId || 1; var comm = manualCommissionType; if (comm === null || comm === undefined || comm === '') { var list = Currency_GetCommissionsSettings?.CurrencyCommissions || []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry) continue; var symbol = entry.CurrencySymbol || entry.Symbol; if (symbol && symbol !== manualCurrencySymbol) continue; if (entry.IsDefault) { comm = entry.CommissionType; break; } } if (comm === null || comm === undefined || comm === '') { for (i = 0; i < list.length; i += 1) { var item = list[i]; if (!item) continue; var sym = item.CurrencySymbol || item.Symbol; if (sym && sym !== manualCurrencySymbol) continue; if (item.IsAvailable) { comm = item.CommissionType; break; } } } } var typeToLabel = { 1: 'Fast', 2: 'Medium', 3: 'Slow', 4: 'Gas', 5: 'Energy', 6: 'Blockchain', 7: 'ExternalGas' }; var commLabel = (typeof comm === 'number' && typeToLabel[comm]) ? typeToLabel[comm] : comm; if (commLabel === null || commLabel === undefined || commLabel === '') commLabel = 'n/a'; var raw = stamp + '|' + manualCurrencySymbol + '|' + safetyLevel + '|' + strategyId + '|' + commLabel + '|' + manualMerchantId; var hash = 0; for (i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); return '[' + prefix + ' | ' + manualCurrencySymbol + ' | Уровень безопасности ' + safetyLevel + ' | Комиссия ' + commLabel + ' | Стратегия ' + strategyId + ' | UID ' + uid + ' | TS ' + stamp + ']'; })()) }}"
+    dependencies: [Withdrawal_Calculate]
+
+  Currency_GetQuotes_After:
+    title: Обновляем котировки перед подтверждением
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes_After
+    request:
+      skipPinCode: true
+      body:
+    dependencies: [Withdrawal_Prepare]
+
+  Withdrawal_Confirm:
+    title: Подтверждаем ручной вывод (SafetyLevel 1)
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_Confirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ (ensure(manualPrepareId = manualPrepareId || Withdrawal_Prepare?.WithdrawalId, 'Не получили Id подготовленного вывода.'), manualPrepareId) }}"
+        SafetyLevel: "{{ manualSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Currency_GetQuotes_After]
+
+  Transaction_InProcess:
+    title: Проверяем транзакцию в обработке со статусом WaitingConfirmation
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_InProcess
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactionsInProcess"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() }}"
+          ToDate: "{{ new Date().toISOString() }}"
+          Page: 1
+          Count: 20
+          SortField: "Date"
+          SortDirection: "DESC"
+        match:
+          MerchantId: "{{ manualMerchantId }}"
+          Cryptocurrency: "{{ manualCurrencySymbol }}"
+          DestinationAddress: "{{ manualDestinationAddress }}"
+          Status: 5
+        startPage: 1
+        pageSize: 20
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: 5
+        retryDelayMs: 5000
+    expect:
+      matched: true
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_FinalStatus:
+    title: Проверяем финальный статус транзакции (Completed/Failed)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FinalStatus
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() }}"
+          ToDate: "{{ new Date().toISOString() }}"
+          Page: 1
+          Count: 20
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filters:
+            - Type: 3
+              Column: "Status"
+              Items: [2, 3]
+          Filter:
+            SpecName: "&"
+        match:
+          MerchantId: "{{ manualMerchantId }}"
+          Cryptocurrency: "{{ manualCurrencySymbol }}"
+          DestinationAddress: "{{ manualDestinationAddress }}"
+          Status:
+            $in: [2, 3]
+        startPage: 1
+        pageSize: 20
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ manualCompletionRetryAttempts }}"
+        retryDelayMs: "{{ manualCompletionRetryDelayMs }}"
+    requireMatch: "{{ manualRequireFinalStatus }}"
+    dependencies: [Transaction_InProcess]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_GetList
+  - Merchant_ListWallets
+  - Address_GetUnspentAddresses
+  - Address_SelectBestUnspent
+  - Merchant_GetSelected
+  - Address_AddressesView
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Currency_GetQuotes
+# - Network_GetInfo
+  - Currency_GetCommissionsSettings
+  - Withdrawal_GetStrategies
+  - Withdrawal_Calculate
+  - Withdrawal_Prepare
+  - Currency_GetQuotes_After
+  - Withdrawal_Confirm
+  - Transaction_InProcess
+ # - Transaction_FinalStatus

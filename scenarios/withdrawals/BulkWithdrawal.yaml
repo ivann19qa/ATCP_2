@@ -1,0 +1,325 @@
+scenario: BulkWithdrawal
+UserType: user1  # Запуск от user1
+
+variables:
+  bulkFilePath: "Precondition/3 adresses TRX - Test1First to Mass.xlsx"
+  bulkMerchantName: "First"
+  bulkFileRows:
+    - Merchant: "First"
+      DestinationAddress: "TGVC5CgGtMXhfCxgEvZFomeSShFa6Weaqo"
+      CryptoCurrency: "TRX"
+      Amount: 1
+    - Merchant: "First"
+      DestinationAddress: "TZ6b64GSpqQQSa2zwjsvCRRJ3SGFTq9HGD"
+      CryptoCurrency: "TRX"
+      Amount: 0.01
+    - Merchant: "First"
+      DestinationAddress: "TXRu4j7WktXrEPfQBkZ1aUTDd8zNkRa5sm"
+      CryptoCurrency: "TRX"
+      Amount: 3
+  bulkSafetyLevel: 1
+  bulkWithdrawalStrategy: 1
+  bulkFileId: null
+  bulkPrepareId: null
+  bulkStartTime: null
+  bulkUidPrefix: null
+  bulkRequestWithdrawals: null
+  bulkWithdrawalItems: null
+  bulkTxIdTargets: null
+  bulkInProcessStatuses: [1, 4, 5, 7, 8, 9]
+  bulkTxIdStatuses: [1, 2, 4, 5, 7, 8, 9]
+  bulkFailedStatuses: [3, 6, 10]
+  bulkActiveStatuses: [1, 4, 5, 7, 8, 9, 3, 6, 10, 2]
+  bulkStatusRetryAttempts: 60
+  bulkStatusRetryDelayMs: 5000
+  bulkTxIdRetryAttempts: 120
+  bulkTxIdRetryDelayMs: 5000
+  bulkCompletionRetryAttempts: 120
+  bulkCompletionRetryDelayMs: 5000
+  bulkFinalTypes: [1]
+  bulkRequireFinalStatus: true
+
+steps:
+  Bulk_SetStartTime:
+    title: Фиксируем время старта bulk-вывода
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Bulk_SetStartTime
+    request:
+      body:
+        bulkStartTime: "{{ (bulkStartTime = bulkStartTime || new Date().toISOString(), bulkStartTime) }}"
+        bulkUidPrefix: "{{ (bulkUidPrefix = bulkUidPrefix || ('BulkWithdrawal_' + Date.now()), bulkUidPrefix) }}"
+
+  Merchant_GetWallets:
+    title: Проверяем кошельки мерчанта через Merchant/Get
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_GetWallets
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Search: "{{ bulkMerchantName }}"
+          Page: 1
+          Count: 50
+        match:
+          Name: "{{ bulkMerchantName }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+    dependencies: [Bulk_SetStartTime]
+
+  Files_UploadBulkFile:
+    title: Загружаем файл для bulk-вывода
+    type: endpoint
+    use: FilesController.upload
+    saveAs: Files_UploadBulkFile
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        File:
+          path: "{{ bulkFilePath }}"
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    dependencies: [Merchant_GetWallets]
+
+  Withdrawal_BulkPrepare:
+    title: Готовим mass-вывод
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawalPrepare
+    saveAs: Withdrawal_BulkPrepare
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalType: 0
+        # ImportFromFile: send FilesId + Withdrawals for API validation.
+        WithdrawalStrategy: "{{ bulkWithdrawalStrategy }}"
+        # Добавляем уникальные комментарии, чтобы позже искать транзакции в отчетах.
+        Withdrawals: "{{ (function(){ var rows = bulkFileRows || []; var out = []; var uid = bulkUidPrefix || ('BulkWithdrawal_' + Date.now()); bulkUidPrefix = uid; for (var i = 0; i < rows.length; i += 1) { var r = rows[i] || {}; var entry = { Merchant: r.Merchant, DestinationAddress: r.DestinationAddress, CryptoCurrency: r.CryptoCurrency || r.Currency || r.Symbol, Amount: r.Amount }; if (r.ExternalId !== undefined && r.ExternalId !== null && r.ExternalId !== '') entry.ExternalId = r.ExternalId; else entry.ExternalId = i + 1; var tag = uid + '_' + (i + 1); var comment = r.Comment; if (comment === undefined || comment === null || comment === '') comment = tag; else comment = comment + ' | ' + tag; entry.Comment = comment; out.push(entry); } ensure(out.length > 0, 'No withdrawals built from bulkFileRows.'); bulkRequestWithdrawals = out; return out; })() }}"
+        FilesId:
+          - "{{ ensure(bulkFileId = bulkFileId || Files_UploadBulkFile?.Id, 'Не получили Id загруженного файла для bulk-вывода.') }}"
+        SafetyLevel: "{{ bulkSafetyLevel }}"
+        CurrencyCommissions:
+          - Symbol: "TRX"
+            CommissionType: "Blockchain"
+        Comment: "Bulk withdrawal from file"
+    dependencies: [Files_UploadBulkFile]
+
+  Currency_GetQuotes:
+    title: Получаем котировки
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      skipPinCode: true
+      body:
+    dependencies: [Withdrawal_BulkPrepare]
+
+  Withdrawal_BulkConfirm:
+    title: Подтверждаем mass-вывод
+    type: endpoint
+    use: WithdrawalController.bulkWithdrawal
+    saveAs: Withdrawal_BulkConfirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Ids:
+          - "{{ (function(){ var id = bulkPrepareId || Withdrawal_BulkPrepare?.Id || (Withdrawal_BulkPrepare?.Ids || [])[0]; var itemId = (Withdrawal_BulkPrepare?.Withdrawals || [])[0]?.BulkInfoContainerId; if (!id && itemId) id = itemId; id = Number(id); ensure(!Number.isNaN(id) && id !== 0, 'No valid bulk prepare Id.'); bulkPrepareId = id; return id; })() }}"
+    dependencies: [Currency_GetQuotes]
+
+  Transaction_Created:
+    title: Проверяем наличие созданных транзакций по уникальным ключам
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Created
+    requireMatch: true
+    foreach:
+      items: "{{ (bulkWithdrawalItems = bulkWithdrawalItems || bulkRequestWithdrawals || ((Withdrawal_BulkPrepare?.Withdrawals || []).length ? Withdrawal_BulkPrepare.Withdrawals : (bulkFileRows || [])), bulkWithdrawalItems) }}"
+      itemVar: bulkItem
+      indexVar: bulkIndex
+      label: "{{ bulkItem?.DestinationAddress || ('row_' + (bulkIndex + 1)) }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ bulkItem?.Comment || bulkItem?.DestinationAddress }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match: "{{ (function(){ var match = { DestinationAddress: bulkItem?.DestinationAddress, Cryptocurrency: bulkItem?.CryptoCurrency || bulkItem?.Currency || bulkItem?.Symbol, Type: 2, OrderType: { $in: ['BulkWithdrawal', 'Manual', 6, '6'] } }; if (bulkItem?.Comment) match.Comment = { $contains: bulkItem.Comment }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ bulkStatusRetryAttempts }}"
+        retryDelayMs: "{{ bulkStatusRetryDelayMs }}"
+    dependencies: [Withdrawal_BulkConfirm]
+
+  Transaction_StatusCheck:
+    title: Проверяем статусы транзакций (в работе или failed)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_StatusCheck
+    requireMatch: true
+    foreach:
+      items: "{{ bulkWithdrawalItems || bulkRequestWithdrawals || bulkFileRows || [] }}"
+      itemVar: bulkItem
+      indexVar: bulkIndex
+      label: "{{ bulkItem?.DestinationAddress || ('row_' + (bulkIndex + 1)) }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ bulkItem?.Comment || bulkItem?.DestinationAddress }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match: "{{ (function(){ var match = { DestinationAddress: bulkItem?.DestinationAddress, Cryptocurrency: bulkItem?.CryptoCurrency || bulkItem?.Currency || bulkItem?.Symbol, Type: 2, OrderType: { $in: ['BulkWithdrawal', 'Manual', 6, '6'] }, Status: bulkActiveStatuses }; if (bulkItem?.Comment) match.Comment = { $contains: bulkItem.Comment }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ bulkStatusRetryAttempts }}"
+        retryDelayMs: "{{ bulkStatusRetryDelayMs }}"
+    dependencies: [Transaction_Created]
+
+  Transaction_WaitForTxId:
+    title: Ожидаем TxId для транзакций в работе
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_WaitForTxId
+    foreach:
+      items: "{{ (bulkTxIdTargets = (function(){ var items = bulkWithdrawalItems || bulkRequestWithdrawals || bulkFileRows || []; var statuses = Transaction_StatusCheck || []; var failed = bulkFailedStatuses || []; var out = []; for (var i = 0; i < items.length; i += 1) { var st = statuses[i]?.MatchedItem?.Status; if (failed.indexOf(st) !== -1) continue; out.push({ index: i, item: items[i] }); } return out; })(), bulkTxIdTargets) }}"
+      itemVar: bulkTxTarget
+      indexVar: bulkTxIndex
+      allowEmpty: true
+      label: "{{ bulkTxTarget?.item?.DestinationAddress || 'нет записей' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ bulkTxTarget?.item?.Comment || bulkTxTarget?.item?.DestinationAddress }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match: "{{ (function(){ var item = bulkTxTarget?.item; var match = { DestinationAddress: item?.DestinationAddress, Cryptocurrency: item?.CryptoCurrency || item?.Currency || item?.Symbol, Type: 2, OrderType: { $in: ['BulkWithdrawal', 'Manual', 6, '6'] }, Status: bulkTxIdStatuses, TxId: { $ne: null } }; if (item?.Comment) match.Comment = { $contains: item.Comment }; return match; })() }}"
+        retryAttempts: "{{ bulkTxIdRetryAttempts }}"
+        retryDelayMs: "{{ bulkTxIdRetryDelayMs }}"
+    dependencies: [Transaction_StatusCheck]
+
+  Transaction_Completed:
+    title: Проверяем статусы транзакций (успешно обработаны)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Completed
+    foreach:
+      items: "{{ bulkTxIdTargets || [] }}"
+      itemVar: bulkTxTarget
+      indexVar: bulkTxIndex
+      allowEmpty: true
+      label: "{{ bulkTxTarget?.item?.DestinationAddress || 'нет записей' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ getByPath(Transaction_WaitForTxId[bulkTxIndex], 'MatchedItem.TxId') }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ bulkTxTarget?.item?.CryptoCurrency || bulkTxTarget?.item?.Currency || bulkTxTarget?.item?.Symbol }}"
+          Type: 2
+          OrderType:
+            $in: ["BulkWithdrawal", "Manual", 6, "6"]
+          Status: 2
+          TxId: "{{ getByPath(Transaction_WaitForTxId[bulkTxIndex], 'MatchedItem.TxId') }}"
+        retryAttempts: "{{ bulkCompletionRetryAttempts }}"
+        retryDelayMs: "{{ bulkCompletionRetryDelayMs }}"
+    requireMatch: "{{ bulkRequireFinalStatus }}"
+    dependencies: [Transaction_WaitForTxId]
+
+  Transaction_FinalDeposit:
+    title: Проверяем итоговое финальное поступление на адрес получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FinalDeposit
+    foreach:
+      items: "{{ (bulkWithdrawalItems = bulkWithdrawalItems || bulkRequestWithdrawals || ((Withdrawal_BulkPrepare?.Withdrawals || []).length ? Withdrawal_BulkPrepare.Withdrawals : (bulkFileRows || [])), bulkWithdrawalItems) }}"
+      itemVar: bulkItem
+      indexVar: bulkTxIndex
+      label: "{{ bulkItem?.DestinationAddress || 'нет записей' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ (function(){ var dest = bulkItem?.DestinationAddress; var symbol = bulkItem?.CryptoCurrency || bulkItem?.Currency || bulkItem?.Symbol; var list = Transaction_WaitForTxId || []; for (var i = 0; i < list.length; i += 1) { var item = list[i]?.MatchedItem; if (!item) continue; if (dest && item.DestinationAddress === dest && (!symbol || item.Cryptocurrency === symbol)) { return item.TxId || dest; } } return dest; })() }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match: "{{ (function(){ var dest = bulkItem?.DestinationAddress; var symbol = bulkItem?.CryptoCurrency || bulkItem?.Currency || bulkItem?.Symbol; var txId = null; var list = Transaction_WaitForTxId || []; for (var i = 0; i < list.length; i += 1) { var item = list[i]?.MatchedItem; if (!item) continue; if (dest && item.DestinationAddress === dest && (!symbol || item.Cryptocurrency === symbol)) { txId = item.TxId; break; } } var match = { Status: 2, Type: bulkFinalTypes, OrderType: { $in: ['ExternalDeposit', 1, '1'] } }; if (symbol) match.Cryptocurrency = symbol; if (dest) match.DestinationAddress = dest; if (txId) match.TxId = txId; return match; })() }}"
+        retryAttempts: "{{ bulkCompletionRetryAttempts }}"
+        retryDelayMs: "{{ bulkCompletionRetryDelayMs }}"
+    requireMatch: "{{ bulkRequireFinalStatus }}"
+    dependencies: [Transaction_Completed]
+
+execution_order:
+  - Bulk_SetStartTime
+  - Merchant_GetWallets
+  - Files_UploadBulkFile
+  - Withdrawal_BulkPrepare
+  - Currency_GetQuotes
+  - Withdrawal_BulkConfirm
+  - Transaction_Created
+  - Transaction_StatusCheck
+  - Transaction_WaitForTxId
+  - Transaction_Completed
+  - Transaction_FinalDeposit

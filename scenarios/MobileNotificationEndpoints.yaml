@@ -1,5 +1,6 @@
 # Сценарий покрытия всех эндпоинтов MobileNotificationController.
 scenario: MobileNotificationEndpoints
+UserType: user1  # Запуск от user1
 variables:
   createdNotificationId: null
 
@@ -11,6 +12,7 @@ steps:
     use: AdminController.getSelf
     saveAs: Admin_CurrentSelf
     request:
+      skipPinCode: true
       endpoint: /Self
       body: {}
 

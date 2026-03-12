@@ -1,0 +1,206 @@
+# Сценарий покрывает root-операции AdminController (CRUD пользователей).
+scenario: AdminEndpoints_Root
+UserType: root  # Запуск от root
+
+variables:
+  createdUserId: null
+  createdUserEmail: null
+  createdUserName: null
+  updatedUserName: null
+  permissionIds: null
+  permissionPresetId: null
+  permissionPresetName: null
+  merchantIds: null
+  allowRootTwoFaReset: true
+
+steps:
+  # Шаг 1: Получаем полный список прав.
+  Permission_GetAll:
+    title: Permission.GetAllPermissions
+    type: endpoint
+    use: PermissionController.getAllPermissions
+    saveAs: Permission_GetAll
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+
+  # Шаг 2: Получаем пресеты прав.
+  Permission_GetPresets:
+    title: Permission.GetPermissionPresets
+    type: endpoint
+    use: PermissionController.getPermissionPresets
+    saveAs: Permission_GetPresets
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Permission_GetAll]
+
+  # Шаг 3: Выбираем PermissionIds для создания пользователя.
+  Permission_SelectForCreate:
+    title: Permission.SelectForCreate
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Permission_Selected
+    request:
+      body:
+        # Комментарий: берём пресет, пересекаем с общим списком прав.
+        PermissionIds: "{{ (function(){ var all = (Permission_GetAll?.Permissions || []).map(function(p){ return p?.Id; }).filter(function(id){ return id; }); var presets = Permission_GetPresets?.PermissionPresets || []; var preset = presets[0] || null; permissionPresetId = permissionPresetId || preset?.Id || null; permissionPresetName = permissionPresetName || preset?.Name || null; var presetIds = (preset?.Permissions || []).filter(function(id){ return id; }); var selected = presetIds.length ? presetIds.filter(function(id){ return all.includes(id); }) : all; ensure(selected.length, 'Не удалось определить PermissionIds из Permission/GetAllPermissions и Permission/GetPermissionPresets'); permissionIds = selected; return selected; })() }}"
+    dependencies: [Permission_GetPresets]
+
+  # Шаг 4: Получаем список активных мерчантов.
+  Merchant_ListActive:
+    title: Merchant.ListActive
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_ListActive
+    requireMatch: false
+    request:
+      body:
+        controller: "MerchantController"
+        method: "list"
+        listPath: "Merchants"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          IsArchive: false
+        pageSize: 50
+        maxPages: 10
+    dependencies: [Permission_SelectForCreate]
+
+  # Шаг 5: Выбираем MerchantIds для создания пользователя.
+  Merchant_SelectForCreate:
+    title: Merchant.SelectForCreate
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Merchant_Selected
+    request:
+      body:
+        # Комментарий: берём Id всех активных мерчантов.
+        MerchantIds: "{{ (function(){ var list = (Merchant_ListActive?.Items || []).map(function(m){ return m?.Id; }).filter(function(id){ return id; }); ensure(list.length, 'Не удалось получить MerchantIds из Merchant.ListActive'); merchantIds = list; return list; })() }}"
+    dependencies: [Merchant_ListActive]
+
+  # Шаг 6: Создаём нового пользователя для CRUD-проверок.
+  Admin_CreateUser:
+    title: Admin.Create
+    type: endpoint
+    use: AdminController.create
+    saveAs: Admin_CreateUser
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Email: "{{ (createdUserEmail = createdUserEmail || ('auto.admin.' + Date.now() + '@example.com'), createdUserEmail) }}"
+        # Комментарий: имя без спецсимволов, только буквы и цифры.
+        Name: "{{ (createdUserName = createdUserName || ('AutoAdminUser' + Date.now()), createdUserName) }}"
+        MerchantIds: "{{ merchantIds }}"
+        IsReviewWithdrawal: false
+        Password: ""
+        PermissionIds: "{{ permissionIds }}"
+    dependencies: [Permission_SelectForCreate, Merchant_SelectForCreate]
+
+  # Шаг 7: Редактируем созданного пользователя.
+  Admin_EditUser:
+    title: Admin.Edit
+    type: endpoint
+    use: AdminController.edit
+    saveAs: Admin_EditUser
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ createdUserId = createdUserId || ensure(Admin_CreateUser?.Id, 'Не удалось получить Id созданного пользователя') }}"
+        Email: "{{ createdUserEmail }}"
+        # Комментарий: имя без спецсимволов, только буквы и цифры.
+        Name: "{{ (updatedUserName = updatedUserName || (createdUserName + 'Updated'), updatedUserName) }}"
+        MerchantIds: "{{ merchantIds }}"
+        IsReviewWithdrawal: false
+        PermissionIds: "{{ permissionIds }}"
+    dependencies: [Admin_CreateUser]
+
+  # Шаг 8: Устанавливаем состояние пользователя (оставляем Active).
+  Admin_SetState:
+    title: Admin.SetState
+    type: endpoint
+    use: AdminController.setState
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        UserId: "{{ createdUserId }}"
+        NewState: 1
+    dependencies: [Admin_EditUser]
+
+  # Шаг 9: Сбрасываем данные пользователя.
+  Admin_ResetUser:
+    title: Admin.Reset
+    type: endpoint
+    use: AdminController.reset
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ createdUserId }}"
+        ResetUserData: true
+        ResetUserTwoFA: true
+        ResetUserDevice: true
+    dependencies: [Admin_SetState]
+
+  # Шаг 10: Проверяем, что пользователь находится в списке (поиск по email).
+  Admin_ListUsers:
+    title: Admin.ListUsers
+    type: endpoint
+    use: AdminController.listUsers
+    saveAs: Admin_ListUsers
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+        Search: "{{ createdUserEmail }}"
+    dependencies: [Admin_ResetUser]
+
+  # Шаг 11: Удаляем созданного пользователя.
+  Admin_DeleteUser:
+    title: Admin.Delete
+    type: endpoint
+    use: AdminController.delete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ createdUserId }}"
+    dependencies: [Admin_ResetUser]
+
+  # Шаг 12: Сбрасываем root 2FA (выполняется только при allowRootTwoFaReset=true).
+  Admin_ResetRootTwoFA:
+    title: Admin.ResetRootTwoFA
+    type: endpoint
+    use: AdminController.resetRootTwoFA
+    continueOnError: true
+    foreach:
+      items: "{{ allowRootTwoFaReset ? [1] : [] }}"
+      itemVar: rootTwoFaFlag
+      label: "root-2fa-reset"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+    dependencies: [Admin_DeleteUser]
+
+execution_order:
+  - Permission_GetAll
+  - Permission_GetPresets
+  - Permission_SelectForCreate
+  - Merchant_ListActive
+  - Merchant_SelectForCreate
+  - Admin_CreateUser
+  - Admin_EditUser
+  - Admin_SetState
+  - Admin_ResetUser
+  - Admin_ListUsers
+  - Admin_DeleteUser
+  - Admin_ResetRootTwoFA

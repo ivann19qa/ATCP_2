@@ -59,23 +59,21 @@ export class WalletBackupController extends BaseController {
     }
 
     /**
-     * Restores the wallet from a backup (POST /WalletBackup/RestoreWallet).
-     * NOTE: Swagger indicates that this method accepts multipart/form-data (files).
-     * 'this.post()' may need modification for correct file handling.
-     * @param {object} payload - Object with PinCode and Token. Requires Backup file and Root admin key file.
-     * @returns {object} API response.
-     */
+    * Восстанавливает кошелёк из бэкапа (POST /WalletBackup/RestoreWallet).
+    * Примечание: Swagger указывает, что метод принимает multipart/form-data (файлы).
+    * @param {object} payload - Объект с File, RootKey, PinCode и Token.
+    * @returns {object} Ответ API.
+    */
     async restoreWallet(payload) {
-        if (!payload?.PinCode || !payload.Token) {
-            throw new Error('PinCode and Token are required. Backup file and Root admin key file are also required.');
+        if (!payload?.File || !payload?.RootKey || !payload?.PinCode || !payload?.Token) {
+            throw new Error('File, RootKey, PinCode and Token are required.');
         }
 
-        const result = await this.post('RestoreWallet', payload); 
-        
+        // Отправляем multipart/form-data, чтобы файлы ушли как бинарные поля.
+        const result = await this.postForm('RestoreWallet', payload);
         this.saveArtifact('restoreWallet', result, 'start');
         return result;
     }
-
     /**
      * Cancels the wallet restoration process (POST /WalletBackup/CancelRestoreWallet).
      * @returns {object} API response.

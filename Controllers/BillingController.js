@@ -121,6 +121,34 @@ class BillingController extends BaseController {
         this.saveArtifact('getTopUpInvoice', result, 'auto');
         return result;
     }
+
+    /**
+     * AUTO-GENERATED (POST /Billing/GetOrderOverview)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async getOrderOverview(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('GetOrderOverview', payload);
+        this.saveArtifact('getOrderOverview', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Download client invoices in excel file. (POST /Billing/GetOrderOverviewExport)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async getOrderOverviewExport(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('GetOrderOverviewExport', payload);
+        this.saveArtifact('getOrderOverviewExport', result, 'auto');
+        return result;
+    }
 }
 
 export default new BillingController();

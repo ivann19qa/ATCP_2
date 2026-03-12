@@ -1,4 +1,5 @@
 scenario: Billing lifecycle
+UserType: user1  # Запуск от user1
 
 variables:
   preferredMerchantId: null
@@ -25,15 +26,15 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
+      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
-
   Merchant_ListWallets:
     title: Загружаем список активных мерчантов
     type: endpoint
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -45,6 +46,7 @@ steps:
     use: MerchantController.getBalanceByMerchants
     saveAs: Merchant_GetBalanceByMerchants
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Search: ""
@@ -66,20 +68,18 @@ steps:
         method: "getAddresses"
         listPath: "Addresses"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
-          MerchantIds: "{{ [ (ensure((billingSelection = billingSelection || (() => { const toNumber = value => { const num = Number(value); return Number.isFinite(num) ? num : null; }; const preferredId = toNumber(preferredMerchantId); const merchants = Merchant_ListWallets?.Merchants || []; const balances = Merchant_GetBalanceByMerchants?.Items || []; const currencies = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; const allowed = balances.map(item => { const meta = merchants.find(m => m.Id === item.MerchantId); if (!meta || meta.IsProxy || meta.IsArchive) return null; const availableCurrencies = Object.entries(item.BalanceByCurrencies || {}).map(([symbol, amount]) => ({ symbol, amount: Number(amount) || 0 })).filter(({ symbol, amount }) => amount > 0 && symbol !== 'Credits' && currencies.some(c => c.Symbol === symbol)); if (!availableCurrencies.length) return null; return { item, meta, availableCurrencies }; }).filter(Boolean); if (!allowed.length) throw new Error('No merchant with positive balance is available.'); const selected = preferredId ? (allowed.find(entry => entry.item.MerchantId === preferredId) || allowed[0]) : allowed[0]; const currencyEntry = selected.availableCurrencies[0]; const currencyDetails = currencies.find(c => c.Symbol === currencyEntry.symbol); if (!currencyDetails?.Id) throw new Error('Unable to resolve currency for billing.'); return { merchantId: selected.item.MerchantId, merchantName: selected.meta.Name || ('Merchant #' + selected.item.MerchantId), currencySymbol: currencyDetails.Symbol, currencyId: currencyDetails.Id }; })()), 'Failed to determine active merchant for billing.'), billingMerchantId = billingSelection.merchantId, billingMerchantName = billingSelection.merchantName, billingCurrencySymbol = billingSelection.currencySymbol, billingCurrencyId = billingSelection.currencyId, billingSelection.merchantId) ] }}"
-          CurrencyIds: "{{ [ensure(billingCurrencyId, 'Failed to resolve currency for address lookup.')] }}"
-          IsArchiveMerchant: false
           Page: 1
           Count: 50
           SortField: "BalanceUSD"
           SortDirection: "DESC"
         match:
-          MerchantId: "{{ billingMerchantId }}"
-          CurrencySymbol: "{{ billingCurrencySymbol }}"
           IsGasStation: false
           IsOnQuarantine: false
           isActivated: true
+          Balance:
+            $gt: 0
         startPage: 1
         pageSize: 50
         maxPages: 10
@@ -88,15 +88,26 @@ steps:
       matched: true
     dependencies: [Merchant_GetBalanceByMerchants, Currency_GetPaymentCurrencies]
 
+  Billing_SelectFundingDetails:
+    title: Фиксируем мерчанта и валюту по адресу пополнения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Billing_SelectFundingDetails
+    request:
+      body:
+        SelectedAddress: "{{ (function(){ var addr = Address_SelectFundingAddress?.MatchedItem; ensure(addr, 'No funding address with positive balance was found.'); billingSourceAddress = addr; billingSourceAddressId = addr.Id; billingMerchantId = addr.MerchantId; billingCurrencySymbol = addr.CurrencySymbol; billingCurrencyId = addr.CurrencyId; return addr; })() }}"
+    dependencies: [Billing_SelectFundingDetails]
+
   Billing_GetTariff:
     title: Читаем текущий тариф биллинга
     type: endpoint
     use: BillingController.getTariff
     saveAs: Billing_GetTariff
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-    dependencies: [Address_SelectFundingAddress]
+    dependencies: [Billing_SelectFundingDetails]
 
   Billing_GetBalance:
     title: Проверяем баланс биллинга
@@ -104,6 +115,7 @@ steps:
     use: BillingController.getBalance
     saveAs: Billing_GetBalance
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Billing_GetTariff]
@@ -114,6 +126,7 @@ steps:
     use: BillingController.getInvoices
     saveAs: Billing_GetInvoices
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         FromDate: "{{ billingInvoicePeriodStart = billingInvoicePeriodStart || (new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()) }}"
@@ -123,12 +136,54 @@ steps:
         Filters: []
     dependencies: [Billing_GetBalance]
 
+  # Шаг: читаем обзор заказов биллинга.
+  Billing_GetOrderOverview:
+    title: Получаем обзор заказов биллинга
+    type: endpoint
+    use: BillingController.getOrderOverview
+    saveAs: Billing_GetOrderOverview
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: используем тот же период, что и для инвойсов.
+        FromDate: "{{ billingInvoicePeriodStart }}"
+        ToDate: "{{ billingInvoicePeriodEnd }}"
+        Page: 1
+        Count: 50
+        SortDirection: "DESC"
+    dependencies: [Billing_GetInvoices]
+
+  # Шаг: экспортируем обзор заказов биллинга.
+  Billing_GetOrderOverviewExport:
+    title: Экспортируем обзор заказов биллинга
+    type: endpoint
+    use: BillingController.getOrderOverviewExport
+    saveAs: Billing_GetOrderOverviewExport
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: тот же период, формат xlsx.
+        FromDate: "{{ billingInvoicePeriodStart }}"
+        ToDate: "{{ billingInvoicePeriodEnd }}"
+        Format: "xlsx"
+    responseFile:
+      name: "{order}_billing_order_overview_{datetime}.xlsx"
+      encoding: binary
+      responseType: arraybuffer
+    skipOnTimeout:
+      enabled: true
+      reason: "Пропускаем экспорт — шаг превышает лимит ожидания из settings.json"
+    dependencies: [Billing_GetOrderOverview]
+
   Billing_GetBillingTransactionsExport:
     title: Готовим экспорт транзакций биллинга
     type: endpoint
     use: BillingController.getBillingTransactionsExport
     saveAs: Billing_GetBillingTransactionsExport
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         FromDate: "{{ billingInvoicePeriodStart }}"
@@ -145,6 +200,7 @@ steps:
     use: BillingController.getAmlTariffPackages
     saveAs: Billing_GetAmlPackagesBefore
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Billing_GetBillingTransactionsExport]
@@ -155,6 +211,7 @@ steps:
     use: BillingController.listAmlPackages
     saveAs: Billing_ListAmlPackages
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Billing_GetAmlPackagesBefore]
@@ -165,10 +222,11 @@ steps:
     use: BillingController.getPaymentAddress
     saveAs: Billing_GetPaymentAddress
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Currency: "{{ billingCurrencySymbol }}"
-    dependencies: [Address_SelectFundingAddress]
+    dependencies: [Billing_SelectFundingDetails]
 
   Billing_GetTopUpInvoice:
     title: Возвращает PDF-инвойс для заказа пополнения по заданным параметрам
@@ -176,6 +234,7 @@ steps:
     use: BillingController.getTopUpInvoice
     saveAs: Billing_GetTopUpInvoice
     request:
+      skipPinCode: true
       body:
         CurrencyId: "{{ ensure(billingCurrencyId, 'Currency id is required for invoice.') }}"
         Address: "{{ (ensure(billingSourceAddress = billingSourceAddress || (() => { const entries = Address_SelectFundingAddress?.Items || []; return entries.find(addr => Number(addr?.BalanceUSD || 0) > 0 && !addr?.IsGasStation && !addr?.IsHidden && addr?.CurrencySymbol === billingCurrencySymbol && addr?.isActivated === true && !addr?.IsOnQuarantine); })(), 'No funding address with positive balance was found.'), billingSourceAddressId = billingSourceAddress.Id, billingCurrencyId = billingSourceAddress.CurrencyId || billingCurrencyId, billingSourceAddress.Address) }}"
@@ -206,6 +265,7 @@ steps:
         method: "getAmlTariffPackages"
         listPath: "Data"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
         match:
           Name: "{{ billingPurchasedPackageName }}"
@@ -225,9 +285,12 @@ execution_order:
   - Merchant_ListWallets
   - Merchant_GetBalanceByMerchants
   - Address_SelectFundingAddress
+  - Billing_SelectFundingDetails
   - Billing_GetTariff
   - Billing_GetBalance
   - Billing_GetInvoices
+  - Billing_GetOrderOverview
+  - Billing_GetOrderOverviewExport
   - Billing_GetBillingTransactionsExport
   - Billing_GetAmlPackagesBefore
   - Billing_ListAmlPackages

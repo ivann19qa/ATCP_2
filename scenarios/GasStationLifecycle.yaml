@@ -1,4 +1,5 @@
-﻿scenario: Gas station lifecycle
+scenario: Gas station lifecycle
+UserType: user1  # Запуск от user1
 
 variables:
   gasStationMerchantName: null
@@ -22,9 +23,8 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
+      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
-
   Merchant_CreateTest:
     title: "Подготовка: создаём тестового мерчанта для газовых станций"
     type: endpoint
@@ -98,6 +98,23 @@ steps:
       matched: true
     dependencies: [GasStation_Create]
 
+  # Шаг: прямой вызов /GasStation/Get для покрытия эндпоинта.
+  GasStation_GetList:
+    title: "Читаем список газовых станций через GasStationController.get"
+    type: endpoint
+    use: GasStationController.get
+    saveAs: GasStation_GetList
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 50
+        Search: "{{ gasStationName }}"
+        SortField: "Created"
+        SortDirection: "DESC"
+    dependencies: [GasStation_VerifyList]
+
   GasStation_Edit:
     title: "Обновляем название созданной газовой станции"
     type: endpoint
@@ -108,7 +125,7 @@ steps:
         Token: "{{sessionToken}}"
         Id: "{{ gasStationId }}"
         Name: "{{ gasStationName = gasStationName + '_updated' }}"
-    dependencies: [GasStation_VerifyList]
+    dependencies: [GasStation_GetList]
 
   GasStation_Deactivate:
     title: "Отключаем станцию через /GasStation/Activation"
@@ -336,6 +353,7 @@ execution_order:
   - Merchant_CreateTest
   - GasStation_Create
   - GasStation_VerifyList
+  - GasStation_GetList
   - GasStation_Edit
   - GasStation_Deactivate
   - GasStation_Activate

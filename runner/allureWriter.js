@@ -1,16 +1,18 @@
-import fs from 'fs';
+﻿import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { resolveFromRepo } from '../lib/common/env.js';
-import { ensureDirectory, writeText } from '../lib/common/files.js';
+import { writeText } from '../lib/common/files.js';
 import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 
 let USER_SCOPE = null;
-function sanitize(name) { return String(name || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '_') || 'user'; }
+function resolveUserScope() {
+  // Подстраховываемся AUTO_USER_KEY, если setAllureUserScope не вызывался.
+  return USER_SCOPE || process.env.AUTO_USER_KEY || null;
+}
 function resultsDir() {
-  const base = resolveFromRepo('allure-results');
-  if (USER_SCOPE) return resolveFromRepo('allure-results', sanitize(USER_SCOPE));
-  return base;
+  // Allure собираем в общий каталог, чтобы отчет был единым.
+  return resolveFromRepo('allure-results');
 }
 
 export function setAllureUserScope(user) { USER_SCOPE = user || null; }
@@ -51,6 +53,13 @@ export function writeTestResult({ name, fullName, status, labels = [], attachmen
     stop = start + 1;
   }
 
+  const resolvedUser = resolveUserScope();
+  const resolvedLabels = Array.isArray(labels) ? [...labels] : [];
+  if (resolvedUser && !resolvedLabels.some(label => label?.name === 'user')) {
+    // Добавляем пользователя для фильтрации в общем Allure-отчете.
+    resolvedLabels.push({ name: 'user', value: String(resolvedUser) });
+  }
+
   const result = {
     uuid: id,
     name,
@@ -58,7 +67,7 @@ export function writeTestResult({ name, fullName, status, labels = [], attachmen
     status: status || (error ? 'failed' : 'passed'),
     stage: 'finished',
     statusDetails: error ? { message: error.message, trace: error.stack } : undefined,
-    labels,
+    labels: resolvedLabels,
     parameters,
     description,
     attachments,

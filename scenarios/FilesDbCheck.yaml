@@ -1,0 +1,74 @@
+scenario: Files DB compare
+UserType: user1  # Zapusk ot user1
+
+variables:
+  filesPlainText: null
+  filesBase64: null
+  filesFileName: null
+  uploadedFileId: null
+
+steps:
+  Files_UploadTemp:
+    title: Upload temp file via Files/Upload
+    type: endpoint
+    use: FilesController.upload
+    saveAs: Files_UploadTemp
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        File:
+          filename: "{{ filesFileName = filesFileName || ('auto_file_' + Date.now() + '.txt') }}"
+          contentType: "text/plain"
+          encoding: "base64"
+          content: "{{ (() => { filesPlainText = filesPlainText || ('Files auto content ' + Date.now()); filesBase64 = Buffer.from(filesPlainText, 'utf8').toString('base64'); return filesBase64; })() }}"
+
+  Db_GetFileRow:
+    title: Load file row from DB by Id
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_GetFileRow
+    request:
+      body:
+        sql: "SELECT f.* FROM wallet.files AS f WHERE Id = ? ORDER BY f.Id DESC"
+        params:
+          - "{{ uploadedFileId = uploadedFileId || Files_UploadTemp?.Id }}"
+        single: true
+        limit: 1
+    dependencies: [Files_UploadTemp]
+
+  Files_ListUploaded:
+    title: Get uploaded file via Files/List
+    type: endpoint
+    use: FilesController.list
+    saveAs: Files_ListUploaded
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        RequestedIds:
+          - "{{ uploadedFileId = uploadedFileId || Files_UploadTemp?.Id }}"
+    dependencies: [Files_UploadTemp]
+
+  Files_Compare_Db:
+    title: Compare Files/List response with DB row
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Files_Compare_Db
+    expect:
+      matched: true
+    request:
+      body:
+        DbRow: "{{ Db_GetFileRow?.Single }}"
+        ApiRow: "{{ Files_ListUploaded?.Files?.[0] }}"
+        IdMatch: "{{ Db_GetFileRow?.Single?.Id == Files_ListUploaded?.Files?.[0]?.Id }}"
+        SizeMatch: "{{ (Db_GetFileRow?.Single?.Size ?? '') == (Files_ListUploaded?.Files?.[0]?.Size ?? '') }}"
+        FileNameMatch: "{{ (Db_GetFileRow?.Single?.FileName ?? '') == (Files_ListUploaded?.Files?.[0]?.FileName ?? '') }}"
+        Matched: "{{ Db_GetFileRow?.Single?.Id == Files_ListUploaded?.Files?.[0]?.Id && (Db_GetFileRow?.Single?.Size ?? '') == (Files_ListUploaded?.Files?.[0]?.Size ?? '') && (Db_GetFileRow?.Single?.FileName ?? '') == (Files_ListUploaded?.Files?.[0]?.FileName ?? '') }}"
+    dependencies: [Db_GetFileRow, Files_ListUploaded]
+
+execution_order:
+  - Files_UploadTemp
+  - Db_GetFileRow
+  - Files_ListUploaded
+  - Files_Compare_Db

@@ -5,7 +5,7 @@ import YAML from 'yaml';
 import { fileURLToPath } from 'url';
 import { createLogger } from './logger.js';
 import { loadControllers } from './controllerLoader.js';
-import { resolveFromRepo } from '../lib/common/env.js';
+import { resolveFromRepo, loadEnv, resolveUserKey } from '../lib/common/env.js';
 import { writeJson } from './artifacts.js';
 import { getEndpointById } from './endpointRegistry.js';
 import { authenticate } from '../lib/common/auth.js';
@@ -15,7 +15,7 @@ const ensureArray = x => (Array.isArray(x) ? x : (x ? [x] : []));
 const pretty = o => JSON.stringify(o, null, 2);
 
 function parseArgs(argv) {
-  const args = { file: null, user: 'user', envFile: null };
+  const args = { file: null, user: null, envFile: null };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--file' || a === '-f') { args.file = argv[++i]; continue; }
@@ -38,10 +38,25 @@ function normalizeScenario(obj) {
 
 (async () => {
   const args = parseArgs(process.argv);
-
   if (args.envFile) process.env.AUTO_ENV_FILE = args.envFile;
-  const { loadEnv } = await import('../lib/common/env.js');
-  const env = loadEnv(undefined, { useCache: false });
+  const scenFile = path.isAbsolute(args.file) ? args.file : path.resolve(process.cwd(), args.file);
+  if (!fs.existsSync(scenFile)) throw new Error(`???????? ???? ????????????: ${scenFile}`);
+
+  const raw = YAML.parse(fs.readFileSync(scenFile, 'utf8'));
+  const scen = normalizeScenario(raw);
+  const scenName = scen.scenario || path.basename(scenFile, '.yaml');
+  const scenarioUserType = raw?.UserType ?? raw?.userType ?? raw?.user_type ?? null;
+  // UserType ? ???????? ????? ????????? ??? --user.
+  const effectiveUserType =
+    scenarioUserType && String(scenarioUserType).trim()
+      ? String(scenarioUserType).trim()
+      : args.user
+      ? String(args.user).trim()
+      : null;
+  if (effectiveUserType) process.env.AUTO_USER_TYPE = effectiveUserType;
+  const env = loadEnv(undefined, { useCache: false, userType: effectiveUserType || undefined });
+  const userKey = resolveUserKey(env, { userType: effectiveUserType }) || 'common';
+  process.env.AUTO_USER_KEY = userKey;
 
   // Получаем sessionToken один раз
   const preAuth = await authenticate({ forceRefresh: false });
@@ -53,17 +68,10 @@ function normalizeScenario(obj) {
 
   await loadControllers();
 
-  const scenFile = path.isAbsolute(args.file) ? args.file : path.resolve(process.cwd(), args.file);
-  if (!fs.existsSync(scenFile)) throw new Error(`Файл не найден: ${scenFile}`);
-
-  const raw = YAML.parse(fs.readFileSync(scenFile, 'utf8'));
-  const scen = normalizeScenario(raw);
-  const scenName = scen.scenario || path.basename(scenFile, '.yaml');
-
   const artifactsDir = resolveFromRepo(
     'artifacts',
     'users',
-    args.user,
+    userKey,
     'controllerRuns',
     `${scenName}_${new Date().toISOString().replace(/[:.]/g, '-')}`
   );

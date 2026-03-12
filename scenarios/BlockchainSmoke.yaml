@@ -1,4 +1,5 @@
 scenario: Blockchain smoke
+UserType: user1  # Запуск от user1
 
 steps:
   Blockchain_GetBlockchains:
@@ -7,6 +8,7 @@ steps:
     use: BlockchainController.getBlockchains
     saveAs: Blockchain_GetBlockchains
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 

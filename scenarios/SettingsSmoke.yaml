@@ -3,26 +3,30 @@ scenario: Settings smoke
 variables:
   # Переключатели, позволяющие запускать отдельные поднаборы.
   runSecurityRead: true
-  runSecurityWrite: false
+  runSecurityWrite: true
   runTimeZonesRead: true
-  runTimeZonesWrite: false
-  runTelegramFlow: false
+  runTimeZonesWrite: true
+  runTelegramFlow: true
   runAmlRead: true
-  runAmlWrite: false
+  runAmlWrite: true
   runGeneralRead: true
-  runGeneralWrite: false
+  runGeneralWrite: true
   runApprovalRead: true
-  runApprovalWrite: false
+  runApprovalWrite: true
   runWalletApprovalRead: true
-  runWalletApprovalWrite: false
+  runWalletApprovalWrite: true
   runBillingRead: true
-  runBillingWrite: false
+  runBillingWrite: true
   # Значения, которые можно задать заранее.
-  settingsTwoFaCode: null
-  settingsTelegramChatId: "10001"
-  settingsSampleSettingName: null
+  # Код 2FA генерируется локально из ManualEntrySetupCode (см. Settings_Validate2FA).
+  settingsTelegramChatId: "-1002763178196"
+  # Параметр для чтения WalletBackupSettings через /Settings/Get.
+  settingsSampleSettingName: "WalletBackupSettings"
+  # Резерв на случай ручного задания payload для /Settings/Get.
   settingsSampleSettingPayload: null
-  settingsSelectedMerchantId: 1
+  # Включение/выключение бэкапа через WalletBackup/SetSettings.
+  settingsBackupEnabled: false
+  settingsSelectedMerchantId: null
   settingsSystemTimeZoneId: null
   settingsUserTimeZoneId: null
 
@@ -39,9 +43,9 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
+          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
-          Search: ""
         match:
           IsProxy: false
         startPage: 1
@@ -62,6 +66,7 @@ steps:
       label: "security-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -75,9 +80,10 @@ steps:
       label: "security-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-    dependencies: [Settings_GetSecuritySettings]
+    dependencies: [Settings_Validate2FA]
 
   Settings_Enable2FA:
     title: Включаем 2FA обратно
@@ -89,9 +95,10 @@ steps:
       label: "security-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-    dependencies: [Settings_Disable2FA]
+    dependencies: [Settings_GetSecuritySettings]
 
   Settings_DisableFingerPrint:
     title: Отключаем FingerPrint
@@ -103,9 +110,10 @@ steps:
       label: "security-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-    dependencies: [Settings_Enable2FA]
+    dependencies: [Settings_EnableFingerPrint]
 
   Settings_EnableFingerPrint:
     title: Включаем FingerPrint
@@ -117,9 +125,10 @@ steps:
       label: "security-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-    dependencies: [Settings_DisableFingerPrint]
+    dependencies: [Settings_Disable2FA]
 
   Settings_Generate2FA:
     title: Генерируем ключ и код для 2FA
@@ -132,9 +141,10 @@ steps:
       label: "security-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-    dependencies: [Settings_EnableFingerPrint]
+    dependencies: [Settings_Enable2FA]
 
   Settings_Validate2FA:
     title: Проверяем введённый код 2FA
@@ -146,9 +156,117 @@ steps:
       label: "security-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-        Code: "{{ ensure(settingsTwoFaCode, 'Укажите settingsTwoFaCode, чтобы подтвердить 2FA.') }}"
+        # Автогенерация TOTP по ManualEntrySetupCode без env-переменных.
+        Code: |
+          {{ (() => {
+            const resp = Array.isArray(Settings_Generate2FA) ? Settings_Generate2FA[0] : Settings_Generate2FA;
+            const secretRaw = resp?.ManualEntrySetupCode ?? resp?.manualEntrySetupCode ?? '';
+            const secret = String(secretRaw).replace(/[^A-Z2-7]/gi, '').toUpperCase();
+            if (!secret) return '';
+
+            const base32Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+            const key = [];
+            let bits = 0;
+            let value = 0;
+            for (const ch of secret) {
+              const idx = base32Alphabet.indexOf(ch);
+              if (idx < 0) continue;
+              value = (value << 5) | idx;
+              bits += 5;
+              if (bits >= 8) {
+                key.push((value >>> (bits - 8)) & 0xff);
+                bits -= 8;
+              }
+            }
+            if (!key.length) return '';
+
+            const counter = Math.floor(Date.now() / 1000 / 30);
+            const msg = [
+              0, 0, 0, 0,
+              (counter >>> 24) & 0xff,
+              (counter >>> 16) & 0xff,
+              (counter >>> 8) & 0xff,
+              counter & 0xff,
+            ];
+            const hash = hmacSha1(key, msg);
+            const offset = hash[hash.length - 1] & 0x0f;
+            const binary =
+              ((hash[offset] & 0x7f) << 24) |
+              ((hash[offset + 1] & 0xff) << 16) |
+              ((hash[offset + 2] & 0xff) << 8) |
+              (hash[offset + 3] & 0xff);
+            return String(binary % 1000000).padStart(6, '0');
+
+            function hmacSha1(keyBytes, msgBytes) {
+              const blockSize = 64;
+              let k = keyBytes.slice();
+              if (k.length > blockSize) k = sha1(k);
+              while (k.length < blockSize) k.push(0);
+              const oKey = k.map(b => b ^ 0x5c);
+              const iKey = k.map(b => b ^ 0x36);
+              const inner = sha1(iKey.concat(msgBytes));
+              return sha1(oKey.concat(inner));
+            }
+
+            function sha1(bytes) {
+              const words = [];
+              for (let i = 0; i < bytes.length; i++) {
+                words[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
+              }
+              words[bytes.length >> 2] |= 0x80 << (24 - (bytes.length % 4) * 8);
+              const bitLen = bytes.length * 8;
+              words[((bytes.length + 8) >> 6) * 16 + 15] = bitLen;
+
+              let h0 = 0x67452301;
+              let h1 = 0xefcdab89;
+              let h2 = 0x98badcfe;
+              let h3 = 0x10325476;
+              let h4 = 0xc3d2e1f0;
+
+              const w = new Array(80);
+              for (let i = 0; i < words.length; i += 16) {
+                for (let t = 0; t < 16; t++) w[t] = words[i + t] | 0;
+                for (let t = 16; t < 80; t++) {
+                  w[t] = rol(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
+                }
+                let a = h0, b = h1, c = h2, d = h3, e = h4;
+                for (let t = 0; t < 80; t++) {
+                  let f, k;
+                  if (t < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
+                  else if (t < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+                  else if (t < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+                  else { f = b ^ c ^ d; k = 0xca62c1d6; }
+                  const temp = (rol(a, 5) + f + e + k + w[t]) | 0;
+                  e = d;
+                  d = c;
+                  c = rol(b, 30) | 0;
+                  b = a;
+                  a = temp;
+                }
+                h0 = (h0 + a) | 0;
+                h1 = (h1 + b) | 0;
+                h2 = (h2 + c) | 0;
+                h3 = (h3 + d) | 0;
+                h4 = (h4 + e) | 0;
+              }
+              const out = [];
+              const hash = [h0, h1, h2, h3, h4];
+              for (let i = 0; i < hash.length; i++) {
+                out.push((hash[i] >>> 24) & 0xff);
+                out.push((hash[i] >>> 16) & 0xff);
+                out.push((hash[i] >>> 8) & 0xff);
+                out.push(hash[i] & 0xff);
+              }
+              return out;
+            }
+
+            function rol(value, bits) {
+              return ((value << bits) | (value >>> (32 - bits))) >>> 0;
+            }
+          })() }}
     dependencies: [Settings_Generate2FA]
 
   Settings_GetServerSettings:
@@ -162,6 +280,7 @@ steps:
       label: "security-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Settings_GetSecuritySettings]
@@ -177,8 +296,41 @@ steps:
       label: "timezones-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
+
+  Settings_GetTimeZoneInfo_Original:
+    title: Читаем исходную системную временную зону
+    type: endpoint
+    use: SettingsController.getTimeZoneInfo
+    saveAs: Settings_GetTimeZoneInfo_Original
+    foreach:
+      items: "{{ runTimeZonesWrite ? [1] : [] }}"
+      itemVar: tzWriteFlag
+      label: "timezones-write"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_GetTimeZones]
+
+  Settings_GetUserTimeZoneInfo_Original:
+    title: Читаем исходную временную зону пользователя
+    type: endpoint
+    use: SettingsController.getUserTimeZoneInfo
+    saveAs: Settings_GetUserTimeZoneInfo_Original
+    foreach:
+      items: "{{ runTimeZonesWrite ? [1] : [] }}"
+      itemVar: tzWriteFlag
+      label: "timezones-write"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Settings_GetTimeZoneInfo_Original]
 
   Settings_SetTimeZoneInfoId:
     title: Устанавливаем системную временную зону
@@ -190,10 +342,11 @@ steps:
       label: "timezones-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         TimeZoneInfoId: "{{ (ensure(settingsSystemTimeZoneId = settingsSystemTimeZoneId || (() => { const list = Settings_GetTimeZones?.[0]?.TimeZonesInfo || Settings_GetTimeZones?.[0]?.Items || []; const arr = Array.isArray(list) ? list : []; const entry = arr.find(tz => tz && (tz.Id || tz.TimeZoneInfoId || tz.TimeZoneId)); if (!entry) throw new Error('Не удалось определить доступную системную зону.'); return entry.Id || entry.TimeZoneInfoId || entry.TimeZoneId; })(), 'Не удалось определить TimeZoneInfoId системы.'), settingsSystemTimeZoneId) }}"
-    dependencies: [Settings_GetTimeZones]
+    dependencies: [Settings_GetTimeZones, Settings_GetTimeZoneInfo_Original]
 
   Settings_SetUserTimeZoneInfoId:
     title: Устанавливаем временную зону пользователя
@@ -205,10 +358,11 @@ steps:
       label: "timezones-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         TimeZoneInfoId: "{{ (ensure(settingsUserTimeZoneId = settingsUserTimeZoneId || settingsSystemTimeZoneId || (() => { const list = Settings_GetTimeZones?.[0]?.TimeZonesInfo || []; const arr = Array.isArray(list) ? list : []; const entry = arr.reverse().find(tz => tz && (tz.Id || tz.TimeZoneInfoId || tz.TimeZoneId)); if (!entry) throw new Error('Не удалось выбрать TimeZoneInfoId для пользователя.'); return entry.Id || entry.TimeZoneInfoId || entry.TimeZoneId; })(), 'Не удалось определить TimeZoneInfoId пользователя.'), settingsUserTimeZoneId) }}"
-    dependencies: [Settings_SetTimeZoneInfoId]
+    dependencies: [Settings_SetTimeZoneInfoId, Settings_GetUserTimeZoneInfo_Original]
 
   Settings_GetTimeZoneInfo:
     title: Читаем текущую системную временную зону
@@ -220,6 +374,7 @@ steps:
       label: "timezones-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Settings_SetUserTimeZoneInfoId]
@@ -234,6 +389,7 @@ steps:
       label: "timezones-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Settings_GetTimeZoneInfo]
@@ -248,6 +404,7 @@ steps:
       label: "telegram"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -261,6 +418,7 @@ steps:
       label: "telegram"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         ChatId: "{{ settingsTelegramChatId }}"
@@ -277,6 +435,7 @@ steps:
       label: "aml-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -290,16 +449,86 @@ steps:
       label: "aml-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
+        # Полный payload, чтобы избежать NullReference в /Settings/SetAmlSettings.
         AmlBlockchainsSettings:
           Bitcoin:
             AmlLevels:
-              Unchecked: 1
-              Low: 2
-              Medium: 3
-              High: 4
-              OutDated: 1
+              Low: 27
+              Medium: 87
+            AmlCurrenciesSettings:
+              BTC:
+                MinBalance: 0.00001
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0.0001
+          Tron:
+            AmlLevels:
+              Low: 30
+              Medium: 65
+            AmlCurrenciesSettings:
+              TRX:
+                MinBalance: 0
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0.5
+              USDT-TRC20:
+                MinBalance: 0.01
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0.01
+          Ethereum:
+            AmlLevels:
+              Low: 30
+              Medium: 59
+            AmlCurrenciesSettings:
+              ETH:
+                MinBalance: 0
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0
+              USDT-ERC20:
+                MinBalance: 0.0001
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0.0001
+              USDC-ERC20:
+                MinBalance: 0.0001
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0
+          Litecoin:
+            AmlLevels:
+              Low: 25
+              Medium: 75
+            AmlCurrenciesSettings:
+              LTC:
+                MinBalance: 0
+                CheckIncomingTransactions:
+                  IsActive: false
+                  Amount: 0
+          BSC:
+            AmlLevels:
+              Low: 25
+              Medium: 75
+            AmlCurrenciesSettings:
+              BNB:
+                MinBalance: 0.0001
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0.0001
+              USDT-BEP20:
+                MinBalance: 0.01
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0.001
+              USDC-BEP20:
+                MinBalance: 1
+                CheckIncomingTransactions:
+                  IsActive: true
+                  Amount: 0.01
     dependencies: [Settings_GetAmlSettings]
 
   Settings_GetSettingsList:
@@ -313,6 +542,7 @@ steps:
       label: "general-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body: {}
 
   Settings_GetSetting:
@@ -325,26 +555,27 @@ steps:
       label: "general-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Name: "{{ (ensure(settingsSampleSettingName = settingsSampleSettingName || (Settings_GetSettingsList?.[0]?.SettingsNames || [])[0], 'Не удалось определить имя настройки. Задайте settingsSampleSettingName.'), settingsSampleSettingName) }}"
     dependencies: [Settings_GetSettingsList]
 
   Settings_SetSetting:
-    title: Обновляем значение настройки
+    title: Обновляем настройки бэкапа (WalletBackup)
     type: endpoint
-    use: SettingsController.setSetting
+    use: WalletBackupController.setSettings
     foreach:
       items: "{{ runGeneralWrite ? [1] : [] }}"
       itemVar: generalFlag
       label: "general-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-        PinCode: "${env:PINCODE}"
-        SettingName: "{{ ensure(settingsSampleSettingName, 'Укажите settingsSampleSettingName для записи.') }}"
-        Setting: "{{ ensure(settingsSampleSettingPayload, 'Укажите settingsSampleSettingPayload.') }}"
+        # Включаем/выключаем backup без /Settings/Set.
+        EnableBackup: "{{ settingsBackupEnabled }}"
     dependencies: [Settings_GetSetting]
 
   Settings_GetApprovalSettings:
@@ -378,8 +609,8 @@ steps:
         Enabled: true
         StartTimeAllowedWithoutApproval: "00:00"
         EndTimeAllowedWithoutApproval: "23:59"
-        AmountAllowedWithoutApprovalByUsd: 0
-        CacheLifeTimeInMinutes: 5
+        AmountByUsdAllowedWithoutApproval: 0
+        CacheLifetimeInMinutes: 5
     dependencies: [Settings_GetApprovalSettings]
 
   Settings_SetWalletApprovalSettings:
@@ -413,6 +644,7 @@ steps:
       label: "wallet-approval-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ (ensure(settingsSelectedMerchantId = settingsSelectedMerchantId || Merchant_LoadActive?.MatchedItem?.Id, 'Не удалось определить MerchantId для чтения настроек approval кошелька.'), settingsSelectedMerchantId) }}"
@@ -429,6 +661,7 @@ steps:
       label: "billing-read"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -442,22 +675,164 @@ steps:
       label: "billing-write"
       allowEmpty: true
     request:
+      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         AlarmBalance: 1000
     dependencies: [Settings_GetBillingSettings]
 
+  Settings_RestoreBillingSettings:
+    title: Восстанавливаем биллинговые настройки
+    type: endpoint
+    use: SettingsController.setBillingSettings
+    foreach:
+      items: "{{ runBillingWrite ? [1] : [] }}"
+      itemVar: billingFlag
+      label: "billing-write"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        AlarmBalance: "{{ Settings_GetBillingSettings?.[0]?.AlarmBalance ?? Settings_GetBillingSettings?.AlarmBalance }}"
+    dependencies: [Settings_SetBillingSettings]
+
+  Settings_RestoreWalletApprovalSettings:
+    title: Восстанавливаем настройки approval для кошельков
+    type: endpoint
+    use: SettingsController.setWalletApprovalSettings
+    foreach:
+      items: "{{ (runWalletApprovalWrite || runWalletApprovalRead) ? [1] : [] }}"
+      itemVar: walletFlag
+      label: "wallet-approval-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        MerchantId: "{{ (ensure(settingsSelectedMerchantId = settingsSelectedMerchantId || Merchant_LoadActive?.MatchedItem?.Id, 'Не удалось определить MerchantId для восстановления настроек approval кошелька.'), settingsSelectedMerchantId) }}"
+        Enabled: "{{ Settings_GetWalletApprovalSettings?.[0]?.Setting?.Enabled ?? Settings_GetWalletApprovalSettings?.Setting?.Enabled }}"
+        StartTimeAllowedWithoutApproval: "{{ Settings_GetWalletApprovalSettings?.[0]?.Setting?.StartTimeAllowedWithoutApproval ?? Settings_GetWalletApprovalSettings?.Setting?.StartTimeAllowedWithoutApproval }}"
+        EndTimeAllowedWithoutApproval: "{{ Settings_GetWalletApprovalSettings?.[0]?.Setting?.EndTimeAllowedWithoutApproval ?? Settings_GetWalletApprovalSettings?.Setting?.EndTimeAllowedWithoutApproval }}"
+        AmountByUsdAllowedWithoutApproval: "{{ Settings_GetWalletApprovalSettings?.[0]?.Setting?.AmountByUsdAllowedWithoutApproval ?? Settings_GetWalletApprovalSettings?.Setting?.AmountByUsdAllowedWithoutApproval }}"
+    dependencies: [Settings_GetWalletApprovalSettings]
+
+  Settings_RestoreApprovalSettings:
+    title: Восстанавливаем настройки Approval
+    type: endpoint
+    use: SettingsController.setApprovalSettings
+    foreach:
+      items: "{{ runApprovalWrite ? [1] : [] }}"
+      itemVar: approvalFlag
+      label: "approval-write"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Если исходные времена пустые, оставляем рабочие значения (контроллер не принимает null).
+        Enabled: "{{ Settings_GetApprovalSettings?.[0]?.Setting?.Enabled ?? Settings_GetApprovalSettings?.Setting?.Enabled ?? false }}"
+        StartTimeAllowedWithoutApproval: "{{ Settings_GetApprovalSettings?.[0]?.Setting?.StartTimeAllowedWithoutApproval ?? Settings_GetApprovalSettings?.Setting?.StartTimeAllowedWithoutApproval ?? '00:00' }}"
+        EndTimeAllowedWithoutApproval: "{{ Settings_GetApprovalSettings?.[0]?.Setting?.EndTimeAllowedWithoutApproval ?? Settings_GetApprovalSettings?.Setting?.EndTimeAllowedWithoutApproval ?? '23:59' }}"
+        AmountByUsdAllowedWithoutApproval: "{{ Settings_GetApprovalSettings?.[0]?.Setting?.AmountByUsdAllowedWithoutApproval ?? Settings_GetApprovalSettings?.Setting?.AmountByUsdAllowedWithoutApproval ?? 0 }}"
+        CacheLifetimeInMinutes: "{{ Settings_GetApprovalSettings?.[0]?.Setting?.CacheLifetimeInMinutes ?? Settings_GetApprovalSettings?.Setting?.CacheLifetimeInMinutes ?? 5 }}"
+    dependencies: [Settings_GetApprovalSettings]
+
+  WalletBackup_RestoreSettings:
+    title: Восстанавливаем настройки бэкапа
+    type: endpoint
+    use: WalletBackupController.setSettings
+    foreach:
+      items: "{{ runGeneralWrite ? [1] : [] }}"
+      itemVar: generalFlag
+      label: "general-write"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        EnableBackup: "{{ Settings_GetSetting?.[0]?.Setting?.EnableBackup ?? Settings_GetSetting?.Setting?.EnableBackup }}"
+    dependencies: [Settings_SetSetting]
+
+  Settings_RestoreAmlSettings:
+    title: Восстанавливаем AML-настройки
+    type: endpoint
+    use: SettingsController.setAmlSettings
+    foreach:
+      items: "{{ runAmlWrite ? [1] : [] }}"
+      itemVar: amlFlag
+      label: "aml-write"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Возвращаем исходный набор блокчейнов.
+        AmlBlockchainsSettings: "{{ Settings_GetAmlSettings?.[0]?.AmlBlockchainsSettings ?? Settings_GetAmlSettings?.AmlBlockchainsSettings }}"
+    dependencies: [Settings_GetAmlSettings]
+
+  Settings_RestoreTelegramChatId:
+    title: Восстанавливаем Telegram Chat ID
+    type: endpoint
+    use: SettingsController.setTelegramChatId
+    foreach:
+      items: "{{ (runTelegramFlow && (Settings_GetTelegramChatId?.[0]?.ChatId ?? Settings_GetTelegramChatId?.ChatId)) ? [1] : [] }}"
+      itemVar: telegramFlag
+      label: "telegram"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        ChatId: "{{ Settings_GetTelegramChatId?.[0]?.ChatId ?? Settings_GetTelegramChatId?.ChatId }}"
+    dependencies: [Settings_SetTelegramChatId]
+
+  Settings_RestoreTimeZoneInfoId:
+    title: Восстанавливаем системную временную зону
+    type: endpoint
+    use: SettingsController.setTimeZoneInfoId
+    foreach:
+      items: "{{ runTimeZonesWrite ? [1] : [] }}"
+      itemVar: tzWriteFlag
+      label: "timezones-write"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        TimeZoneInfoId: "{{ Settings_GetTimeZoneInfo_Original?.[0]?.TimeZone?.Id ?? Settings_GetTimeZoneInfo_Original?.TimeZone?.Id }}"
+    dependencies: [Settings_GetTimeZoneInfo_Original]
+
+  Settings_RestoreUserTimeZoneInfoId:
+    title: Восстанавливаем временную зону пользователя
+    type: endpoint
+    use: SettingsController.setUserTimeZoneInfoId
+    foreach:
+      items: "{{ runTimeZonesWrite ? [1] : [] }}"
+      itemVar: tzWriteFlag
+      label: "timezones-write"
+      allowEmpty: true
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        # Если исходная зона пользователя не определена, используем системную.
+        TimeZoneInfoId: "{{ Settings_GetUserTimeZoneInfo_Original?.[0]?.TimeZone?.Id ?? Settings_GetUserTimeZoneInfo_Original?.TimeZone?.Id ?? Settings_GetTimeZoneInfo_Original?.[0]?.TimeZone?.Id ?? Settings_GetTimeZoneInfo_Original?.TimeZone?.Id }}"
+    dependencies: [Settings_RestoreTimeZoneInfoId]
+
 execution_order:
   - Merchant_LoadActive
   - Settings_GetSecuritySettings
-  - Settings_Disable2FA
   - Settings_Enable2FA
-  - Settings_DisableFingerPrint
-  - Settings_EnableFingerPrint
   - Settings_Generate2FA
   - Settings_Validate2FA
+  - Settings_Disable2FA
+  - Settings_EnableFingerPrint
+  - Settings_DisableFingerPrint
   - Settings_GetServerSettings
   - Settings_GetTimeZones
+  - Settings_GetTimeZoneInfo_Original
+  - Settings_GetUserTimeZoneInfo_Original
   - Settings_SetTimeZoneInfoId
   - Settings_SetUserTimeZoneInfoId
   - Settings_GetTimeZoneInfo
@@ -475,3 +850,11 @@ execution_order:
   - Settings_GetWalletApprovalSettings
   - Settings_GetBillingSettings
   - Settings_SetBillingSettings
+  - Settings_RestoreBillingSettings
+  - Settings_RestoreWalletApprovalSettings
+  - Settings_RestoreApprovalSettings
+  - WalletBackup_RestoreSettings
+  - Settings_RestoreAmlSettings
+  - Settings_RestoreTelegramChatId
+  - Settings_RestoreTimeZoneInfoId
+  - Settings_RestoreUserTimeZoneInfoId
