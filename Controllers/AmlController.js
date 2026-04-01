@@ -127,6 +127,20 @@ export class AmlController extends BaseController {
         this.saveArtifact('amlCheckAddressesStatuses', result, 'statuses');
         return result;
     }
+
+    /**
+     * Checking list of addresses for restricted status (AML) (POST /Aml/CheckAddressesRestricted)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async checkAddressesRestricted(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('CheckAddressesRestricted', payload);
+        this.saveArtifact('checkAddressesRestricted', result, 'auto');
+        return result;
+    }
 }
 
 export default new AmlController();

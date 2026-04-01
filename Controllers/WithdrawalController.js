@@ -458,6 +458,39 @@ Limited to 200 items
         this.saveArtifact('manualWithdrawalConfirm', result, 'id_or_name');
         return result;
     }
+
+    /**
+     * Method of cancelling orders during review. (POST /Withdrawal/WithdrawalCancelOrder)
+     * @param {object} payload - Request payload (optional or bodyless)
+     * @returns {object} API response
+     */
+    async withdrawalCancelOrder(payload) {
+        const result = await this.post('WithdrawalCancelOrder', payload);
+        this.saveArtifact('withdrawalCancelOrder', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Method of sending order to payment after aproval. (POST /Withdrawal/WithdrawalSendPayment)
+     * @param {object} payload - Request payload (optional or bodyless)
+     * @returns {object} API response
+     */
+    async withdrawalSendPayment(payload) {
+        const result = await this.post('WithdrawalSendPayment', payload);
+        this.saveArtifact('withdrawalSendPayment', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Method of aproving orders (POST /Withdrawal/WithdrawalApproveOrder)
+     * @param {object} payload - Request payload (optional or bodyless)
+     * @returns {object} API response
+     */
+    async withdrawalApproveOrder(payload) {
+        const result = await this.post('WithdrawalApproveOrder', payload);
+        this.saveArtifact('withdrawalApproveOrder', result, 'auto');
+        return result;
+    }
 }
 
 export default new WithdrawalController();

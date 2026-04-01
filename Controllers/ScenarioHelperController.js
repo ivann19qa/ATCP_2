@@ -5,6 +5,96 @@ import { executeDbQuery } from '../lib/db/mariadb.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const BALANCE_OVERRIDE_STORE_KEY = '__BALANCE_OVERRIDE_ADDRESSES__';
+
+function getBalanceOverrideStore() {
+  if (!globalThis[BALANCE_OVERRIDE_STORE_KEY]) {
+    // Комментарий: храним уникальные адреса с подменённым балансом в пределах одного сценария.
+    globalThis[BALANCE_OVERRIDE_STORE_KEY] = new Map();
+  }
+  return globalThis[BALANCE_OVERRIDE_STORE_KEY];
+}
+
+function isBalanceUpdateStatement(sql) {
+  if (!sql) return false;
+  const normalized = String(sql).toLowerCase();
+  return normalized.includes('update addresses') && normalized.includes(' set ') && normalized.includes('balance');
+}
+
+function getAddressIdParamIndex(sql) {
+  if (!sql) return null;
+  const normalized = String(sql);
+  const match = normalized.match(/where\s+[`.\w]*id\s*=\s*\?/i);
+  if (!match || match.index === undefined || match.index === null) return null;
+  const before = normalized.slice(0, match.index);
+  const placeholders = before.match(/\?/g) || [];
+  return placeholders.length;
+}
+
+function resolveMerchantName(row) {
+  return (
+    row?.MerchantName ??
+    row?.Merchant ??
+    row?.MerchantTitle ??
+    row?.MerchantLabel ??
+    null
+  );
+}
+
+function resolveCurrencySymbol(row) {
+  return (
+    row?.CurrencySymbol ??
+    row?.Currency ??
+    row?.Symbol ??
+    row?.CurrencyCode ??
+    null
+  );
+}
+
+async function loadAddressSnapshotById(addressId, { db, useSsh } = {}) {
+  const queries = [
+    'SELECT v.Id, v.Address, v.MerchantId, v.CurrencyId, v.CurrencySymbol, v.MerchantName FROM addressesview v WHERE v.Id = ? LIMIT 1',
+    'SELECT v.Id, v.Address, v.MerchantId, v.CurrencyId, v.CurrencySymbol FROM addressesview v WHERE v.Id = ? LIMIT 1',
+    'SELECT v.Id, v.Address, v.MerchantId, v.CurrencyId FROM addressesview v WHERE v.Id = ? LIMIT 1',
+    'SELECT a.Id, a.Address, a.MerchantId, a.CurrencyId FROM addresses a WHERE a.Id = ? LIMIT 1',
+  ];
+
+  for (const query of queries) {
+    try {
+      const { rows } = await executeDbQuery({ sql: query, params: [addressId], db, useSsh });
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (row) return row;
+    } catch {
+      // Комментарий: пробуем следующий вариант, если представление/колонки недоступны.
+    }
+  }
+  return null;
+}
+
+async function recordBalanceOverrideAddress(addressId, { db, useSsh } = {}) {
+  const idKey = addressId !== undefined && addressId !== null ? String(addressId).trim() : '';
+  if (!idKey) return;
+
+  const store = getBalanceOverrideStore();
+  if (store.has(idKey)) return;
+
+  try {
+    const row = await loadAddressSnapshotById(addressId, { db, useSsh });
+    const merchantName = resolveMerchantName(row);
+    const currencySymbol = resolveCurrencySymbol(row);
+    const rawId = row?.Id ?? addressId;
+    const normalizedId = typeof rawId === 'bigint' ? rawId.toString() : rawId;
+    const record = {
+      AddressId: normalizedId,
+      Address: row?.Address ?? null,
+      Currency: currencySymbol || (row?.CurrencyId ? `Currency #${row.CurrencyId}` : null),
+      Merchant: merchantName || (row?.MerchantId ? `Merchant #${row.MerchantId}` : null),
+    };
+    store.set(idKey, record);
+  } catch {
+    // Комментарий: запись баланса не должна ломать основной сценарий.
+  }
+}
 
 function deepClone(value) {
   if (value === null || value === undefined) return {};
@@ -503,6 +593,14 @@ export class ScenarioHelperController {
           RowsCount: limitedRows.length,
         };
 
+        if (isBalanceUpdateStatement(statement)) {
+          // Комментарий: фиксируем адреса с подменённым балансом для пост-обработки при падении сценария.
+          const paramIndex = getAddressIdParamIndex(statement);
+          const paramList = Array.isArray(params) ? params : [];
+          const addressId = paramIndex !== null ? paramList[paramIndex] : null;
+          await recordBalanceOverrideAddress(addressId, { db, useSsh });
+        }
+
         if (!Array.isArray(rows)) {
           response.Result = rows;
         }
@@ -889,6 +987,67 @@ export class ScenarioHelperController {
   async echo(payload = {}) {
     // Возвращаем входной payload для отчётности/отладки сценария.
     return deepClone(payload);
+  }
+
+  async readJsonLinesFile(payload = {}) {
+    const { path: filePath } = payload || {};
+    if (!filePath) throw new Error('path is required.');
+
+    const resolvedPath = path.isAbsolute(filePath)
+      ? filePath
+      : path.resolve(process.cwd(), filePath);
+    if (!fs.existsSync(resolvedPath)) {
+      return { Exists: false, Items: [], Count: 0, Path: resolvedPath, SkippedLines: 0 };
+    }
+
+    const raw = fs.readFileSync(resolvedPath, 'utf8');
+    const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const items = [];
+    let skipped = 0;
+
+    for (const line of lines) {
+      try {
+        items.push(JSON.parse(line));
+      } catch {
+        // Комментарий: пропускаем битые строки, чтобы не ронять сценарий.
+        skipped += 1;
+      }
+    }
+
+    return {
+      Exists: true,
+      Items: items,
+      Count: items.length,
+      Path: resolvedPath,
+      SkippedLines: skipped,
+    };
+  }
+
+  async renameFile(payload = {}) {
+    const { path: filePath, prefix = '', target = null, overwrite = false } = payload || {};
+    if (!filePath) throw new Error('path is required.');
+
+    const fromPath = path.isAbsolute(filePath)
+      ? filePath
+      : path.resolve(process.cwd(), filePath);
+    if (!fs.existsSync(fromPath)) {
+      return { Renamed: false, Exists: false, From: fromPath, To: null };
+    }
+
+    const targetPath = target
+      ? (path.isAbsolute(target) ? target : path.resolve(process.cwd(), target))
+      : path.join(path.dirname(fromPath), `${prefix}${path.basename(fromPath)}`);
+
+    if (fs.existsSync(targetPath)) {
+      if (!overwrite) {
+        return { Renamed: false, Exists: true, From: fromPath, To: targetPath, Reason: 'target_exists' };
+      }
+      fs.rmSync(targetPath, { force: true });
+    }
+
+    // Комментарий: переименование нужно для фиксации успешной пост-обработки.
+    fs.renameSync(fromPath, targetPath);
+    return { Renamed: true, Exists: true, From: fromPath, To: targetPath };
   }
 
   _extractItems(response, listPath) {

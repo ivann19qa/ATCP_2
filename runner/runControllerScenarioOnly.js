@@ -187,6 +187,69 @@ const STEP_TIMEOUT_LIMIT_MS =
 
 const LARGE_RESPONSE_THRESHOLD_BYTES = 1024 * 1024; // 1 MB
 const repoRoot = resolveFromRepo('.');
+const BALANCE_OVERRIDE_STORE_KEY = '__BALANCE_OVERRIDE_ADDRESSES__';
+const BALANCE_OVERRIDE_FILE_PATH = resolveFromRepo(
+  'scenarios',
+  'PostConditions',
+  'balance_override_addresses.jsonl'
+);
+
+function resetBalanceOverrideStore() {
+  // Комментарий: для каждого сценария начинаем сбор подмен с чистого листа.
+  globalThis[BALANCE_OVERRIDE_STORE_KEY] = new Map();
+}
+
+function collectBalanceOverrideRecords() {
+  const store = globalThis[BALANCE_OVERRIDE_STORE_KEY];
+  if (store instanceof Map) return Array.from(store.values());
+  if (Array.isArray(store)) return store.slice();
+  return [];
+}
+
+function normalizeBalanceOverrideRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  const addressId =
+    record.AddressId ?? record.addressId ?? record.Id ?? record.id ?? null;
+  const normalizedAddressId = typeof addressId === 'bigint' ? addressId.toString() : addressId;
+  const address = record.Address ?? record.address ?? null;
+  const currency = record.Currency ?? record.currency ?? null;
+  const merchant = record.Merchant ?? record.merchant ?? null;
+
+  if (normalizedAddressId === null && address === null) return null;
+  return {
+    AddressId: normalizedAddressId,
+    Address: address,
+    Currency: currency,
+    Merchant: merchant,
+  };
+}
+
+function appendBalanceOverrideRecords(records, filePath) {
+  const normalized = records
+    .map(item => normalizeBalanceOverrideRecord(item))
+    .filter(Boolean);
+  if (!normalized.length) return;
+
+  const unique = new Map();
+  for (const item of normalized) {
+    const key =
+      item.AddressId !== null && item.AddressId !== undefined
+        ? String(item.AddressId)
+        : String(item.Address || '');
+    if (!key) continue;
+    if (!unique.has(key)) unique.set(key, item);
+  }
+
+  const targetPath = path.isAbsolute(filePath)
+    ? filePath
+    : path.resolve(process.cwd(), filePath);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const lines = Array.from(unique.values())
+    .map(item => JSON.stringify(item))
+    .join('\n')
+    .concat('\n');
+  fs.appendFileSync(targetPath, lines, 'utf8');
+}
 
 
 
@@ -914,6 +977,7 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 (async () => {
 
   const args = parseArgs(process.argv);
+  resetBalanceOverrideStore();
 
   if (args.envFile) process.env.AUTO_ENV_FILE = args.envFile;
 
@@ -1590,13 +1654,22 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
   }
 
+  const scenarioSummary = summarizeScenarioEntries(htmlReportEntries);
+  const scenarioStatus = scenarioSummary.status;
+
+  if (scenarioStatus === 'failed' || scenarioStatus === 'broken') {
+    const balanceOverrides = collectBalanceOverrideRecords();
+    if (balanceOverrides.length) {
+      // Комментарий: пишем адреса с подменённым балансом для пост-обработки.
+      appendBalanceOverrideRecords(balanceOverrides, BALANCE_OVERRIDE_FILE_PATH);
+    }
+  }
+
   if (statsFileTarget) {
     try {
-      const scenarioSummary = summarizeScenarioEntries(htmlReportEntries);
       const scenarioDurationMs = Math.max(1, runFinishedAt - runStartedAt);
       const scenarioFileRel = path.relative(repoRoot, scenFile).replace(/\\/g, '/');
       const scenarioName = scen.scenario || scenName;
-      const scenarioStatus = scenarioSummary.status;
       const scenarioExitCode = (scenarioStatus === 'failed' || scenarioStatus === 'broken') ? 1 : 0;
 
       // Передаём путь к детальному HTML-отчёту для сводной статистики каталога.
@@ -1620,10 +1693,8 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
   if (!catalogRunFromEnv) {
     try {
-      const scenarioSummary = summarizeScenarioEntries(htmlReportEntries);
       const scenarioDurationMs = Math.max(1, runFinishedAt - runStartedAt);
       const scenarioFileRel = path.relative(repoRoot, scenFile).replace(/\\/g, '/');
-      const scenarioStatus = scenarioSummary.status;
       const scenarioExitCode = (scenarioStatus === 'failed' || scenarioStatus === 'broken') ? 1 : 0;
 
       // Формируем сводный отчет по сценариям за одну сессию.
