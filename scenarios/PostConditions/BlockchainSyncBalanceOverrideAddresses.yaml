@@ -1,0 +1,90 @@
+﻿scenario: BlockchainSyncBalanceOverrideAddresses
+UserType: user1  # Запуск от user1
+
+variables:
+  balanceOverrideFilePath: scenarios/PostConditions/balance_override_addresses.jsonl
+
+steps:
+  BalanceOverride_ReadFile:
+    title: Читаем файл адресов для синхронизации
+    type: endpoint
+    use: ScenarioHelperController.readJsonLinesFile
+    saveAs: BalanceOverride_ReadFile
+    request:
+      body:
+        path: "{{ balanceOverrideFilePath }}"
+
+  BalanceOverride_CollectTargets:
+    title: Формируем уникальный список адресов
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: BalanceOverride_CollectTargets
+    request:
+      body:
+        # Комментарий: собираем список с минимальным набором полей.
+        Targets: "{{ (function(){ var items = BalanceOverride_ReadFile?.Items || []; var out = []; var seen = {}; for (var i = 0; i < items.length; i += 1) { var item = items[i] || {}; var id = item.AddressId ?? item.Id ?? item.id; var addr = item.Address ?? item.address; if (id === undefined || id === null) { if (!addr) continue; id = null; } var key = (id !== null && id !== undefined) ? String(id) : String(addr || ''); if (!key || seen[key]) continue; seen[key] = true; out.push({ AddressId: id, Address: addr || null, Currency: item.Currency ?? item.currency ?? null, Merchant: item.Merchant ?? item.merchant ?? null }); } return out; })() }}"
+    dependencies: [BalanceOverride_ReadFile]
+
+  BalanceOverride_LoadAddressMeta:
+    title: "DB: получаем MerchantId/CurrencyId по адресу"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: BalanceOverride_LoadAddressMeta
+    requireMatch: true
+    foreach:
+      items: "{{ BalanceOverride_CollectTargets?.Targets || [] }}"
+      itemVar: balanceItem
+      indexVar: balanceIndex
+      allowEmpty: true
+      labelTemplate: "{{ (balanceItem.Currency || 'n/a') + ' | ' + (balanceItem.Merchant || 'n/a') }}"
+    request:
+      body:
+        sql: "SELECT v.Id, v.Address, v.MerchantId, v.CurrencyId FROM addressesview v WHERE v.Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(balanceItem.AddressId ?? balanceItem.Id ?? balanceItem.id, 'Нет AddressId для синхронизации.') }}"
+        single: true
+        limit: 1
+    dependencies: [BalanceOverride_CollectTargets]
+
+  BlockchainSync_Start:
+    title: Запускаем синхронизацию адресов
+    type: endpoint
+    use: BlockchainSyncController.start
+    saveAs: BlockchainSync_Start
+    foreach:
+      items: "{{ BalanceOverride_CollectTargets?.Targets || [] }}"
+      itemVar: balanceItem
+      indexVar: balanceIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Sync [' + (balanceItem.Currency || 'n/a') + ' | ' + (balanceItem.Merchant || 'n/a') + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        SyncBy: 1
+        MerchantId: "{{ getByPath(BalanceOverride_LoadAddressMeta[balanceIndex], 'Single.MerchantId') }}"
+        CurrencyId: "{{ getByPath(BalanceOverride_LoadAddressMeta[balanceIndex], 'Single.CurrencyId') }}"
+        Address: "{{ getByPath(BalanceOverride_LoadAddressMeta[balanceIndex], 'Single.Address') || balanceItem.Address }}"
+    dependencies: [BalanceOverride_LoadAddressMeta]
+
+  BalanceOverride_RenameFile:
+    title: Переименовываем файл после успешной синхронизации
+    type: endpoint
+    use: ScenarioHelperController.renameFile
+    foreach:
+      items: "{{ (BalanceOverride_CollectTargets?.Targets || []).length ? [1] : [] }}"
+      itemVar: renameItem
+      indexVar: renameIndex
+      allowEmpty: true
+    request:
+      body:
+        path: "{{ balanceOverrideFilePath }}"
+        prefix: "complete_"
+    dependencies: [BlockchainSync_Start]
+
+execution_order:
+  - BalanceOverride_ReadFile
+  - BalanceOverride_CollectTargets
+  - BalanceOverride_LoadAddressMeta
+  - BlockchainSync_Start
+  - BalanceOverride_RenameFile

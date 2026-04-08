@@ -3,6 +3,7 @@ UserType: user1  # Запуск от user1
 
 variables:
   preferredMerchantId: null
+  autoMerchantIds: null
   autoMerchantId: null
   autoMerchantName: null
   autoMerchantLabel: null
@@ -11,6 +12,8 @@ variables:
   autoSourceAddress: null
   autoSourceAddressId: null
   autoDestinationAddress: null
+  autoDestinationEntry: null
+  autoDestinationMerchantId: null
   autoAmount: null
   autoCommissionType: 1
   autoWithdrawalId: null
@@ -55,6 +58,8 @@ steps:
           SortField: "BalanceUSD"
           SortDirection: "DESC"
         match:
+          MerchantId:
+            $in: "{{ (autoMerchantIds = autoMerchantIds || (function(){ var list = Merchant_ListWallets?.Merchants || []; var ids = []; var i = 0; for (; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), ensure(autoMerchantIds && autoMerchantIds.length, 'No non-proxy merchants found for auto withdrawal.'), autoMerchantIds) }}"
           IsGasStation: false
           IsOnQuarantine: false
           isActivated: true
@@ -78,9 +83,85 @@ steps:
       body:
         Token: "{{sessionToken}}"
         # Инициализация ключевых переменных для авто-вывода.
-        MerchantchId: "{{ (ensure(autoSourceAddress = autoSourceAddress || Address_SelectAutoSource?.MatchedItem, 'Не найден адрес для авто-вывода.'), autoSourceAddressId = autoSourceAddress.Id, autoDestinationAddress = autoDestinationAddress || autoSourceAddress.Address, autoMerchantId = autoSourceAddress.MerchantId, autoCurrencySymbol = autoSourceAddress.CurrencySymbol, autoCurrencyId = autoSourceAddress.CurrencyId, autoAmount = autoAmount || (function(){ var bal = Number(autoSourceAddress?.Balance ?? 0); if (!isFinite(bal) || bal <= 0) return 0; if (autoCurrencySymbol === 'BTC') return Number(Math.min(bal, 0.001).toFixed(8)); var val = Math.min(bal, Math.max(bal * 0.05, 0.0001)); return Number(val.toFixed(8)); })(), autoMerchantName = (findBy(Merchant_ListWallets?.Merchants || [], { Id: autoMerchantId })?.Name || ('Merchant #' + autoMerchantId)), autoMerchantLabel = (findBy(Merchant_ListWallets?.Merchants || [], { Id: autoMerchantId })?.Label || autoMerchantName), autoMerchantId) }}"
+        MerchantchId: "{{ (ensure(autoSourceAddress = autoSourceAddress || Address_SelectAutoSource?.MatchedItem, 'Не найден адрес для авто-вывода.'), autoSourceAddressId = autoSourceAddress.Id, autoMerchantId = autoSourceAddress.MerchantId, autoCurrencySymbol = autoSourceAddress.CurrencySymbol, autoCurrencyId = autoSourceAddress.CurrencyId, autoAmount = autoAmount || (function(){ var bal = Number(autoSourceAddress?.Balance ?? 0); if (!isFinite(bal) || bal <= 0) return 0; if (autoCurrencySymbol === 'BTC') return Number(Math.min(bal, 0.001).toFixed(8)); var val = Math.min(bal, Math.max(bal * 0.05, 0.0001)); return Number(val.toFixed(8)); })(), autoMerchantName = (findBy(Merchant_ListWallets?.Merchants || [], { Id: autoMerchantId })?.Name || ('Merchant #' + autoMerchantId)), autoMerchantLabel = (findBy(Merchant_ListWallets?.Merchants || [], { Id: autoMerchantId })?.Label || autoMerchantName), autoMerchantId) }}"
         QuarantineFilter: false
     dependencies: [Address_SelectAutoSource]
+
+  Currency_GetCommissionsSettings:
+    title: Get commissions settings for auto withdrawal currency
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Currencies:
+          - "{{ autoCurrencySymbol }}"
+    dependencies: [Withdrawal_GetAutoWithdrawalMerchantBalance]
+
+  Db_SelectAutoDestinationAddress:
+    title: "DB: select destination address for auto withdrawal"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectAutoDestinationAddress
+    request:
+      body:
+        sql: "SELECT v.Address, v.MerchantId FROM withdrawaladdress wa JOIN addressesview v ON v.Address = wa.Address AND v.CurrencyId = ? JOIN merchants m ON m.Id = v.MerchantId WHERE v.MerchantId <> ? AND v.IsOnQuarantine = 0 AND v.isActivated = 1 AND v.IsGasStation = 0 AND (m.IsArchive = 0 OR m.IsArchive IS NULL) AND (m.IsProxy = 0 OR m.IsProxy IS NULL) ORDER BY wa.Id DESC LIMIT 1"
+        params:
+          - "{{ autoCurrencyId }}"
+          - "{{ autoMerchantId }}"
+    dependencies: [Withdrawal_GetAutoWithdrawalMerchantBalance]
+
+  Address_SelectAutoDestination:
+    title: Select destination address on another merchant
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectAutoDestination
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ (function(){ var ids = autoMerchantIds || []; if (!Array.isArray(ids)) ids = []; var out = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; if (id === undefined || id === null) continue; if (String(id) !== String(autoMerchantId)) out.push(id); } ensure(out.length, 'No other merchants found for auto-withdrawal destination.'); return out; })() }}"
+          CurrencyIds:
+            - "{{ autoCurrencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          MerchantId:
+            $in: "{{ (function(){ var ids = autoMerchantIds || []; if (!Array.isArray(ids)) ids = []; var out = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; if (id === undefined || id === null) continue; if (String(id) !== String(autoMerchantId)) out.push(id); } ensure(out.length, 'No other merchants found for auto-withdrawal destination.'); return out; })() }}"
+          CurrencySymbol: "{{ autoCurrencySymbol }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        exclude:
+          Address:
+            $in: "{{ (function(){ var addr = autoSourceAddress?.Address || autoSourceAddress; return addr ? [addr] : []; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Withdrawal_GetAutoWithdrawalMerchantBalance]
+
+  Scenario_BuildAutoDestination:
+    title: Build destination address for auto withdrawal
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_BuildAutoDestination
+    request:
+      body:
+        DestinationAddress: "{{ (function(){ var dbRow = (Db_SelectAutoDestinationAddress?.Rows || [])[0]; var dbAddress = dbRow?.Address; var dbMerchantId = dbRow?.MerchantId; if (dbAddress && String(dbAddress).trim() && dbMerchantId !== undefined && dbMerchantId !== null && dbMerchantId !== '') { autoDestinationEntry = dbRow; autoDestinationAddress = dbAddress; autoDestinationMerchantId = dbMerchantId; } else { autoDestinationEntry = autoDestinationEntry || Address_SelectAutoDestination?.MatchedItem; ensure(autoDestinationEntry, 'No destination address found for auto withdrawal.'); autoDestinationAddress = autoDestinationEntry.Address; autoDestinationMerchantId = autoDestinationEntry.MerchantId; } ensure(String(autoDestinationAddress).trim(), 'No destination address found for auto withdrawal.'); ensure(String(autoDestinationMerchantId) !== String(autoMerchantId), 'Destination address belongs to the source merchant.'); ensure(String(autoDestinationAddress) !== String(autoSourceAddress?.Address || autoSourceAddress), 'Destination address matches the source address.'); return autoDestinationAddress; })() }}"
+        DestinationMerchantId: "{{ autoDestinationMerchantId }}"
+    dependencies: [Db_SelectAutoDestinationAddress, Address_SelectAutoDestination]
 
   Withdrawal_CreateAutoWithdrawal:
     title: Создаем правило авто-вывода
@@ -96,14 +177,32 @@ steps:
         CryptoCurrency: "{{ autoCurrencySymbol }}"
         MinimalWithdrawalAmount: "{{ autoAmount }}"
         WithdrawalAddresses:
-          - "{{ autoDestinationAddress }}"
-        CommissionType: "{{ autoCommissionType }}"
+          - "{{ (ensure(autoDestinationAddress, 'No destination address found for auto withdrawal.'), autoDestinationAddress) }}"
+        CommissionType: "{{ (autoCommissionType = (function(){ var typeToCode = { Slow: 3, Medium: 2, Fast: 1, Gas: 4, Energy: 5, Blockchain: 6, ExternalGas: 7 }; var normalize = function(val){ if (val === undefined || val === null || val === '') return []; var out = []; if (typeof val === 'number' && isFinite(val)) { out.push(val); return out; } var text = String(val).trim(); if (!text) return out; out.push(text); if (isFinite(Number(text))) out.push(Number(text)); if (typeToCode[text]) out.push(typeToCode[text]); var lower = text.toLowerCase(); for (var k in typeToCode) { if (k.toLowerCase() === lower) { out.push(typeToCode[k]); out.push(k); break; } } return out; }; var reqAliases = normalize(autoCommissionType); var comms = Currency_GetCommissionsSettings?.CurrencyCommissions || []; var allowed = []; var symbol = autoCurrencySymbol; for (var i = 0; i < comms.length; i += 1) { var entry = comms[i]; if (!entry) continue; var sym = entry.CurrencySymbol || entry.Symbol; if (sym && symbol && sym !== symbol) continue; if (!(entry.IsAvailable || entry.IsDefault || entry.IsChosen)) continue; var raw = entry.CommissionType; if (raw === undefined || raw === null || raw === '') continue; allowed.push({ raw: raw, aliases: normalize(raw), isDefault: entry.IsDefault === true }); } var pick = null; if (allowed.length) { if (reqAliases.length) { for (var j = 0; j < allowed.length; j += 1) { var a = allowed[j]; for (var k2 = 0; k2 < a.aliases.length; k2 += 1) { if (reqAliases.indexOf(a.aliases[k2]) !== -1) { pick = a.raw; break; } } if (pick !== null) break; } } if (pick === null) { for (var d = 0; d < allowed.length; d += 1) { if (allowed[d].isDefault) { pick = allowed[d].raw; break; } } } if (pick === null) pick = allowed[0].raw; } else if (reqAliases.length) { pick = reqAliases[0]; } ensure(pick !== null && pick !== undefined && pick !== '', 'No CommissionType available for auto withdrawal.'); return pick; })(), autoCommissionType) }}"
         MinAmountVerifyAddress: 0
         MinAddressQuality: 0
         IsEnable: true
+        WithdrawalLevels:
+          - Type: 0
+            IsEnabled: true
+            Limit: null
+            WithdrawalAddresses:
+              - "{{ autoDestinationAddress }}"
+          - Type: 1
+            IsEnabled: false
+            Limit: null
+            WithdrawalAddresses: []
+          - Type: 2
+            IsEnabled: false
+            Limit: null
+            WithdrawalAddresses: []
+          - Type: 3
+            IsEnabled: false
+            Limit: null
+            WithdrawalAddresses: []
         CheckAddressRiskLevel: false
         SafetyLevel: 1
-    dependencies: [Withdrawal_GetAutoWithdrawalMerchantBalance]
+    dependencies: [Currency_GetCommissionsSettings, Scenario_BuildAutoDestination]
 
   Withdrawal_GetAutoWithdrawals:
     title: Получаем список авто-выводов
@@ -137,6 +236,24 @@ steps:
         MinAmountVerifyAddress: 0
         MinAddressQuality: 0
         IsEnable: true
+        WithdrawalLevels:
+          - Type: 0
+            IsEnabled: true
+            Limit: null
+            WithdrawalAddresses:
+              - "{{ autoDestinationAddress }}"
+          - Type: 1
+            IsEnabled: false
+            Limit: null
+            WithdrawalAddresses: []
+          - Type: 2
+            IsEnabled: false
+            Limit: null
+            WithdrawalAddresses: []
+          - Type: 3
+            IsEnabled: false
+            Limit: null
+            WithdrawalAddresses: []
         CheckAddressRiskLevel: false
         SafetyLevel: 1
     dependencies: [Withdrawal_GetAutoWithdrawals]
@@ -158,6 +275,10 @@ execution_order:
   - Merchant_ListWallets
   - Address_SelectAutoSource
   - Withdrawal_GetAutoWithdrawalMerchantBalance
+  - Currency_GetCommissionsSettings
+  - Db_SelectAutoDestinationAddress
+  - Address_SelectAutoDestination
+  - Scenario_BuildAutoDestination
   - Withdrawal_CreateAutoWithdrawal
   - Withdrawal_GetAutoWithdrawals
   - Withdrawal_EditAutoWithdrawal

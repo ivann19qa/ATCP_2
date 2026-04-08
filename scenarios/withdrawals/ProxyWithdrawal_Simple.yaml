@@ -323,10 +323,20 @@ steps:
         Addresses: "{{ proxySourceAddresses[activeIndex] }}"
         DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
         CryptoCurrency: "{{ comboItem.currencySymbol }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        MerchantIds:
+          - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+        SafetyLevel: "{{ comboItem.safetyLevel ?? 2 }}"
         Amount: "{{ proxyPreparedAmounts[activeIndex] ?? comboItem.amount }}"
-        CommissionType: "{{ comboItem.commissionType }}"
+        CommissionType: 0
         WithdrawalStrategy: "{{ comboItem.strategyId }}"
         RiskLevels: "{{ proxyRiskLevels }}"
+        CombineIntoOneTransaction: false
+        Commission: 0
+        TransactionSize: 0
+        FilesId: []
+        IsSenderCommission: false
+        TopOfQueue: false
         # Формируем UID-комментарий для однозначного поиска транзакции.
         Comment: "{{ (function(){ var base = '[Proxy | ' + comboItem.currencySymbol + ' | Комиссия ' + comboItem.commissionType + ' | Стратегия ' + comboItem.strategyId + ']'; var tags = proxyCommentTags; if (!Array.isArray(tags)) tags = []; var uidTags = proxyUidTags; if (!Array.isArray(uidTags)) uidTags = []; var existing = tags[activeIndex]; if (existing) return existing; var now = new Date(); var stamp = now.toISOString(); var raw = stamp + '|' + comboItem.currencySymbol + '|' + comboItem.strategyId + '|' + activeIndex; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var full = base + ' | ' + uidTag + ' | TS ' + stamp; tags[activeIndex] = full; uidTags[activeIndex] = uidTag; proxyCommentTags = tags; proxyUidTags = uidTags; return full; })() }}"
     dependencies: [ProxyWithdrawal_PrepareContext]

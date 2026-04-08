@@ -18,7 +18,7 @@ variables:
     - currencySymbol: TRX
       commissionType: Blockchain
       strategyId: 2
-      amount: 22
+      amount: 4
 
   # Тег запуска для уникальности комментариев (опционально).
   manualAllParamRunTag: ""

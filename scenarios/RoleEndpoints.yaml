@@ -1,6 +1,6 @@
 # Сценарий покрывает CRUD и управление пользователями в RoleController.
 scenario: RoleEndpoints
-UserType: user1  # Запуск от user1
+UserType: root  # Запуск от root
 variables:
   autoRoleName: null
   updatedRoleName: null

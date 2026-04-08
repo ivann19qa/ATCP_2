@@ -6,7 +6,7 @@ variables:
   merchantFilter: null          # Пример фильтра: { IsArchive: false, IsProxy: false } или { label: { $in: ["for exchange","WallfromFile"] } }
 
 steps:
-  # 0. Получениен списка мерчантов
+  # 0. Получение списка мерчантов
   Merchants_listMerchants:
     title: Merchant List all
     type: endpoint

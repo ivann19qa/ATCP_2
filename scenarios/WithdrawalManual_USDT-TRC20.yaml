@@ -1,0 +1,1439 @@
+scenario: WithdrawalManual_USDT-TRC20
+UserType: user1  # Запуск от user1
+
+variables:
+  manualAllParamCurrencySymbols:
+    # Специфичный TRX-сценарий: работаем только с одной валютой.
+    - USDT-TRC20
+  # Допустимые уровни безопасности [1, 2, 3].
+  # SafetyLevel 3 исключен из сценария по запросу пользователя.
+  manualAllParamSafetyLevels: [1, 2]
+  # Допустимые стратегии вывода  [1, 2, 3, 4, 5, 6], где:
+  # [ 1 - LargeAmountsFirst, 2 - OldestAddressesFirst, 3 - SmallAmountsFirst, 
+  #4 - LatestAddressesFirst, 5 - HighRiskFirst, 6 - LowRiskFirst ].
+  # Пустой список — берём все стратегии из Withdrawal_GetStrategies.
+  manualAllParamStrategies: [1]
+  # Минимальная сумма в USD для большинства валют.
+  manualAllParamAmountUsdDefault: 30
+  # Минимальная сумма в USD для BTC.
+  manualAllParamAmountUsdBtc: 2
+  # Минимальная сумма в USD для TRX при SafetyLevel 3.
+  manualAllParamAmountUsdTrxS3: 30
+  # Максимальный риск-скор для SafetyLevel 3 (по умолчанию 75).
+  manualAllParamMaxRiskScoreS3: 75
+  # Разрешенные типы комиссий по валютам (фильтруются по GetCommissionsSettings).
+  manualAllParamCommissionTypeMap:
+  # BTC: [Slow, Medium, Fast]
+    BTC: [Slow, Medium, Fast]
+    TRX: [Blockchain]
+  # USDT-TRC20: [Gas, Energy]
+    USDT-TRC20: [Gas, Energy]
+    ETH: [Blockchain]
+    USDT-ERC20: [Gas, ExternalGas]
+    USDC-ERC20: [Gas, ExternalGas]
+    BNB: [Blockchain]
+    USDT-BEP20: [Gas, ExternalGas]
+    USDC-BEP20: [Gas, ExternalGas]
+  # Газовая валюта для токенов.
+  manualAllParamGasCurrencyMap:
+    USDT-TRC20: TRX
+    USDC-TRC20: TRX
+    USDT-ERC20: ETH
+    USDC-ERC20: ETH
+    USDT-BEP20: BNB
+    USDC-BEP20: BNB
+  # Множитель минимального баланса ГС относительно SafetyLevel 1.
+  manualAllParamGasStationMultiplier: 3
+  manualAllParamGasStationTargets: null
+  manualAllParamGasStationBalances: null
+  manualAllParamMerchantIds: null
+  manualAllParamCombos: null
+  manualAllParamUsedSourceIds: null
+  manualAllParamSourceSelection: null
+  # Разрешаем повторное использование адресов при нехватке, но сначала выбираем уникальные.
+  manualAllParamAllowReuseSources: true
+  # Комбинации, которые реально идут дальше (пропускаем без доступного отправителя).
+  manualAllParamActiveCombos: null
+  manualAllParamBaseWaitTargets: null
+  # Список пропущенных комбинаций для отладки.
+  manualAllParamSkippedCombos: null
+  # Подготовленные списки для SafetyLevel 2/3 (инициализация, чтобы не ловить ReferenceError).
+  manualAllParamLevel2Targets: null
+  manualAllParamLevel3Targets: null
+  # Требуем финальный успешный статус, чтобы не скрывать ошибки.
+  manualAllParamRequireFinalStatus: true
+  # Повторные попытки проверки завершения транзакции (максимум ~1.5 минуты, затем фейлим).
+  manualAllParamCompletionRetryAttempts: 16
+  # Дольше ждём финальное поступление, но не превышаем общий лимит сценария.
+  manualAllParamFinalDepositRetryAttempts: 48
+  # Задержка между попытками в мс.
+  manualAllParamCompletionRetryDelayMs: 5000
+  # Быстрый аудит, чтобы не растягивать сценарий.
+  manualAllParamAuditRetryAttempts: 3
+  manualAllParamAuditRetryDelayMs: 5000
+  # Увеличенное ожидание для финального аудита, чтобы не ловить случайные задержки.
+  manualAllParamAuditWaitRetryAttempts: 36
+  manualAllParamAuditWaitRetryDelayMs: 5000
+  # Расширенное окно поиска для финального аудита (в минутах).
+  manualAllParamAuditWindowMinutes: 60
+  # Короткий ретрай для комиссий на прокси, чтобы не тормозить сценарий при их отсутствии.
+  manualAllParamProxyCommissionRetryAttempts: 3
+  # Параметры ожидания появления транзакции после отправки (5 секунд между опросами, максимум 5 минут).
+  manualAllParamStatusWaitDelayMs: 5000
+  manualAllParamStatusWaitRetryAttempts: 60
+  # Ожидание in-process для SafetyLevel 1 (до 5 минут), чтобы не стартовать финал раньше времени.
+  manualAllParamInProcessRetryAttemptsS1: 24
+  manualAllParamInProcessRetryDelayMsS1: 5000
+  # Частое ожидание финального статуса для SafetyLevel 1 (до 5 минут).
+  manualAllParamFinalStatusRetryAttemptsS1: 24
+  manualAllParamFinalStatusRetryDelayMsS1: 5000
+  # Увеличенное ожидание для длинных цепочек (до 5 минут при шаге 5 сек).
+  manualAllParamLongWaitRetryAttempts: 60
+  # Минимальный баланс для выбора адресов (чтобы комиссия не превышала сумму вывода).
+  manualAllParamMinBalanceByCurrency:
+    TRX: 2
+  # Автопокрытие недостачи при InsufficientFundsError.
+  manualAllParamCoverShortfall: true
+  # Дополнительный запас для ToDate в ретраях (мс), чтобы не терять поздние транзакции.
+  manualAllParamToDateBufferMs: 120000
+  # Глобальный лимит на весь сценарий (7 минут).
+  manualAllParamScenarioMaxMs: 420000
+  manualAllParamScenarioStartMs: null
+  # Базовый интервал опроса для длительных шагов.
+  manualAllParamPollDelayMs: 6000
+  # Окно выборки транзакций вокруг подтверждения (в минутах).
+  # Увеличили окно, чтобы не терять цепочку при задержках синхронизации.
+  manualAllParamFinalStatusWindowMinutes: 20
+  # Статусы "в процессе" для отслеживания созданной транзакции.
+  manualAllParamInProcessStatuses: [1, 4, 5, 7, 8, 9]
+  manualAllParamConfirmTimes: null
+  # Цепочки транзакций для SafetyLevel 2/3 с Gas.
+  manualAllParamChainTargets: null
+  manualAllParamNonChainTargets: null
+  manualAllParamChainBaseStatuses: [1, 2, 4, 5, 7, 8, 9]
+  # Сеть TRX для проверки в Tronscan (mainnet|testnet/nile).
+  manualAllParamTrxNetwork: testnet
+  # Таймаут запроса к Tronscan, мс.
+  manualAllParamTrxExplorerTimeoutMs: 15000
+  # Статусы транзакций, которые считаем "На подтверждении".
+  manualAllParamConfirmationStatuses: [1]
+  # Повторные попытки ожидания подтверждений после проверки Tronscan (до 5 минут).
+  manualAllParamBlockchainConfirmRetryAttempts: 60
+  # Задержка между попытками ожидания подтверждений после проверки Tronscan (мс).
+  manualAllParamBlockchainConfirmRetryDelayMs: 5000
+  # Служебные коллекции для S3-проверки.
+  manualAllParamLevel3PendingTargets: null
+  manualAllParamLevel3ChainConfirmTargets: null
+  # Имя сценария и UID-комментарии для точного поиска цепочек транзакций.
+  manualAllParamScenarioName: "WithdrawalManual_USDT-TRC20"
+  manualAllParamCommentTags: null
+  manualAllParamUidTags: null
+  manualAllParamS1WaitTargets: null
+  # TxId для SafetyLevel 1 (фиксируем после первых запросов).
+  manualAllParamS1TxIds: null
+  # Коллекции для покрытия недостачи по ProxyWithdrawal.
+  manualAllParamShortfallScan: null
+  manualAllParamShortfallTargets: null
+  manualAllParamUsedDestinationIds: null
+
+steps:
+  Scenario_StartTimer:
+    title: Старт таймера сценария
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_StartTimer
+    request:
+      body:
+        # Фиксируем старт, чтобы ограничить общий тайминг сценария.
+        ScenarioStartMs: "{{ (function(){ var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) { start = Date.now(); manualAllParamScenarioStartMs = start; } return manualAllParamScenarioStartMs; })() }}"
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Currency_GetQuotes:
+    title: Получаем котировки валют
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      skipPinCode: true
+      body:
+    dependencies: [Merchant_ListWallets]
+
+  Currency_GetCommissionsSettings:
+    title: Получаем настройки комиссий
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    # NetworkController.getInfo отсутствует, берём зависимости от котировок.
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Currencies: "{{ manualAllParamCurrencySymbols }}"
+    dependencies: [Currency_GetQuotes]
+
+  Withdrawal_GetStrategies:
+    title: Получаем стратегии вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+  Address_ListSources:
+    title: Получаем список адресов-отправителей по валюте
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_ListSources
+    # Тут только собираем список адресов, без поиска конкретной сущности.
+    requireMatch: false
+    # Для shortfall сначала берём адреса из Prepare/SourceSelection, иначе — из Address_ListSources с фильтром по мерчанту и мин. балансу.
+    foreach:
+      items: "{{ manualAllParamCurrencySymbols }}"
+      itemVar: currencySymbol
+      indexVar: currencyIndex
+      labelTemplate: "{{ 'Получаем список адресов-отправителей [Валюта ' + currencySymbol + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Список мерчантов формируется один раз и используется дальше.
+          MerchantIds: "{{ (manualAllParamMerchantIds = manualAllParamMerchantIds || (function(){ var list = Merchant_ListWallets?.Merchants || []; var ids = []; var i = 0; for (; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), manualAllParamMerchantIds) }}"
+          CurrencyIds:
+            - "{{ (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var i = 0; for (; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === currencySymbol) return ensure(c.Id, 'Не найден CurrencyId для ' + currencySymbol); } return null; })() }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        startPage: 1
+        pageSize: 50
+        maxPages: 30
+        stopWhenFound: false
+    dependencies: [Withdrawal_GetStrategies]
+
+  Address_ListGasStations:
+    title: Получаем адреса газовых станций по мерчантам
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_ListGasStations
+    requireMatch: false
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ (function(){ var targets = manualAllParamGasStationTargets = manualAllParamGasStationTargets || (function(){ var symbols = manualAllParamCurrencySymbols || []; var map = manualAllParamGasCurrencyMap || {}; var merchantIds = manualAllParamMerchantIds || []; var gasSymbols = []; var i = 0; for (; i < symbols.length; i += 1) { var sym = symbols[i]; var gas = map[sym]; if (gas && gasSymbols.indexOf(gas) === -1) gasSymbols.push(gas); } var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var gasIds = []; for (i = 0; i < gasSymbols.length; i += 1) { var gasSym = gasSymbols[i]; var currencyId = null; for (var j = 0; j < list.length; j += 1) { var c = list[j]; if (c && c.Symbol === gasSym) { currencyId = c.Id; break; } } ensure(currencyId, 'Не найден CurrencyId для газа ' + gasSym); gasIds.push({ symbol: gasSym, id: currencyId }); } var targetsOut = []; for (i = 0; i < merchantIds.length; i += 1) { var mid = merchantIds[i]; if (mid === undefined || mid === null) continue; var symbolsOut = []; var idsOut = []; for (var g = 0; g < gasIds.length; g += 1) { symbolsOut.push(gasIds[g].symbol); idsOut.push(gasIds[g].id); } if (!idsOut.length) continue; /* Объединяем газ-валюты в один запрос на мерчанта. */ targetsOut.push({ merchantId: mid, gasSymbols: symbolsOut, currencyIds: idsOut }); } return targetsOut; })(); var mids = []; for (var m = 0; m < targets.length; m += 1) { var mid = targets[m]?.merchantId; if (mid !== undefined && mid !== null && mids.indexOf(mid) === -1) mids.push(mid); } return mids; })() }}"
+          # Передаем все газ-валюты одним запросом по всем мерчантам.
+          CurrencyIds: "{{ (function(){ var targets = manualAllParamGasStationTargets = manualAllParamGasStationTargets || (function(){ var symbols = manualAllParamCurrencySymbols || []; var map = manualAllParamGasCurrencyMap || {}; var merchantIds = manualAllParamMerchantIds || []; var gasSymbols = []; var i = 0; for (; i < symbols.length; i += 1) { var sym = symbols[i]; var gas = map[sym]; if (gas && gasSymbols.indexOf(gas) === -1) gasSymbols.push(gas); } var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var gasIds = []; for (i = 0; i < gasSymbols.length; i += 1) { var gasSym = gasSymbols[i]; var currencyId = null; for (var j = 0; j < list.length; j += 1) { var c = list[j]; if (c && c.Symbol === gasSym) { currencyId = c.Id; break; } } ensure(currencyId, 'Не найден CurrencyId для газа ' + gasSym); gasIds.push({ symbol: gasSym, id: currencyId }); } var targetsOut = []; for (i = 0; i < merchantIds.length; i += 1) { var mid = merchantIds[i]; if (mid === undefined || mid === null) continue; var symbolsOut = []; var idsOut = []; for (var g = 0; g < gasIds.length; g += 1) { symbolsOut.push(gasIds[g].symbol); idsOut.push(gasIds[g].id); } if (!idsOut.length) continue; /* Объединяем газ-валюты в один запрос на мерчанта. */ targetsOut.push({ merchantId: mid, gasSymbols: symbolsOut, currencyIds: idsOut }); } return targetsOut; })(); var ids = []; for (var t = 0; t < targets.length; t += 1) { var curIds = targets[t]?.currencyIds || []; for (var k = 0; k < curIds.length; k += 1) { var cid = curIds[k]; if (cid !== undefined && cid !== null && ids.indexOf(cid) === -1) ids.push(cid); } } return ids; })() }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        startPage: 1
+        pageSize: 50
+        maxPages: "{{ (function(){ var mids = manualAllParamMerchantIds || []; var per = 5; var total = per * (mids.length || 1); if (total > 30) total = 30; return total; })() }}"
+        stopWhenFound: false
+    dependencies: [Address_ListSources]
+
+  Address_SelectSource:
+    title: Выбираем адрес отправителя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    # Разрешаем отсутствие совпадения, дальше комбинацию отфильтруем.
+    requireMatch: false
+    foreach:
+      # Формируем комбинации параметров с учетом комиссий и ограничений.
+      items: "{{ (manualAllParamCombos = manualAllParamCombos || (function(){ var symbols = manualAllParamCurrencySymbols || []; var safety = manualAllParamSafetyLevels || [1,2,3]; var strategies = (function(){ var manual = manualAllParamStrategies || []; if (Array.isArray(manual) && manual.length) return manual; var list = Withdrawal_GetStrategies?.Strategies || []; var ids = []; var i = 0; for (; i < list.length; i += 1) { var s = list[i]; if (!s) continue; var id = s.Id; if (typeof id === 'string') { var num = parseInt(id, 10); if (!isNaN(num)) id = num; } if (id !== null && id !== undefined && ids.indexOf(id) === -1) ids.push(id); } if (!ids.length) return [1,2,3,4,5,6]; return ids; })(); var comms = Currency_GetCommissionsSettings?.CurrencyCommissions || []; var currencies = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var allowedMap = manualAllParamCommissionTypeMap || {}; var gasMap = manualAllParamGasCurrencyMap || {}; var typeToCode = { Slow: 3, Medium: 2, Fast: 1, Gas: 4, Energy: 5, Blockchain: 6, ExternalGas: 7 }; var codeToType = { 1: 'Fast', 2: 'Medium', 3: 'Slow', 4: 'Gas', 5: 'Energy', 6: 'Blockchain', 7: 'ExternalGas' }; var combos = []; var i = 0; for (; i < symbols.length; i += 1) { var symbol = symbols[i]; var currencyId = null; var j = 0; for (; j < currencies.length; j += 1) { var c = currencies[j]; if (c && c.Symbol === symbol) { currencyId = c.Id; break; } } ensure(currencyId, 'Не найден CurrencyId для ' + symbol); var baseAmountUsd = symbol === 'BTC' ? manualAllParamAmountUsdBtc : manualAllParamAmountUsdDefault; var amountUsdS1 = baseAmountUsd; var gasSymbol = gasMap[symbol] || null; var available = []; var k = 0; for (; k < comms.length; k += 1) { var entry = comms[k]; if (!entry) continue; var sym = entry.CurrencySymbol || entry.Symbol; if (sym && sym !== symbol) continue; if (!(entry.IsAvailable || entry.IsDefault || entry.IsChosen)) continue; var rawCt = entry.CommissionType; if (rawCt === undefined || rawCt === null || rawCt === '') continue; var aliases = [rawCt]; if (typeof rawCt === 'number' && codeToType[rawCt]) aliases.push(codeToType[rawCt]); if (typeof rawCt === 'string' && typeToCode[rawCt]) aliases.push(typeToCode[rawCt]); available.push({ raw: rawCt, aliases: aliases }); } var allowed = allowedMap[symbol] || []; var allowedAliases = []; var z = 0; for (; z < allowed.length; z += 1) { var val = allowed[z]; allowedAliases.push(val); if (typeof val === 'string' && typeToCode[val]) allowedAliases.push(typeToCode[val]); if (typeof val === 'number' && codeToType[val]) allowedAliases.push(codeToType[val]); } var allowedSet = {}; var a = 0; for (; a < allowedAliases.length; a += 1) { allowedSet[allowedAliases[a]] = true; } var finalComms = []; var m = 0; for (; m < available.length; m += 1) { var avail = available[m]; var match = false; if (!allowedAliases.length) { match = true; } else { var aa = 0; for (; aa < avail.aliases.length; aa += 1) { if (allowedSet[avail.aliases[aa]]) { match = true; break; } } } if (match) finalComms.push(avail.raw); } if (!finalComms.length && available.length) { for (var f = 0; f < available.length; f += 1) finalComms.push(available[f].raw); } ensure(finalComms.length, 'Нет типов комиссии для ' + symbol); var safetyLevels = safety; ensure(safetyLevels.length, 'Нет уровней безопасности для ' + symbol); var cIdx = 0; for (; cIdx < finalComms.length; cIdx += 1) { var commType = finalComms[cIdx]; var sIdx = 0; for (; sIdx < strategies.length; sIdx += 1) { var strategyId = strategies[sIdx]; var lIdx = 0; for (; lIdx < safetyLevels.length; lIdx += 1) { var level = safetyLevels[lIdx]; var amountUsd = baseAmountUsd; if (symbol === 'TRX' && level === 3) { amountUsd = Math.max(amountUsd, manualAllParamAmountUsdTrxS3 || 30); } combos.push({ currencySymbol: symbol, currencyId: currencyId, commissionType: commType, strategyId: strategyId, safetyLevel: level, amountUsd: amountUsd, amountUsdS1: amountUsdS1, gasSymbol: gasSymbol }); } } } } if (combos.length) { combos.sort(function(a, b){ if (a.currencySymbol !== b.currencySymbol) return a.currencySymbol < b.currencySymbol ? -1 : 1; if (a.amountUsd !== b.amountUsd) return b.amountUsd - a.amountUsd; if (a.safetyLevel !== b.safetyLevel) return b.safetyLevel - a.safetyLevel; if (a.strategyId !== b.strategyId) return a.strategyId - b.strategyId; return 0; }); } ensure(combos.length, 'Не удалось сформировать комбинации параметров.'); return combos; })(), manualAllParamCombos) }}"
+      itemVar: combo
+      indexVar: comboIndex
+      labelTemplate: "{{ 'Выбираем адрес отправителя [Валюта ' + combo.currencySymbol + ' | Уровень безопасности ' + combo.safetyLevel + ' | Комиссия ' + combo.commissionType + ' | Стратегия ' + combo.strategyId + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Используем ранее рассчитанный список мерчантов.
+          MerchantIds: "{{ manualAllParamMerchantIds }}"
+          CurrencyIds:
+            - "{{ combo.currencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          # Уникальный адрес отправителя для каждой комбинации параметров.
+          # Для токенов проверяем баланс газовой станции (3x SafetyLevel 1).
+          # Для SafetyLevel 3 берем только AML/Actual адреса с низким риском.
+          # Для стратегии 3 накапливаем минимальные балансы до суммы отправки.
+          # Дополнительно не берем адреса с балансом ниже комиссии сети.
+          Id: "{{ (function(){ var symbols = manualAllParamCurrencySymbols || []; var symIndex = symbols.indexOf(combo.currencySymbol); var listEntry = (Address_ListSources || [])[symIndex]; var items = (listEntry?.Items || []).slice(); var minBalMap = manualAllParamMinBalanceByCurrency || {}; var minBal = Number(minBalMap[combo.currencySymbol] ?? 0); if (!isFinite(minBal) || minBal < 0) minBal = 0; var typeToCode = { Slow: 3, Medium: 2, Fast: 1, Gas: 4, Energy: 5, Blockchain: 6, ExternalGas: 7 }; var codeToType = { 1: 'Fast', 2: 'Medium', 3: 'Slow', 4: 'Gas', 5: 'Energy', 6: 'Blockchain', 7: 'ExternalGas' }; var commMin = 0; var commList = Currency_GetCommissionsSettings?.CurrencyCommissions || []; for (var cm = 0; cm < commList.length; cm += 1) { var entry = commList[cm]; if (!entry) continue; var sym = entry.CurrencySymbol || entry.Symbol; if (sym && sym !== combo.currencySymbol) continue; var raw = entry.CommissionType; var ok = false; if (raw === combo.commissionType) ok = true; if (!ok && typeof raw === 'string' && typeToCode[raw] === combo.commissionType) ok = true; if (!ok && typeof raw === 'number' && codeToType[raw] === combo.commissionType) ok = true; if (!ok) continue; var maxC = Number(entry.MaxCommission ?? entry.MaxTotalCommission ?? 0); if (isFinite(maxC) && maxC > commMin) commMin = maxC; } if (!isFinite(commMin) || commMin < 0) commMin = 0; items = items.filter(function(item){ var bal = Number(item?.Balance ?? 0); return item && item.CurrencySymbol === combo.currencySymbol && item.IsGasStation === false && item.IsOnQuarantine === false && item.isActivated === true && bal > 0 && (minBal <= 0 || bal >= minBal) && (commMin <= 0 || bal >= commMin); }); var allowReuse = manualAllParamAllowReuseSources === true; var usedMap = manualAllParamUsedSourceIds = manualAllParamUsedSourceIds || {}; var used = usedMap[combo.currencySymbol] || []; var gasSymbol = combo.gasSymbol; var gasTotals = manualAllParamGasStationBalances = manualAllParamGasStationBalances || (function(){ var totals = {}; var targets = manualAllParamGasStationTargets || []; var response = Address_ListGasStations || {}; var gsList = response?.Items || []; var idToSymbol = {}; for (var t = 0; t < targets.length; t += 1) { var target = targets[t]; if (!target) continue; var ids = target.currencyIds || []; var symbols = target.gasSymbols || []; for (var k = 0; k < ids.length; k += 1) { idToSymbol[ids[k]] = symbols[k]; } } for (var r = 0; r < gsList.length; r += 1) { var gsItem = gsList[r]; if (gsItem?.IsGasStation !== true) continue; var mid = gsItem?.MerchantId; if (mid === undefined || mid === null) continue; var sym = gsItem?.CurrencySymbol || idToSymbol[gsItem?.CurrencyId]; if (!sym) continue; var v = Number(gsItem?.BalanceUSD ?? 0); if (!isFinite(v)) continue; var key = mid + '|' + sym; totals[key] = Number(totals[key] || 0) + v; } /* Суммируем балансы ГС по мерчанту и газ-валюте (единая выборка). */ return totals; })(); var gasMinUsd = 0; if (gasSymbol) { var mult = Number(manualAllParamGasStationMultiplier ?? 3); if (!isFinite(mult) || mult <= 0) mult = 3; var baseUsd = Number(combo.amountUsdS1 ?? combo.amountUsd ?? 0); if (isFinite(baseUsd) && baseUsd > 0) gasMinUsd = baseUsd * mult; } var price = 0; var quotes = Currency_GetQuotes?.Quotes || Currency_GetQuotes?.Data?.Quotes || []; for (var qi = 0; qi < quotes.length; qi += 1) { var q = quotes[qi]; if (q && q.Cryptocurrency === combo.currencySymbol) { price = Number(q.Price ?? q.Rate ?? 0); break; } } if (!(price > 0) && items.length) { var rate = Number(items[0]?.Rate ?? 0); if (rate > 0) price = rate; } var requiredAmount = price > 0 ? Number(combo.amountUsd ?? 0) / price : 0; if (!isFinite(requiredAmount) || requiredAmount < 0) requiredAmount = 0; var requiredUsd = Number(combo.amountUsd ?? 0); if (!isFinite(requiredUsd) || requiredUsd < 0) requiredUsd = 0; var candidates = []; var reuseCandidates = []; var maxBalance = 0; var maxBalanceUsd = 0; var maxBalanceReuse = 0; var maxBalanceUsdReuse = 0; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item) continue; var isUsed = used.indexOf(item.Id) !== -1; if (gasSymbol && gasMinUsd > 0) { var key = item.MerchantId + '|' + gasSymbol; var gsUsd = Number(gasTotals[key] ?? 0); if (gsUsd < gasMinUsd) continue; } var bal = Number(item?.Balance ?? 0); if (!(bal > 0)) continue; var balUsd = Number(item?.BalanceUSD ?? 0); if (isUsed) { if (bal > maxBalanceReuse) maxBalanceReuse = bal; if (balUsd > maxBalanceUsdReuse) maxBalanceUsdReuse = balUsd; reuseCandidates.push(item); } else { if (bal > maxBalance) maxBalance = bal; if (balUsd > maxBalanceUsd) maxBalanceUsd = balUsd; candidates.push(item); } } if (!candidates.length && allowReuse) { /* Сначала берем уникальные адреса, при нехватке разрешаем повтор. */ candidates = reuseCandidates; maxBalance = maxBalanceReuse; maxBalanceUsd = maxBalanceUsdReuse; } if (!candidates.length) return null; var strategyId = Number(combo.strategyId ?? 0); var forceSmallest = strategyId === 3; var allowMulti = false; if (requiredAmount > 0) { allowMulti = maxBalance > 0 && maxBalance < requiredAmount; } else if (requiredUsd > 0) { allowMulti = maxBalanceUsd > 0 && maxBalanceUsd < requiredUsd; } if (!allowMulti && requiredAmount > 0 && !forceSmallest) { candidates = candidates.filter(function(it){ return Number(it?.Balance ?? 0) >= requiredAmount || Number(it?.BalanceUSD ?? 0) >= Number(combo.amountUsd ?? 0); }); } else if (!allowMulti && requiredAmount <= 0 && requiredUsd > 0 && !forceSmallest) { candidates = candidates.filter(function(it){ return Number(it?.BalanceUSD ?? 0) >= requiredUsd; }); } if (!candidates.length) return null; var getRisk = function(item){ var r = Number(item?.RiskScore); return isFinite(r) ? r : 0; }; var getCreated = function(item){ var raw = item?.Created || item?.CreateDate || item?.CreatedAt || item?.CreatedDate || item?.LastTransactionDate; var ts = raw ? new Date(raw).getTime() : NaN; return isFinite(ts) ? ts : 0; }; var getBalance = function(item){ var v = Number(item?.Balance ?? 0); return isFinite(v) ? v : 0; }; var getBalanceUsd = function(item){ var v = Number(item?.BalanceUSD ?? 0); return isFinite(v) ? v : 0; }; var compare = function(a, b){ var balA = getBalance(a); var balB = getBalance(b); var balUsdA = getBalanceUsd(a); var balUsdB = getBalanceUsd(b); var riskA = getRisk(a); var riskB = getRisk(b); var createdA = getCreated(a); var createdB = getCreated(b); switch (strategyId) { case 3: if (balA !== balB) return balA - balB; if (balUsdA !== balUsdB) return balUsdA - balUsdB; break; case 2: if (createdA !== createdB) return createdA - createdB; break; case 4: if (createdA !== createdB) return createdB - createdA; break; case 5: if (riskA !== riskB) return riskB - riskA; break; case 6: if (riskA !== riskB) return riskA - riskB; break; default: if (balA !== balB) return balB - balA; if (balUsdA !== balUsdB) return balUsdB - balUsdA; } if (riskA !== riskB) return riskA - riskB; if (createdA !== createdB) return createdA - createdB; if (balB !== balA) return balB - balA; return balUsdB - balUsdA; }; var ordered = []; if (combo.safetyLevel === 3) { var maxRisk = Number(manualAllParamMaxRiskScoreS3 ?? 75); var bucket1 = []; var bucket2 = []; for (i = 0; i < candidates.length; i += 1) { var c = candidates[i]; var risk = getRisk(c); if (isFinite(maxRisk) && risk > maxRisk) continue; if (c?.IsActualAml === true) bucket1.push(c); else if (c?.IsActual === true) bucket2.push(c); } bucket1.sort(compare); bucket2.sort(compare); ordered = bucket1.concat(bucket2); } else { ordered = candidates.slice().sort(compare); } if (!ordered.length) return null; var picked = ordered[0]; if (!picked) return null; var selectedItems = []; var totalBalance = 0; if (requiredAmount > 0 && (forceSmallest || allowMulti)) { for (i = 0; i < ordered.length; i += 1) { var sel = ordered[i]; selectedItems.push(sel); totalBalance += Number(sel?.Balance ?? 0); if (totalBalance >= requiredAmount) break; } if (totalBalance < requiredAmount) return null; } if (!selectedItems.length) { selectedItems = [picked]; totalBalance = Number(picked?.Balance ?? 0); } var addresses = selectedItems.map(function(it){ return it?.Address; }).filter(Boolean); var merchantIds = []; var merchantMap = {}; for (i = 0; i < selectedItems.length; i += 1) { var mid = selectedItems[i]?.MerchantId; if (mid !== undefined && mid !== null && !merchantMap[mid]) { merchantMap[mid] = true; merchantIds.push(mid); } } var selectionMap = manualAllParamSourceSelection = manualAllParamSourceSelection || {}; selectionMap[comboIndex] = { primaryId: picked.Id, merchantIds: merchantIds, addresses: addresses, totalBalance: totalBalance }; for (i = 0; i < selectedItems.length; i += 1) { var sid = selectedItems[i]?.Id; if (sid !== undefined && sid !== null && used.indexOf(sid) === -1) used.push(sid); } usedMap[combo.currencySymbol] = used; manualAllParamUsedSourceIds = usedMap; return picked.Id; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 30
+        stopWhenFound: true
+    dependencies: [Address_ListGasStations]
+
+  Address_SelectDestination:
+    title: Выбираем адрес получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    foreach:
+      # Формируем список комбинаций, у которых есть найденный адрес отправителя.
+      items: "{{ (manualAllParamActiveCombos = manualAllParamActiveCombos || (function(){ var list = manualAllParamCombos || []; var active = []; var skipped = []; var i = 0; for (; i < list.length; i += 1) { var entry = Address_SelectSource?.[i]; if (entry && entry.Matched) { active.push({ combo: list[i], comboIndex: i }); } else { skipped.push({ combo: list[i], reason: entry ? 'Нет подходящего адреса отправителя (баланс/AML/газ/карантин).' : 'Нет ответа Address_SelectSource.' }); } } manualAllParamSkippedCombos = skipped; ensure(active.length, 'Нет комбинаций с доступными адресами отправителя.'); return active; })(), manualAllParamActiveCombos) }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Выбираем адрес получателя [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ manualAllParamMerchantIds }}"
+          CurrencyIds:
+            - "{{ comboItem.combo.currencyId }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          # Подбираем уникальный адрес получателя для каждой комбинации, чтобы финальные TxId не совпадали.
+          # Берем самый "свежий" адрес (Created), чтобы он точно попал в первые страницы выборки.
+          Id: "{{ (function(){ var currency = comboItem.combo.currencySymbol; var symbols = manualAllParamCurrencySymbols || []; var symIndex = symbols.indexOf(currency); var listEntry = (Address_ListSources || [])[symIndex]; var items = (listEntry?.Items || []); var sourceMid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); var sourceAddr = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); var usedMap = manualAllParamUsedDestinationIds = manualAllParamUsedDestinationIds || {}; var used = usedMap[currency] || []; var getCreated = function(item){ var raw = item?.Created || item?.CreateDate || item?.CreatedAt || item?.CreatedDate || item?.LastTransactionDate; var ts = raw ? new Date(raw).getTime() : NaN; return isFinite(ts) ? ts : 0; }; var collect = function(ignoreUsed){ var out = []; for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it) continue; if (it.CurrencySymbol && it.CurrencySymbol !== currency) continue; if (it.IsGasStation === true) continue; if (it.IsOnQuarantine === true) continue; if (it.isActivated !== true) continue; if (sourceMid !== undefined && sourceMid !== null && it.MerchantId === sourceMid) continue; if (sourceAddr && it.Address === sourceAddr) continue; if (!ignoreUsed && used.indexOf(it.Id) !== -1) continue; out.push(it); } return out; }; var pool = collect(false); if (!pool.length) pool = collect(true); if (!pool.length) return null; var picked = pool[0]; var bestTs = getCreated(picked); for (var j = 1; j < pool.length; j += 1) { var cand = pool[j]; var ts = getCreated(cand); if (ts > bestTs) { bestTs = ts; picked = cand; } } if (picked?.Id !== undefined && picked?.Id !== null) { if (used.indexOf(picked.Id) === -1) used.push(picked.Id); usedMap[currency] = used; manualAllParamUsedDestinationIds = usedMap; return picked.Id; } return null; })() }}"
+          MerchantId:
+            $ne: "{{ getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId') }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 30
+        stopWhenFound: true
+    expect:
+      matched: true
+    dependencies: [Address_SelectSource]
+
+  Scenario_Debug_Combos:
+    title: Итоги отбора комбинаций (активные/пропущенные)
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_Debug_Combos
+    request:
+      body:
+        # Показываем в отчёте, какие комбинации пошли дальше и какие были пропущены.
+        AllCombos: "{{ manualAllParamCombos }}"
+        ActiveCombos: "{{ manualAllParamActiveCombos }}"
+        SkippedCombos: "{{ manualAllParamSkippedCombos }}"
+    dependencies: [Address_SelectDestination]
+
+  Withdrawal_Calculate:
+    title: Рассчитываем параметры вывода
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Рассчитываем параметры вывода [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ comboItem.combo.strategyId }}"
+        CurrencySymbol: "{{ comboItem.combo.currencySymbol }}"
+        # Берём набор адресов по стратегии (если нужно несколько).
+        MerchantIds: "{{ (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; if (Array.isArray(sel?.merchantIds) && sel.merchantIds.length) return sel.merchantIds; var mid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); return mid !== undefined && mid !== null ? [mid] : []; })() }}"
+        Addresses: "{{ (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; if (Array.isArray(sel?.addresses) && sel.addresses.length) return sel.addresses; var addr = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); return addr ? [addr] : []; })() }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        RiskLevels: [0, 4, 1, 2, 3]
+        # Пересчет суммы по курсу (fallback на Rate/BalanceUSD).
+        Amount: "{{ (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; var src = Address_SelectSource[comboItem.comboIndex]?.MatchedItem; var bal = Number(sel?.totalBalance ?? 0); if (!(bal > 0)) bal = Number(src?.Balance ?? 0); var price = 0; var list = Currency_GetQuotes?.Quotes || Currency_GetQuotes?.Data?.Quotes || []; var i = 0; for (; i < list.length; i += 1) { var q = list[i]; if (q && q.Cryptocurrency === comboItem.combo.currencySymbol) { price = Number(q.Price ?? q.Rate ?? 0); break; } } if (!(price > 0)) { var rate = Number(src?.Rate ?? 0); if (rate > 0) price = rate; } if (!(price > 0)) { var balUsd = Number(src?.BalanceUSD ?? 0); if (bal > 0 && balUsd > 0) price = balUsd / bal; } ensure(price > 0, 'Не удалось определить курс для ' + comboItem.combo.currencySymbol); var raw = Number(comboItem.combo.amountUsd) / price; var amount = Math.min(raw, bal); ensure(amount > 0, 'Некорректная сумма для ' + comboItem.combo.currencySymbol); return Number(amount.toFixed(8)); })() }}"
+    dependencies: [Address_SelectDestination]
+
+  Withdrawal_Prepare:
+    title: Подготавливаем вывод
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подготавливаем вывод [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ comboItem.combo.commissionType }}"
+        SafetyLevel: "{{ comboItem.combo.safetyLevel }}"
+        WithdrawalStrategy: "{{ comboItem.combo.strategyId }}"
+        CurrencySymbol: "{{ comboItem.combo.currencySymbol }}"
+        # Берём набор адресов по стратегии (если нужно несколько).
+        MerchantIds: "{{ (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; if (Array.isArray(sel?.merchantIds) && sel.merchantIds.length) return sel.merchantIds; var mid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); return mid !== undefined && mid !== null ? [mid] : []; })() }}"
+        Addresses: "{{ (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; if (Array.isArray(sel?.addresses) && sel.addresses.length) return sel.addresses; var addr = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); return addr ? [addr] : []; })() }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        # Формируем UID-комментарий с именем сценария для точного поиска цепочки транзакций.
+        Comment: "{{ (function(){ var scenarioName = manualAllParamScenarioName || 'WithdrawalManual_USDT-TRC20'; var base = '[' + scenarioName + ' | Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']'; var tags = manualAllParamCommentTags; if (!Array.isArray(tags)) tags = []; var uidTags = manualAllParamUidTags; if (!Array.isArray(uidTags)) uidTags = []; var existing = tags[activeIndex]; if (existing) return existing; var now = new Date(); var stamp = now.toISOString(); var raw = scenarioName + '|' + stamp + '|' + comboItem.combo.currencySymbol + '|' + comboItem.combo.strategyId + '|' + activeIndex; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var full = base + ' | ' + uidTag + ' | TS ' + stamp; tags[activeIndex] = full; uidTags[activeIndex] = uidTag; manualAllParamCommentTags = tags; manualAllParamUidTags = uidTags; return full; })() }}"
+        RiskLevels: [0, 4, 1, 2, 3]
+        # Пересчет суммы по курсу и учет минимального порога SafetyLevel.
+        Amount: "{{ (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; var src = Address_SelectSource[comboItem.comboIndex]?.MatchedItem; var bal = Number(sel?.totalBalance ?? 0); if (!(bal > 0)) bal = Number(src?.Balance ?? 0); var price = 0; var list = Currency_GetQuotes?.Quotes || Currency_GetQuotes?.Data?.Quotes || []; var i = 0; for (; i < list.length; i += 1) { var q = list[i]; if (q && q.Cryptocurrency === comboItem.combo.currencySymbol) { price = Number(q.Price ?? q.Rate ?? 0); break; } } if (!(price > 0)) { var rate = Number(src?.Rate ?? 0); if (rate > 0) price = rate; } if (!(price > 0)) { var balUsd = Number(src?.BalanceUSD ?? 0); if (bal > 0 && balUsd > 0) price = balUsd / bal; } ensure(price > 0, 'Не удалось определить курс для ' + comboItem.combo.currencySymbol); var raw = Number(comboItem.combo.amountUsd) / price; var amount = raw; var minAmount = 0; var levels = Withdrawal_Calculate[activeIndex]?.SafetyLevels || []; var li = 0; for (; li < levels.length; li += 1) { var levelItem = levels[li]; if (levelItem && levelItem.SafetyLevel === comboItem.combo.safetyLevel) { minAmount = Number(levelItem.MinWithdrawalAmount ?? 0); break; } } if (isFinite(minAmount) && minAmount > 0) amount = Math.max(amount, minAmount); amount = Math.min(amount, bal); ensure(amount > 0, 'Некорректная сумма для ' + comboItem.combo.currencySymbol); return Number(amount.toFixed(8)); })() }}"
+    dependencies: [Withdrawal_Calculate]
+
+  Withdrawal_Confirm:
+    title: Подтверждаем вывод
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_Confirm
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подтверждаем вывод [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ getByPath(Withdrawal_Prepare[activeIndex], 'WithdrawalId') }}"
+        SafetyLevel: "{{ comboItem.combo.safetyLevel }}"
+        # Запоминаем момент подтверждения, чтобы исключить старые транзакции из поиска.
+        SendMode: "{{ (function(){ manualAllParamConfirmTimes = manualAllParamConfirmTimes || []; manualAllParamConfirmTimes[activeIndex] = new Date().toISOString(); return 0; })() }}"
+    dependencies: [Withdrawal_Prepare]
+
+  Transaction_InProcess:
+    title: Проверяем транзакцию в обработке
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_InProcess
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    # Для SafetyLevel 1 обязуемся дождаться транзакции, чтобы зафиксировать TxId.
+    requireMatch: "{{ (function(){ return Number(comboItem?.combo?.safetyLevel ?? 0) === 1; })() }}"
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Проверяем транзакцию в обработке [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        # Для SafetyLevel 1/2 используем общий список, чтобы не зависать при быстром завершении.
+        method: "{{ (function(){ var safety = Number(comboItem?.combo?.safetyLevel ?? 0); return (safety === 1 || safety === 2) ? 'getTransactions' : 'getTransactionsInProcess'; })() }}"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Берем окно от момента подтверждения, чтобы не цеплять старые транзакции.
+          # Для аудита используем расширенное окно поиска.
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[activeIndex]; var windowMin = Number(manualAllParamAuditWindowMinutes ?? manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var isS1 = Number(comboItem?.combo?.safetyLevel ?? 0) === 1; var attempts = Number(isS1 ? manualAllParamInProcessRetryAttemptsS1 : 5); var delay = Number(isS1 ? manualAllParamInProcessRetryDelayMsS1 : 5000); if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 20
+          SortField: "Date"
+          SortDirection: "DESC"
+        # Ослабляем фильтр: не фиксируем сумму, чтобы не терять транзакции при агрегации/дроблении.
+        match: "{{ (function(){ var prep = Withdrawal_Prepare?.[activeIndex] || {}; var prepAddrs = Array.isArray(prep.WithdrawalAddresses) ? prep.WithdrawalAddresses : []; var senderList = prepAddrs.map(function(a){ return a?.Address; }).filter(Boolean); if (!senderList.length) { var fallback = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); if (fallback) senderList = [fallback]; } var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); var s1TxId = (manualAllParamS1TxIds || [])[activeIndex]; var safety = Number(comboItem.combo.safetyLevel ?? 0); var isS1 = safety === 1; var isS2 = safety === 2; var comm = comboItem.combo.commissionType; var commLower = String(comm).toLowerCase(); var scenarioName = manualAllParamScenarioName || 'WithdrawalManual_USDT-TRC20'; var uid = (manualAllParamUidTags || [])[activeIndex]; var comment = uid || ('[' + scenarioName + ' | Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']'); var statuses = (manualAllParamInProcessStatuses || [4, 5, 8, 9]).slice(); if ((isS1 || isS2) && statuses.indexOf(2) === -1) { /* Для S1/S2 допускаем Completed, чтобы не пропустить уже завершенную транзакцию. */ statuses.push(2); } var match = { Cryptocurrency: comboItem.combo.currencySymbol, Status: { $in: statuses } }; if (isS1 && s1TxId) { match.TxId = s1TxId; return match; } var useComment = isS1; if (useComment && comment) { /* Для S1 опираемся на UID/комментарий, чтобы не цеплять чужие транзакции. */ match.Comment = { $contains: comment }; } else if (senderList.length) { /* Match sender by substring to support multi-address sender strings. */ match.SenderAddressesStr = { $contains: senderList[0] }; } if (!isS1) { /* Align to proxy flow for SL2+. */ match.InitiatorType = 'ProxyWithdrawal'; match.OrderType = 'ProxyWithdrawal'; } if (commLower === 'gas' || commLower === 'energy' || comm === 4 || comm === 5) { /* Фиксируем тип комиссии для Gas/Energy, чтобы не ловить чужую транзакцию. */ var commStr = (commLower === 'gas' || comm === 4) ? 'Gas' : 'Energy'; var commNum = commStr === 'Gas' ? 4 : 5; match.CommissionType = { $in: [comm, commStr, commNum] }; } if (isS1 && dest) match.DestinationAddress = dest; return match; })() }}"
+        startPage: 1
+        pageSize: 20
+        maxPages: 5
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам, чтобы видеть смену статусов.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var isS1 = Number(comboItem?.combo?.safetyLevel ?? 0) === 1; var base = Number(isS1 ? manualAllParamInProcessRetryAttemptsS1 : 5); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(isS1 ? manualAllParamInProcessRetryDelayMsS1 : manualAllParamPollDelayMs); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ (function(){ return Number(comboItem?.combo?.safetyLevel ?? 0) === 1 ? manualAllParamInProcessRetryDelayMsS1 : 5000; })() }}"
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_TrxAudit:
+    title: Собираем аудит транзакций
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_TrxAudit
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    allowEmpty: true
+    # Аудит используется для логирования, не валидируем Matched.
+    requireMatch: false
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Собираем аудит транзакций [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var combo = comboItem?.combo || {}; var isS1 = Number(combo.safetyLevel ?? 0) === 1; var tsConfirm = (manualAllParamConfirmTimes || [])[activeIndex]; var auditDate = getByPath(Transaction_TrxAudit?.[activeIndex], 'MatchedItem.Date'); var confirmMs = tsConfirm ? new Date(tsConfirm).getTime() : NaN; var auditMs = auditDate ? new Date(auditDate).getTime() : NaN; var base = NaN; if (isFinite(confirmMs) && isFinite(auditMs)) base = Math.min(confirmMs, auditMs); else if (isFinite(auditMs)) base = auditMs; else if (isFinite(confirmMs)) base = confirmMs; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; var windowMin = Number(isS1 ? manualAllParamAuditWindowMinutes : manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var from = base - windowMin * 60 * 1000; var start = Number(manualAllParamScenarioStartMs); if (isFinite(start) && start > 0) from = Math.max(from, start); return new Date(from).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var combo = comboItem?.combo || {}; var isS1 = Number(combo.safetyLevel ?? 0) === 1; var attempts = Number(isS1 ? manualAllParamStatusWaitRetryAttempts : manualAllParamCompletionRetryAttempts); var delay = Number(isS1 ? manualAllParamStatusWaitDelayMs : manualAllParamCompletionRetryDelayMs); if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 20
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем аудит до адресов конкретной комбинации, чтобы не мешать другим стратегиям.
+          Search: "{{ (function(){ var combo = comboItem?.combo || {}; var prep = Withdrawal_Prepare?.[activeIndex] || {}; var addrs = (Array.isArray(prep.WithdrawalAddresses) ? prep.WithdrawalAddresses : []).map(function(a){ return a?.Address; }).filter(Boolean); if (!addrs.length) { var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; if (Array.isArray(sel?.addresses)) addrs = sel.addresses; } if (!addrs.length) { var fallback = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); if (fallback) addrs = [fallback]; } if (Number(combo.safetyLevel ?? 0) === 1) { var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); if (dest) return dest; } return addrs.length ? addrs[0] : \"\"; })() }}"
+        match: "{{ (function(){ var combo = comboItem.combo; var statuses = manualAllParamChainBaseStatuses || [1, 2, 4, 5, 7, 8, 9]; var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: statuses } }; var prep = Withdrawal_Prepare?.[activeIndex] || {}; var addrs = (Array.isArray(prep.WithdrawalAddresses) ? prep.WithdrawalAddresses : []).map(function(a){ return a?.Address; }).filter(Boolean); if (!addrs.length) { var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; if (Array.isArray(sel?.addresses)) addrs = sel.addresses; } if (!addrs.length) { var fallback = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); if (fallback) addrs = [fallback]; } if (addrs.length) match.SenderAddressesStr = { $in: addrs }; var comm = combo.commissionType; var commLower = String(comm).toLowerCase(); if (commLower === 'gas' || commLower === 'energy' || comm === 4 || comm === 5) { /* Фиксируем тип комиссии для Gas/Energy, чтобы не путать параллельные выводы. */ var commStr = (commLower === 'gas' || comm === 4) ? 'Gas' : 'Energy'; var commNum = commStr === 'Gas' ? 4 : 5; match.CommissionType = { $in: [comm, commStr, commNum] }; } if (Number(combo.safetyLevel ?? 0) === 1) { var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); if (dest) match.DestinationAddress = dest; } return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: false
+        # Сохраняем все ответы по попыткам для анализа статусов.
+        includeRawResponses: true
+        retryAttempts: "{{ manualAllParamAuditRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamAuditRetryDelayMs }}"
+    dependencies: [Transaction_InProcess]
+
+  Transaction_S1_WaitTxId:
+    title: Ожидаем TxId для SafetyLevel 1
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_S1_WaitTxId
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (function(){ var existing = manualAllParamS1WaitTargets; if (!Array.isArray(existing)) existing = null; manualAllParamS1WaitTargets = existing || (function(){ var combos = manualAllParamActiveCombos || []; var out = []; for (var i = 0; i < combos.length; i += 1) { var entry = combos[i]; if (entry && entry.combo && Number(entry.combo.safetyLevel ?? 0) === 1) { out.push({ comboItem: entry, activeIndex: i }); } } return out; })(); return manualAllParamS1WaitTargets; })() }}"
+      itemVar: s1Item
+      indexVar: s1Index
+      labelTemplate: "{{ 'Ожидаем TxId (S1) [Валюта ' + s1Item.comboItem.combo.currencySymbol + ' | Комиссия ' + s1Item.comboItem.combo.commissionType + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Окно от подтверждения, но не раньше старта сценария.
+          FromDate: "{{ (function(){ var idx = s1Item.activeIndex; var ts = (manualAllParamConfirmTimes || [])[idx]; var windowMin = Number(manualAllParamAuditWindowMinutes ?? manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; var from = base - windowMin * 60 * 1000; var start = Number(manualAllParamScenarioStartMs); if (isFinite(start) && start > 0) from = Math.max(from, start); return new Date(from).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamFinalStatusRetryAttemptsS1 ?? 1); var delay = Number(manualAllParamFinalStatusRetryDelayMsS1 ?? 5000); if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 20
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ (function(){ var idx = s1Item.activeIndex; var dest = getByPath(Address_SelectDestination[idx], 'MatchedItem.Address'); return dest || \"\"; })() }}"
+        match: "{{ (function(){ var combo = s1Item.comboItem.combo; var idx = s1Item.activeIndex; var dest = getByPath(Address_SelectDestination[idx], 'MatchedItem.Address'); var match = { Cryptocurrency: combo.currencySymbol, Status: 2, Type: { $in: [1, 2] } }; if (dest) match.DestinationAddress = dest; return match; })() }}"
+        startPage: 1
+        pageSize: 20
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам, чтобы видеть момент появления TxId.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamFinalStatusRetryAttemptsS1 ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamFinalStatusRetryDelayMsS1 ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = Number(manualAllParamPollDelayMs ?? 5000); var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamFinalStatusRetryDelayMsS1 }}"
+    requireMatch: true
+    dependencies: [Transaction_TrxAudit]
+
+  Transaction_S1_ResolveTxId:
+    title: Фиксируем TxId для SafetyLevel 1 (для финального контроля)
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Transaction_S1_ResolveTxId
+    foreach:
+      items: "{{ (function(){ var combos = manualAllParamActiveCombos || []; for (var i = 0; i < combos.length; i += 1) { var combo = combos[i]?.combo; if (combo && Number(combo.safetyLevel ?? 0) === 1) return [true]; } return []; })() }}"
+      itemVar: s1Marker
+      indexVar: s1Index
+      labelTemplate: "S1"
+      allowEmpty: true
+    request:
+      body:
+        S1TxIds: "{{ (function(){ var combos = manualAllParamActiveCombos || []; var out = manualAllParamS1TxIds; if (!Array.isArray(out)) out = []; var startMs = Number(manualAllParamScenarioStartMs); var resolveWait = function(list, idx){ if (!Array.isArray(list)) return null; for (var i = 0; i < list.length; i += 1) { var entry = list[i]; if (entry && entry.activeIndex === idx) return { entry: entry, index: i }; } return null; }; var pickTxId = function(ctx, dest, currency){ if (!ctx) return null; var items = []; if (ctx.MatchedItem) items.push(ctx.MatchedItem); if (Array.isArray(ctx.Items)) items = items.concat(ctx.Items); var isTypeOk = function(item){ var t = item?.Type; return t === 1 || t === 2 || t === '1' || t === '2'; }; var isCurrencyOk = function(item){ if (!currency) return true; return item?.Cryptocurrency === currency; }; var isStatus2 = function(item){ return Number(item?.Status ?? -1) === 2; }; var isDateOk = function(item){ var ts = new Date(item?.Date || item?.NodeTime || 0).getTime(); if (!isFinite(ts)) return false; if (isFinite(startMs) && startMs > 0 && ts < startMs) return false; return true; }; var matchDest = function(item){ if (!dest) return false; return item?.DestinationAddress === dest; }; var candidates = []; for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it?.TxId) continue; if (!isTypeOk(it)) continue; if (!isCurrencyOk(it)) continue; if (!isStatus2(it)) continue; if (!isDateOk(it)) continue; candidates.push(it); } var pick = function(predicate){ for (var i = 0; i < candidates.length; i += 1) { var it = candidates[i]; if (predicate(it)) return it.TxId; } return null; }; /* Для S1 фиксируем TxId только при совпадении DestinationAddress, чтобы не брать чужие комиссии сети. */ if (dest) { var txId = pick(function(it){ return matchDest(it); }); if (txId) return txId; return null; } /* Если адрес получателя неизвестен, допускаем любой TxId по Type 1/2. */ var txId = pick(function(){ return true; }); if (txId) return txId; return null; }; for (var idx = 0; idx < combos.length; idx += 1) { var combo = combos[idx]?.combo; if (!combo || Number(combo.safetyLevel ?? 0) !== 1) continue; var dest = getByPath(Address_SelectDestination[idx], 'MatchedItem.Address'); var currency = combo.currencySymbol; var waitTarget = resolveWait(manualAllParamS1WaitTargets, idx); var waitCtx = waitTarget ? Transaction_S1_WaitTxId?.[waitTarget.index] : null; var txId = pickTxId(waitCtx, dest, currency) || pickTxId(Transaction_TrxAudit?.[idx], dest, currency) || pickTxId(Transaction_InProcess?.[idx], dest, currency); out[idx] = txId || null; } manualAllParamS1TxIds = out; return out; })() }}"
+    dependencies: [Transaction_S1_WaitTxId, Transaction_TrxAudit]
+
+  Transaction_LevelBase_Wait:
+    title: Ожидаем базовую транзакцию на транзит/прокси
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_LevelBase_Wait
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (function(){ var existing = manualAllParamBaseWaitTargets; if (!Array.isArray(existing)) existing = null; manualAllParamBaseWaitTargets = existing || (function(){ var combos = manualAllParamActiveCombos || []; var out = []; for (var i = 0; i < combos.length; i += 1) { var entry = combos[i]; if (entry && entry.combo && Number(entry.combo.safetyLevel ?? 0) >= 2) { out.push({ comboItem: entry, activeIndex: i }); } } return out; })(); return manualAllParamBaseWaitTargets; })() }}"
+      itemVar: levelBaseItem
+      indexVar: levelBaseIndex
+      labelTemplate: "{{ 'Ожидаем базовую транзакцию [Валюта ' + levelBaseItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + levelBaseItem.comboItem.combo.safetyLevel + ' | Комиссия ' + levelBaseItem.comboItem.combo.commissionType + ' | Стратегия ' + levelBaseItem.comboItem.combo.strategyId + ']' }}"
+      # Для SafetyLevel 1 этот шаг пропускаем.
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[levelBaseItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var combo = comboItem?.combo || {}; var isS1 = Number(combo.safetyLevel ?? 0) === 1; var attempts = Number(isS1 ? manualAllParamFinalStatusRetryAttemptsS1 : manualAllParamAuditWaitRetryAttempts); var delay = Number(isS1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamAuditWaitRetryDelayMs); if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Быстрое сужение по адресу отправителя, чтобы не ждать лишнее время.
+          Search: "{{ (function(){ var prep = Withdrawal_Prepare?.[levelBaseItem.activeIndex] || {}; var addrs = (Array.isArray(prep.WithdrawalAddresses) ? prep.WithdrawalAddresses : []).map(function(a){ return a?.Address; }).filter(Boolean); if (!addrs.length) { var sel = manualAllParamSourceSelection?.[levelBaseItem.comboItem.comboIndex]; if (Array.isArray(sel?.addresses)) addrs = sel.addresses; } if (!addrs.length) { var fallback = getByPath(Address_SelectSource[levelBaseItem.comboItem.comboIndex], 'MatchedItem.Address'); if (fallback) addrs = [fallback]; } return addrs.length ? addrs[0] : \"\"; })() }}"
+        match: "{{ (function(){ var combo = levelBaseItem?.comboItem?.combo || {}; var statuses = manualAllParamChainBaseStatuses || [1,2,4,5,7,8,9]; var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: statuses }, Type: { $in: [5, 9, 11, 12] } }; var prep = Withdrawal_Prepare?.[levelBaseItem.activeIndex] || {}; var addrs = (Array.isArray(prep.WithdrawalAddresses) ? prep.WithdrawalAddresses : []).map(function(a){ return a?.Address; }).filter(Boolean); if (!addrs.length) { var sel = manualAllParamSourceSelection?.[levelBaseItem.comboItem.comboIndex]; if (Array.isArray(sel?.addresses)) addrs = sel.addresses; } if (!addrs.length) { var fallback = getByPath(Address_SelectSource[levelBaseItem.comboItem.comboIndex], 'MatchedItem.Address'); if (fallback) addrs = [fallback]; } if (!addrs.length) return { Id: -1 }; match.SenderAddressesStr = { $in: addrs }; var comm = combo.commissionType; var commLower = String(comm).toLowerCase(); if (commLower === 'gas' || commLower === 'energy' || comm === 4 || comm === 5) { /* Фиксируем тип комиссии для Gas/Energy, чтобы не путать параллельные выводы. */ var commStr = (commLower === 'gas' || comm === 4) ? 'Gas' : 'Energy'; var commNum = commStr === 'Gas' ? 4 : 5; match.CommissionType = { $in: [comm, commStr, commNum] }; } /* Фиксируем сумму, чтобы выбрать базовую транзакцию, а не мелкие списания. */ var amt = Number(getByPath(Withdrawal_Prepare[levelBaseItem.activeIndex], 'AmountWithdraw') ?? 0); var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var decimals = 8; for (var i2 = 0; i2 < list.length; i2 += 1) { var c = list[i2]; if (c && c.Symbol === combo.currencySymbol) { decimals = Number(c.Decimal ?? 8); break; } } if (!isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; if (amt > 0) match.AmountMinusCommission = Number((-amt).toFixed(decimals)); return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для анализа цепочки.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    # Если комиссия не сформирована (нет TRX-движений), не блокируем сценарий.
+    requireMatch: false
+    dependencies: [Transaction_TrxAudit]
+
+  Transaction_Chain_Base:
+    title: Проверяем базовую агрегацию (Gas/Energy)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_Base
+    foreach:
+      # В цепочку включаем Gas и Energy (у Energy тот же прокси-цикл, что и у Gas).
+      items: "{{ (manualAllParamChainTargets = manualAllParamChainTargets || (function(){ var list = manualAllParamActiveCombos || []; var out = []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry || !entry.combo) continue; var comm = entry.combo.commissionType; var isGas = String(comm).toLowerCase() === 'gas' || Number(comm) === 4; var isEnergy = String(comm).toLowerCase() === 'energy' || Number(comm) === 5; var isChain = isGas || isEnergy; if (entry.combo.safetyLevel >= 2 && isChain) out.push({ comboItem: entry, activeIndex: i }); } return out; })(), manualAllParamChainTargets) }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем базовую агрегацию [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Окно поиска от момента подтверждения, чтобы не подцепить старые транзакции.
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamFinalDepositRetryAttempts ?? manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter:
+            SpecName: "&"
+          Filters:
+            - Type: 3
+              Column: "Type"
+              Items: [5, 9, 11, 12]
+        match: "{{ (function(){ var comboItem = chainItem.comboItem; var combo = comboItem.combo; var match = {}; var merchantId = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); if (merchantId !== undefined && merchantId !== null) match.MerchantId = merchantId; match.Cryptocurrency = combo.currencySymbol; var sender = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); if (sender) match.SenderAddressesStr = sender; var baseWaitTargets = manualAllParamBaseWaitTargets || []; var baseWaitIndex = -1; for (var i = 0; i < baseWaitTargets.length; i += 1) { var entry = baseWaitTargets[i]; if (entry && entry.activeIndex === chainItem.activeIndex) { baseWaitIndex = i; break; } } var baseWaitCtx = baseWaitIndex >= 0 ? Transaction_LevelBase_Wait?.[baseWaitIndex] : null; var baseWaitTx = baseWaitCtx?.MatchedItem || (Array.isArray(baseWaitCtx?.Items) && baseWaitCtx.Items.length ? baseWaitCtx.Items[0] : null); /* Берем базовую транзакцию из ожидания, чтобы не перепутать Gas/Energy. */ if (baseWaitTx?.Id !== undefined && baseWaitTx?.Id !== null) { var baseId = baseWaitTx.Id; match.Id = { $in: [baseId, String(baseId)] }; } else if (baseWaitTx?.TxId) { match.TxId = baseWaitTx.TxId; } var comm = combo.commissionType; var commLower = String(comm).toLowerCase(); if (commLower === 'gas' || commLower === 'energy' || comm === 4 || comm === 5) { /* Фиксируем тип комиссии для Gas/Energy, чтобы не путать параллельные выводы. */ var commStr = (commLower === 'gas' || comm === 4) ? 'Gas' : 'Energy'; var commNum = commStr === 'Gas' ? 4 : 5; match.CommissionType = { $in: [comm, commStr, commNum] }; } else if (comm !== undefined && comm !== null && comm !== '') match.CommissionType = comm; var amt = Number(getByPath(Withdrawal_Prepare[chainItem.activeIndex], 'AmountWithdraw') ?? 0); var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var decimals = 8; for (var i2 = 0; i2 < list.length; i2 += 1) { var c = list[i2]; if (c && c.Symbol === combo.currencySymbol) { decimals = Number(c.Decimal ?? 8); break; } } if (!isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; match.AmountMinusCommission = Number((-amt).toFixed(decimals)); match.Status = { $in: manualAllParamChainBaseStatuses || [1, 2, 4, 5, 7, 8, 9] }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для финального прихода.
+        includeRawResponses: true
+        # Динамически ограничиваем ретраи оставшимся временем сценария.
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamFinalDepositRetryAttempts ?? manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: true
+    dependencies: [Transaction_InProcess, Transaction_TrxAudit, Transaction_LevelBase_Wait]
+
+  Transaction_Chain_Fee:
+    title: Проверяем оплату комиссии сети отправителем
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_Fee
+    foreach:
+      # Для Energy оплата комиссии (Type 8) может отсутствовать, чтобы не ловить ложные фейлы - проверяем только Gas.
+      items: "{{ (function(){ var list = manualAllParamChainTargets || []; var out = []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry || !entry.comboItem || !entry.comboItem.combo) continue; var comm = entry.comboItem.combo.commissionType; var isGas = String(comm).toLowerCase() === 'gas' || Number(comm) === 4; if (isGas) out.push(entry); } return out; })() }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем оплату комиссии сети отправителем [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+        # Комиссия в TRX может фиксироваться как Type 8 или как обычный перевод (Type 5).
+        match: "{{ (function(){ var combo = chainItem.comboItem.combo || {}; var gasSymbol = combo.gasSymbol || (manualAllParamGasCurrencyMap || {})[combo.currencySymbol]; var baseCtx = Transaction_Chain_Base?.[chainIndex] || {}; var baseItem = baseCtx?.MatchedItem || (Array.isArray(baseCtx?.Items) && baseCtx.Items.length ? baseCtx.Items[0] : null); var baseId = baseItem?.Id; var baseTxId = baseItem?.TxId; var baseDest = baseItem?.DestinationAddress; /* Используем InitiatorId/OrderId, если он есть, иначе fallback на Id транзакции. */ var baseInitiatorId = (baseItem?.InitiatorId ?? baseItem?.OrderId ?? baseId); var statuses = manualAllParamChainBaseStatuses || [1, 2, 4, 5, 7, 8, 9]; var auditCtx = Transaction_TrxAudit?.[chainItem.activeIndex]; var pool = []; if (auditCtx?.MatchedItem) pool.push(auditCtx.MatchedItem); if (Array.isArray(auditCtx?.Items)) pool = pool.concat(auditCtx.Items); var isType = function(item, types){ var t = item?.Type; for (var k = 0; k < types.length; k += 1) { if (t === types[k] || String(t) === String(types[k])) return true; } return false; }; var pickAudit = function(types){ var best = null; for (var i = 0; i < pool.length; i += 1) { var it = pool[i]; if (!it || !isType(it, types)) continue; if (gasSymbol && it.Cryptocurrency && it.Cryptocurrency !== gasSymbol) continue; if (!best || Number(it.Status ?? -1) === 2) best = it; if (Number(it.Status ?? -1) === 2) break; } return best; }; var feeAudit = pickAudit([8, '8']); if (!feeAudit) feeAudit = pickAudit([5, '5']); if (feeAudit) { /* Приоритет — точная привязка к записи из аудита. */ var matchAudit = { Type: feeAudit.Type, Status: { $in: statuses } }; if (gasSymbol) matchAudit.Cryptocurrency = gasSymbol; if (feeAudit.TxId) { matchAudit.TxId = feeAudit.TxId; return matchAudit; } if (feeAudit.Id !== undefined && feeAudit.Id !== null) { matchAudit.Id = { $in: [feeAudit.Id, String(feeAudit.Id)] }; return matchAudit; } if ((feeAudit.Type === 8 || feeAudit.Type === '8') && baseInitiatorId !== undefined && baseInitiatorId !== null && baseInitiatorId !== '') { matchAudit.InitiatorId = { $in: [baseInitiatorId, String(baseInitiatorId)] }; return matchAudit; } if (baseTxId) matchAudit.TxId = baseTxId; return matchAudit; } /* Fallback: в этой среде списание комиссии фиксируется Type 5, адрес назначения равен прокси. */ var match = { Status: { $in: statuses } }; if (gasSymbol) match.Cryptocurrency = gasSymbol; if (baseDest) { match.Type = { $in: [5, '5'] }; match.DestinationAddress = baseDest; return match; } match.Type = { $in: [8, '8'] }; if (baseInitiatorId !== undefined && baseInitiatorId !== null && baseInitiatorId !== '') { match.InitiatorId = { $in: [baseInitiatorId, String(baseInitiatorId)] }; return match; } if (baseTxId) match.TxId = baseTxId; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    # Если комиссия не сформирована (нет TRX-движений), не блокируем сценарий.
+    requireMatch: false
+    dependencies: [Transaction_Chain_Base]
+
+  Transaction_Chain_ProxyWithdrawal:
+    title: Проверяем вывод с прокси
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_ProxyWithdrawal
+    foreach:
+      items: "{{ (manualAllParamChainTargets = manualAllParamChainTargets || [], manualAllParamChainTargets) }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем вывод с прокси [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter:
+            SpecName: "&"
+          Filters:
+            - Type: 3
+              Column: "Type"
+              # Для proxy-вывода встречаются разные типы (2/9/11/12), оставляем все.
+              Items: [2, 9, 11, 12]
+        # Для Energy дожидаемся Completed, чтобы финальное поступление появилось с TxId.
+        # Используем аудит для точной привязки к нужному выводу.
+        match: "{{ (function(){ var combo = chainItem.comboItem.combo || {}; var base = Transaction_Chain_Base?.[chainIndex]?.MatchedItem; var transit = base?.DestinationAddress; var amount = Number(getByPath(Withdrawal_Prepare[chainItem.activeIndex], 'AmountWithdraw') ?? 0); var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var decimals = 8; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === combo.currencySymbol) { decimals = Number(c.Decimal ?? 8); break; } } if (!isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; var comm = combo.commissionType; var commLower = String(comm).toLowerCase(); var statuses = manualAllParamChainBaseStatuses || [1, 2, 4, 5, 7, 8, 9]; var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: statuses } }; var allowedTypes = [2, 9, 11, 12]; var isTypeOk = function(item){ var t = item?.Type; for (var k = 0; k < allowedTypes.length; k += 1) { if (t === allowedTypes[k] || String(t) === String(allowedTypes[k])) return true; } return false; }; var isOrderOk = function(item){ var ot = item?.OrderType; return !ot || ot === 'ProxyWithdrawal'; }; var isCommOk = function(item){ var v = item?.CommissionType; if (commLower === 'gas' || comm === 4) return v === comm || v === 'Gas' || v === 4 || String(v).toLowerCase() === 'gas'; if (commLower === 'energy' || comm === 5) return v === comm || v === 'Energy' || v === 5 || String(v).toLowerCase() === 'energy'; return v === comm; }; var scenarioName = manualAllParamScenarioName || 'WithdrawalManual_USDT-TRC20'; var uid = (manualAllParamUidTags || [])[chainItem.activeIndex]; var expectedComment = '[' + scenarioName + ' | Валюта ' + combo.currencySymbol + ' | Уровень безопасности ' + combo.safetyLevel + ' | Комиссия ' + combo.commissionType + ' | Стратегия ' + combo.strategyId + ']'; /* Отсекаем старые записи аудита, чтобы не брать TxId из прошлых прогонов. */ var startMs = Number(manualAllParamScenarioStartMs); var minMs = (isFinite(startMs) && startMs > 0) ? startMs : null; var isDateOk = function(item){ if (!item) return false; if (minMs === null) return true; var ts = new Date(item?.Date || item?.NodeTime || 0).getTime(); if (!isFinite(ts)) return false; return ts >= minMs; }; var isCommentOk = function(item){ var c = item?.Comment; if (c === undefined || c === null) return false; var text = String(c); if (uid) return text.indexOf(uid) !== -1; if (expectedComment) return text.indexOf(expectedComment) !== -1; return false; }; var isAuditCandidate = function(item){ if (!isTypeOk(item) || !isOrderOk(item) || !isCommOk(item)) return false; if (item?.Cryptocurrency && item.Cryptocurrency !== combo.currencySymbol) return false; if (!isDateOk(item)) return false; return true; }; var auditCtx = Transaction_TrxAudit?.[chainItem.activeIndex]; var pool = []; if (auditCtx?.MatchedItem) pool.push(auditCtx.MatchedItem); if (Array.isArray(auditCtx?.Items)) pool = pool.concat(auditCtx.Items); var auditItem = null; var auditByComment = null; for (i = 0; i < pool.length; i += 1) { var it = pool[i]; if (!isAuditCandidate(it)) continue; if (!isCommentOk(it)) continue; if (!auditByComment || Number(it.Status ?? -1) === 2) auditByComment = it; if (Number(it.Status ?? -1) === 2) break; } if (auditByComment) { auditItem = auditByComment; } else { for (i = 0; i < pool.length; i += 1) { var it2 = pool[i]; if (!isAuditCandidate(it2)) continue; if (!auditItem || Number(it2.Status ?? -1) === 2) auditItem = it2; if (Number(it2.Status ?? -1) === 2) break; } } if (auditItem?.TxId) { match.TxId = auditItem.TxId; return match; } if (auditItem?.Id !== undefined && auditItem?.Id !== null) { match.Id = { $in: [auditItem.Id, String(auditItem.Id)] }; return match; } /* Если базовая транзакция уже proxy-вывод, матчим по ней. */ var baseIsProxy = base && (base.OrderType === 'ProxyWithdrawal' || base.InitiatorType === 'ProxyWithdrawal'); if (baseIsProxy) { match.OrderType = 'ProxyWithdrawal'; match.InitiatorType = 'ProxyWithdrawal'; if (base.Type !== undefined && base.Type !== null) match.Type = { $in: [base.Type, String(base.Type)] }; if (base.TxId) { match.TxId = base.TxId; return match; } if (base.Id !== undefined && base.Id !== null) { match.Id = { $in: [base.Id, String(base.Id)] }; return match; } } /* Fallback на исходные фильтры, если в аудите нет подходящего вывода. */ match.OrderType = 'ProxyWithdrawal'; match.InitiatorType = 'ProxyWithdrawal'; match.Type = { $in: allowedTypes }; if (commLower === 'gas' || commLower === 'energy' || comm === 4 || comm === 5) { var commStr = (commLower === 'gas' || comm === 4) ? 'Gas' : 'Energy'; var commNum = commStr === 'Gas' ? 4 : 5; match.CommissionType = { $in: [comm, commStr, commNum] }; } else if (comm !== undefined && comm !== null && comm !== '') match.CommissionType = comm; var refComment = (function(){ var inProc = Transaction_InProcess?.[chainItem.activeIndex]?.MatchedItem; var audit = Transaction_TrxAudit?.[chainItem.activeIndex]?.MatchedItem; var c = inProc?.Comment || audit?.Comment; if (c === undefined || c === null) return ''; return String(c).trim(); })(); var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); if (uid) { /* Сначала пробуем UID, чтобы исключить чужие транзакции. */ match.Comment = { $contains: uid }; } else if (refComment) { /* Используем фактический комментарий, если он есть. */ match.Comment = { $contains: refComment }; } else if (expectedComment) { /* Иначе используем ожидаемый комментарий для разделения цепочек. */ match.Comment = { $contains: expectedComment }; } if (!match.Comment && dest) { match.DestinationAddress = dest; } if (!match.Comment && !dest && transit) { /* Fallback на адрес транзита, если нет комментария и адреса получателя. */ match.SenderAddressesStr = { $contains: transit }; } if (amount > 0) match.AmountMinusCommission = Number((-amount).toFixed(decimals)); return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: true
+    dependencies: [Transaction_Chain_Fee]
+
+  Transaction_Chain_ProxyCommissionWithdrawal:
+    title: Проверяем списание комиссии на прокси
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_ProxyCommissionWithdrawal
+    # Шаг необязателен: в некоторых средах нет отдельных Type 6.
+    continueOnError: true
+    foreach:
+      # Комиссия на прокси применима к Gas, для Energy шаг пропускаем.
+      items: "{{ (function(){ var list = manualAllParamChainTargets || []; var out = []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry || !entry.comboItem || !entry.comboItem.combo) continue; var comm = entry.comboItem.combo.commissionType; var isGas = String(comm).toLowerCase() === 'gas' || Number(comm) === 4; if (isGas) out.push(entry); } return out; })() }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем списание комиссии на прокси [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+        # Связка по аудиту или адресу базы, т.к. InitiatorId может быть null.
+        match: "{{ (function(){ var gasSymbol = chainItem.comboItem.combo.gasSymbol || (manualAllParamGasCurrencyMap || {})[chainItem.comboItem.combo.currencySymbol]; var match = { Type: 6, Cryptocurrency: gasSymbol, Status: 2 }; var auditCtx = Transaction_TrxAudit?.[chainItem.activeIndex]; var pool = []; if (auditCtx?.MatchedItem) pool.push(auditCtx.MatchedItem); if (Array.isArray(auditCtx?.Items)) pool = pool.concat(auditCtx.Items); var auditItem = null; for (var i = 0; i < pool.length; i += 1) { var it = pool[i]; if (!it || (it.Type !== 6 && it.Type !== '6')) continue; if (gasSymbol && it.Cryptocurrency && it.Cryptocurrency !== gasSymbol) continue; if (!auditItem || Number(it.Status ?? -1) === 2) auditItem = it; if (Number(it.Status ?? -1) === 2) break; } if (auditItem?.TxId) { match.TxId = auditItem.TxId; return match; } if (auditItem?.Id !== undefined && auditItem?.Id !== null) { match.Id = { $in: [auditItem.Id, String(auditItem.Id)] }; return match; } var proxy = Transaction_Chain_ProxyWithdrawal?.[chainIndex]?.MatchedItem; if (!proxy) return { Id: -1 }; var base = Transaction_Chain_Base?.[chainIndex]?.MatchedItem; var destList = []; var pushAddr = function(v){ if (v && destList.indexOf(v) === -1) destList.push(v); }; pushAddr(proxy.SenderAddressesStr); if (Array.isArray(proxy.SenderAddresses)) { for (var p = 0; p < proxy.SenderAddresses.length; p += 1) pushAddr(proxy.SenderAddresses[p]); } pushAddr(base?.SenderAddressesStr); /* Ищем комиссию по адресу базы/прокси, если аудит не дал Id. */ if (destList.length === 1) match.DestinationAddress = destList[0]; else if (destList.length > 1) match.DestinationAddress = { $in: destList }; if (proxy.MerchantId !== undefined && proxy.MerchantId !== null) match.MerchantId = proxy.MerchantId; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamProxyCommissionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: false
+    dependencies: [Transaction_Chain_ProxyWithdrawal]
+
+  Transaction_Chain_ProxyCommissionDeposit:
+    title: Проверяем поступление комиссии на прокси
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_ProxyCommissionDeposit
+    # Шаг необязателен: в некоторых средах нет отдельных Type 7.
+    continueOnError: true
+    foreach:
+      # Комиссия на прокси применима к Gas, для Energy шаг пропускаем.
+      items: "{{ (function(){ var list = manualAllParamChainTargets || []; var out = []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry || !entry.comboItem || !entry.comboItem.combo) continue; var comm = entry.comboItem.combo.commissionType; var isGas = String(comm).toLowerCase() === 'gas' || Number(comm) === 4; if (isGas) out.push(entry); } return out; })() }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем поступление комиссии на прокси [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+        # Связка по адресу прокси (DestinationAddress), т.к. InitiatorId может быть null.
+        match: "{{ (function(){ var proxy = Transaction_Chain_ProxyWithdrawal?.[chainIndex]?.MatchedItem; var gasSymbol = chainItem.comboItem.combo.gasSymbol || (manualAllParamGasCurrencyMap || {})[chainItem.comboItem.combo.currencySymbol]; if (!proxy) return { Id: -1 }; var match = { Type: 7, Cryptocurrency: gasSymbol, Status: 2 }; /* Ищем комиссию по адресу прокси, т.к. InitiatorId может быть null. */ var proxyAddr = proxy.SenderAddressesStr || (Array.isArray(proxy.SenderAddresses) && proxy.SenderAddresses.length ? proxy.SenderAddresses[0] : null); if (proxyAddr) match.DestinationAddress = proxyAddr; if (proxy.MerchantId !== undefined && proxy.MerchantId !== null) match.MerchantId = proxy.MerchantId; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamProxyCommissionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: false
+    dependencies: [Transaction_Chain_ProxyCommissionWithdrawal]
+
+  Transaction_Chain_ProxyActivation:
+    title: Проверяем активацию транзитного адреса
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_ProxyActivation
+    # Шаг необязателен: активация может фиксироваться иначе или не создаваться.
+    continueOnError: true
+    foreach:
+      # Активация транзита в текущем виде нужна для Gas, Energy пропускаем.
+      items: "{{ (function(){ var list = manualAllParamChainTargets || []; var out = []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry || !entry.comboItem || !entry.comboItem.combo) continue; var comm = entry.comboItem.combo.commissionType; var isGas = String(comm).toLowerCase() === 'gas' || Number(comm) === 4; if (isGas) out.push(entry); } return out; })() }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем активацию транзитного адреса [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+        # Активация транзита фиксируется по адресу отправителя прокси (Type 7), чтобы не путать с базовым адресом.
+        match: "{{ (function(){ var base = Transaction_Chain_Base?.[chainIndex]?.MatchedItem; var proxy = Transaction_Chain_ProxyWithdrawal?.[chainIndex]?.MatchedItem; var transit = proxy?.SenderAddressesStr || (Array.isArray(proxy?.SenderAddresses) && proxy.SenderAddresses.length ? proxy.SenderAddresses[0] : null) || base?.DestinationAddress; var gasSymbol = chainItem.comboItem.combo.gasSymbol || (manualAllParamGasCurrencyMap || {})[chainItem.comboItem.combo.currencySymbol]; if (!transit) return { Id: -1 }; var match = { Type: 7, Cryptocurrency: gasSymbol, Status: 2, DestinationAddress: transit }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamProxyCommissionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: false
+    dependencies: [Transaction_Chain_ProxyCommissionDeposit]
+
+  # Первый этап: ищем финальный депозит по устойчивым признакам, без требования Status=2.
+  Transaction_Chain_FinalDeposit_Lookup:
+    title: Находим финальное поступление (без ожидания статуса)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_FinalDeposit_Lookup
+    foreach:
+      items: "{{ (manualAllParamChainTargets = manualAllParamChainTargets || [], manualAllParamChainTargets) }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Найти финальное поступление [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamFinalDepositRetryAttempts ?? manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Не полагаемся на поиск по InitiatorId: он фильтрует выборку нестабильно.
+          Search: "{{ (function(){ var combo = chainItem.comboItem.combo || {}; var inProc = Transaction_InProcess?.[chainItem.activeIndex]?.MatchedItem; var audit = Transaction_TrxAudit?.[chainItem.activeIndex]?.MatchedItem; var refComment = inProc?.Comment || audit?.Comment; if (refComment !== undefined && refComment !== null && String(refComment).trim() !== '') return String(refComment).trim(); var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); if (dest) return dest; var scenarioName = manualAllParamScenarioName || 'WithdrawalManual_USDT-TRC20'; var expectedComment = '[' + scenarioName + ' | Валюта ' + combo.currencySymbol + ' | Уровень безопасности ' + combo.safetyLevel + ' | Комиссия ' + combo.commissionType + ' | Стратегия ' + combo.strategyId + ']'; if (expectedComment) return expectedComment; var proxy = Transaction_Chain_ProxyWithdrawal?.[chainIndex]?.MatchedItem; var base = Transaction_Chain_Base?.[chainIndex]?.MatchedItem; var initId = base?.InitiatorId ?? base?.OrderId ?? proxy?.InitiatorId ?? proxy?.OrderId; if (initId !== undefined && initId !== null && initId !== '') return String(initId); return \"\"; })() }}"
+        match: "{{ (function(){ var combo = chainItem.comboItem.combo || {}; var proxy = Transaction_Chain_ProxyWithdrawal?.[chainIndex]?.MatchedItem; var base = Transaction_Chain_Base?.[chainIndex]?.MatchedItem; var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); var initId = base?.InitiatorId ?? base?.OrderId ?? proxy?.InitiatorId ?? proxy?.OrderId; var statuses = manualAllParamChainBaseStatuses || [1, 2, 4, 5, 7, 8, 9]; var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: statuses }, Type: { $in: [1, 2] } }; if (initId !== undefined && initId !== null && initId !== '') { match.InitiatorId = { $in: [initId, String(initId)] }; } else { var inProc = Transaction_InProcess?.[chainItem.activeIndex]?.MatchedItem; var audit = Transaction_TrxAudit?.[chainItem.activeIndex]?.MatchedItem; var refComment = inProc?.Comment || audit?.Comment; var scenarioName = manualAllParamScenarioName || 'WithdrawalManual_USDT-TRC20'; var expectedComment = '[' + scenarioName + ' | Валюта ' + combo.currencySymbol + ' | Уровень безопасности ' + combo.safetyLevel + ' | Комиссия ' + combo.commissionType + ' | Стратегия ' + combo.strategyId + ']'; if (refComment) match.Comment = { $contains: String(refComment).trim() }; else if (expectedComment) match.Comment = { $contains: expectedComment }; } if (dest) match.DestinationAddress = dest; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamFinalDepositRetryAttempts ?? manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    # Lookup не валит сценарий: финал подтверждаем отдельным шагом.
+    requireMatch: false
+    dependencies: [Transaction_Chain_ProxyActivation]
+
+  Transaction_Chain_FinalDeposit:
+    title: Проверяем финальное поступление
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Chain_FinalDeposit
+    foreach:
+      items: "{{ (manualAllParamChainTargets = manualAllParamChainTargets || [], manualAllParamChainTargets) }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем финальное поступление [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamFinalDepositRetryAttempts ?? manualAllParamCompletionRetryAttempts ?? 12); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем выборку по Id/TxId найденной записи, Id берём только при финальном статусе.
+          Search: "{{ (function(){ var lookup = Transaction_Chain_FinalDeposit_Lookup?.[chainIndex]?.MatchedItem; var statusOk = lookup?.Status !== undefined && lookup?.Status !== null && String(lookup.Status) === '2'; if (lookup?.TxId) return lookup.TxId; if (statusOk && lookup?.Id !== undefined && lookup?.Id !== null) return String(lookup.Id); var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); return dest || ''; })() }}"
+        # Второй этап: ждём финальный статус по найденной записи.
+        match: "{{ (function(){ var combo = chainItem.comboItem.combo || {}; var lookup = Transaction_Chain_FinalDeposit_Lookup?.[chainIndex]?.MatchedItem; var match = { Cryptocurrency: combo.currencySymbol, Status: 2, Type: 1 }; /* Финальное поступление должно быть Type 1. */ var statusOk = lookup?.Status !== undefined && lookup?.Status !== null && String(lookup.Status) === '2'; if (lookup?.TxId) { match.TxId = lookup.TxId; return match; } if (statusOk && lookup?.Id !== undefined && lookup?.Id !== null) { /* Не используем Id из промежуточной записи. */ match.Id = { $in: [lookup.Id, String(lookup.Id)] }; return match; } /* Для Type 1 комментарий не используем: поле пустое. */ var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); if (dest) { match.DestinationAddress = dest; return match; } return { Id: -1 }; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamFinalDepositRetryAttempts ?? manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: true
+    dependencies: [Transaction_Chain_FinalDeposit_Lookup]
+
+  # Сохраняем список комбинаций SafetyLevel 2 для последующей проверки цепочки.
+  Transaction_Level2_BaseTransit:
+    title: Проверяем вывод на транзитный адрес (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_Base
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (manualAllParamLevel2Targets = manualAllParamLevel2Targets || (function(){ var combos = manualAllParamActiveCombos || []; var out = []; var i = 0; for (; i < combos.length; i += 1) { var entry = combos[i]; if (entry && entry.combo && Number(entry.combo.safetyLevel ?? 0) === 2) { out.push({ comboItem: entry, activeIndex: i }); } } return out; })(), manualAllParamLevel2Targets) }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем вывод на транзитный адрес [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var combo = comboItem?.combo || {}; var isS1 = Number(combo.safetyLevel ?? 0) === 1; var attempts = Number(isS1 ? manualAllParamFinalStatusRetryAttemptsS1 : manualAllParamAuditWaitRetryAttempts); var delay = Number(isS1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamAuditWaitRetryDelayMs); if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем выборку по TxId/Id (TxId приоритетнее, поиск по Id может не сработать).
+          Search: "{{ (function(){ var pick = function(ctx, types){ if (!ctx) return null; var typeSet = null; if (Array.isArray(types) && types.length) { typeSet = {}; for (var t = 0; t < types.length; t += 1) typeSet[types[t]] = true; } var isAllowed = function(item){ if (!item) return false; if (!typeSet) return true; return typeSet[item.Type] === true; }; if (ctx.Matched && isAllowed(ctx.MatchedItem)) return ctx.MatchedItem; if (Array.isArray(ctx.Items) && ctx.Items.length) { for (var i = 0; i < ctx.Items.length; i += 1) { var item = ctx.Items[i]; if (isAllowed(item)) return item; } } return null; }; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var inProcCtx = Transaction_InProcess?.[level2Item.activeIndex]; var baseWaitCtx = Transaction_LevelBase_Wait?.[level2Item.activeIndex]; var tx = pick(auditCtx, [5, 9, 11, 12]) || pick(inProcCtx, [5, 9, 11, 12]) || pick(baseWaitCtx, [5, 9, 11, 12]) || pick(auditCtx) || pick(inProcCtx) || pick(baseWaitCtx); if (!tx) return \"\"; if (tx.TxId) return tx.TxId; if (tx.DestinationAddress) return tx.DestinationAddress; var sender = tx.SenderAddressesStr || (Array.isArray(tx.SenderAddresses) && tx.SenderAddresses.length ? tx.SenderAddresses[0] : null); if (sender) return sender; return \"\"; })() }}"
+        # Включаем debug для трассировки матчей и статусов по шагу.
+        debug: true
+        # Базовая транзакция SafetyLevel 2: приоритет Type 5/9/11/12 (реальные типы могут отличаться).
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var statuses = manualAllParamChainBaseStatuses || [1, 2, 4, 5, 7, 8, 9]; var pick = function(ctx, types){ if (!ctx) return null; var typeSet = null; if (Array.isArray(types) && types.length) { typeSet = {}; for (var t = 0; t < types.length; t += 1) typeSet[types[t]] = true; } var isAllowed = function(item){ if (!item) return false; if (!typeSet) return true; return typeSet[item.Type] === true; }; if (ctx.Matched && isAllowed(ctx.MatchedItem)) return ctx.MatchedItem; if (Array.isArray(ctx.Items) && ctx.Items.length) { for (var i = 0; i < ctx.Items.length; i += 1) { var item = ctx.Items[i]; if (isAllowed(item)) return item; } } return null; }; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var inProcCtx = Transaction_InProcess?.[level2Item.activeIndex]; var baseWaitCtx = Transaction_LevelBase_Wait?.[level2Item.activeIndex]; var tx = pick(auditCtx, [5, 9, 11, 12]) || pick(inProcCtx, [5, 9, 11, 12]) || pick(baseWaitCtx, [5, 9, 11, 12]) || pick(auditCtx) || pick(inProcCtx) || pick(baseWaitCtx); var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: statuses } }; if (tx) { if (tx.TxId) { match.TxId = tx.TxId; } else if (tx.Id !== undefined && tx.Id !== null) { match.Id = { $in: [tx.Id, String(tx.Id)] }; } else if (tx.DestinationAddress) { match.DestinationAddress = tx.DestinationAddress; } return match; } var merchantId = getByPath(Address_SelectSource[level2Item.comboItem.comboIndex], 'MatchedItem.MerchantId'); if (merchantId !== undefined && merchantId !== null) match.MerchantId = merchantId; var sender = getByPath(Address_SelectSource[level2Item.comboItem.comboIndex], 'MatchedItem.Address'); if (sender) match.SenderAddressesStr = sender; var amt = Number(getByPath(Withdrawal_Prepare[level2Item.activeIndex], 'AmountWithdraw') ?? 0); var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var decimals = 8; for (var i2 = 0; i2 < list.length; i2 += 1) { var c = list[i2]; if (c && c.Symbol === combo.currencySymbol) { decimals = Number(c.Decimal ?? 8); break; } } if (!isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; if (amt > 0) match.AmountMinusCommission = Number((-amt).toFixed(decimals)); return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для трассировки статусов.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    requireMatch: true
+    dependencies: [Transaction_LevelBase_Wait]
+
+  Transaction_Level2_TransitDeposit:
+    title: Проверяем пополнение транзитного адреса (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_TransitDeposit
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (manualAllParamLevel2Targets = manualAllParamLevel2Targets || [], manualAllParamLevel2Targets) }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем пополнение транзитного адреса [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 30); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем выборку по TxId/адресу, чтобы не упираться в поиск по Id.
+          Search: "{{ (function(){ var getBase = function(ctx){ return ctx?.MatchedItem || (Array.isArray(ctx?.Items) && ctx.Items.length ? ctx.Items[0] : null); }; var base = getBase(Transaction_Level2_Base[level2Index]); var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var allowed = { 5: true, 9: true, 11: true, 12: true }; if (auditCtx?.MatchedItem && allowed[auditCtx.MatchedItem.Type]) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (item && allowed[item.Type]) { auditItem = item; break; } } } var tx = auditItem || base; if (!tx) return \"\"; if (tx.TxId) return tx.TxId; if (tx.DestinationAddress) return tx.DestinationAddress; var sender = tx.SenderAddressesStr || (Array.isArray(tx.SenderAddresses) && tx.SenderAddresses.length ? tx.SenderAddresses[0] : null); if (sender) return sender; return \"\"; })() }}"
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var getBase = function(ctx){ return ctx?.MatchedItem || (Array.isArray(ctx?.Items) && ctx.Items.length ? ctx.Items[0] : null); }; var base = getBase(Transaction_Level2_Base[level2Index]); var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var allowed = { 5: true, 9: true, 11: true, 12: true }; if (auditCtx?.MatchedItem && allowed[auditCtx.MatchedItem.Type]) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (item && allowed[item.Type]) { auditItem = item; break; } } } var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: [1, 7, 4, 5, 2] } }; if (auditItem?.TxId) match.TxId = auditItem.TxId; else if (base?.DestinationAddress) match.DestinationAddress = base.DestinationAddress; else return { Id: -1 }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для анализа статусов транзита.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    requireMatch: true
+
+  Transaction_Level2_TransitDepositFinal:
+    title: Проверяем завершение пополнения транзитного адреса (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_TransitDepositFinal
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (manualAllParamLevel2Targets = manualAllParamLevel2Targets || [], manualAllParamLevel2Targets) }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем завершение пополнения транзита [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 30); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем выборку по TxId транзита (если есть), иначе по адресу транзита.
+          Search: "{{ (function(){ var getBase = function(ctx){ return ctx?.MatchedItem || (Array.isArray(ctx?.Items) && ctx.Items.length ? ctx.Items[0] : null); }; var deposit = getBase(Transaction_Level2_TransitDeposit[level2Index]); if (deposit?.TxId) return deposit.TxId; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var allowed = { 5: true, 9: true, 11: true, 12: true }; if (auditCtx?.MatchedItem && allowed[auditCtx.MatchedItem.Type]) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (item && allowed[item.Type]) { auditItem = item; break; } } } var tx = deposit || auditItem; if (!tx) return \"\"; if (tx.DestinationAddress) return tx.DestinationAddress; var sender = tx.SenderAddressesStr || (Array.isArray(tx.SenderAddresses) && tx.SenderAddresses.length ? tx.SenderAddresses[0] : null); if (sender) return sender; return \"\"; })() }}"
+          # Ищем финал транзита по типам транзитных операций.
+          Filter:
+            SpecName: "&"
+          Filters:
+            - Type: 3
+              Column: "Type"
+              Items: [9, 5, 11, 12]
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var getBase = function(ctx){ return ctx?.MatchedItem || (Array.isArray(ctx?.Items) && ctx.Items.length ? ctx.Items[0] : null); }; var deposit = getBase(Transaction_Level2_TransitDeposit[level2Index]); var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var allowed = { 5: true, 9: true, 11: true, 12: true }; if (auditCtx?.MatchedItem && allowed[auditCtx.MatchedItem.Type]) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (item && allowed[item.Type]) { auditItem = item; break; } } } var ref = deposit || auditItem; if (!ref) return { Id: -1 }; var gasSymbol = combo.gasSymbol || (manualAllParamGasCurrencyMap || {})[combo.currencySymbol]; var currency = gasSymbol ? { $in: [combo.currencySymbol, gasSymbol] } : combo.currencySymbol; /* Для токенов допускаем газ-валюту. */ var match = { Cryptocurrency: currency, Status: 2 }; if (deposit?.TxId) { match.TxId = deposit.TxId; return match; } if (ref.TxId) match.TxId = ref.TxId; else if (ref.DestinationAddress) match.DestinationAddress = ref.DestinationAddress; else return { Id: -1 }; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для финала транзита.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    requireMatch: true
+    dependencies: [Transaction_Level2_TransitDeposit]
+
+  Transaction_Level2_ProxyWithdrawal:
+    title: Проверяем вывод с прокси на адрес получателя (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_ProxyWithdrawal
+    # Включаем отладку, чтобы видеть, почему транзакция не матчится.
+    debug: true
+    debugSampleSize: 5
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (manualAllParamLevel2Targets = manualAllParamLevel2Targets || [], manualAllParamLevel2Targets) }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем вывод с прокси на получателя [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 30); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем выборку по Id/TxId, если они уже известны.
+          Search: "{{ (function(){ var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); var isTarget = function(item){ if (!item) return false; if (dest && item.DestinationAddress && item.DestinationAddress !== dest) return false; if (item.OrderType === \"ProxyWithdrawal\" || item.OrderType === \"Exchange\") return true; if (!item.OrderType && (item.Type === 2 || item.Type === 10)) return true; return false; }; if (isTarget(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isTarget(item)) { auditItem = item; break; } } } if (auditItem?.TxId) return auditItem.TxId; if (auditItem?.DestinationAddress) return auditItem.DestinationAddress; var sender = auditItem?.SenderAddressesStr || (Array.isArray(auditItem?.SenderAddresses) && auditItem.SenderAddresses.length ? auditItem.SenderAddresses[0] : null); if (sender) return sender; return dest || \"\"; })() }}"
+        # Смотрим транзакцию с прокси на адрес получателя, статус может быть промежуточным.
+        # Не фильтруем по Sender/Amount, чтобы не ломать сопоставление при агрегации/покрытии.
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); var isTarget = function(item){ if (!item) return false; if (dest && item.DestinationAddress && item.DestinationAddress !== dest) return false; if (item.OrderType === \"ProxyWithdrawal\" || item.OrderType === \"Exchange\") return true; if (!item.OrderType && (item.Type === 2 || item.Type === 10)) return true; return false; }; if (isTarget(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isTarget(item)) { auditItem = item; break; } } } var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: [1, 7, 4, 5, 2] } }; if (auditItem?.TxId) return (match.TxId = auditItem.TxId, match); if (dest) match.DestinationAddress = dest; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для анализа прокси-вывода.
+        includeRawResponses: true
+        # Ограничиваем ожидание 10 минут (120 * 5с), чтобы шаг не зависал.
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    requireMatch: true
+
+  Transaction_Level2_Activation:
+    title: Проверяем активацию транзитного адреса (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_Activation
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (manualAllParamLevel2Targets = manualAllParamLevel2Targets || [], manualAllParamLevel2Targets) }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем активацию транзитного адреса [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 30); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Ищем Merchant-активацию транзитного адреса по адресу/TxId активации.
+          Search: "{{ (function(){ var getBase = function(ctx){ return ctx?.MatchedItem || (Array.isArray(ctx?.Items) && ctx.Items.length ? ctx.Items[0] : null); }; var deposit = getBase(Transaction_Level2_TransitDeposit[level2Index]); var transitAddr = deposit?.DestinationAddress; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var isActivation = function(item){ if (!item) return false; if (item.OrderType && item.OrderType !== 'Merchant') return false; if (transitAddr && item.DestinationAddress !== transitAddr) return false; return item.InitiatorType === 'Merchant' || item.OrderType === 'Merchant'; }; if (isActivation(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isActivation(item)) { auditItem = item; break; } } } if (auditItem?.TxId) return auditItem.TxId; return transitAddr || \"\"; })() }}"
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var deposit = Transaction_Level2_TransitDeposit?.[level2Index]?.MatchedItem; var transitAddr = deposit?.DestinationAddress; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var isActivation = function(item){ if (!item) return false; if (item.OrderType && item.OrderType !== 'Merchant') return false; if (transitAddr && item.DestinationAddress !== transitAddr) return false; return item.InitiatorType === 'Merchant' || item.OrderType === 'Merchant'; }; if (isActivation(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isActivation(item)) { auditItem = item; break; } } } var gasSymbol = combo.gasSymbol || (manualAllParamGasCurrencyMap || {})[combo.currencySymbol]; var currency = gasSymbol ? { $in: [combo.currencySymbol, gasSymbol] } : combo.currencySymbol; /* Для токенов допускаем газ-валюту. */ var match = { Cryptocurrency: currency, Status: 2, Type: { $in: [5, 9, 11, 12] } }; if (auditItem?.TxId) { match.TxId = auditItem.TxId; match.OrderType = 'Merchant'; return match; } if (deposit?.TxId) { match.TxId = deposit.TxId; return match; } if (transitAddr) { match.DestinationAddress = transitAddr; if (auditItem) match.OrderType = 'Merchant'; return match; } return { Id: -1 }; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    requireMatch: true
+    dependencies: [Transaction_Level2_TransitDeposit]
+
+  Transaction_Level2_FinalArrival:
+    title: Проверяем поступление на адрес получателя (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_FinalArrival
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (manualAllParamLevel2Targets = manualAllParamLevel2Targets || [], manualAllParamLevel2Targets) }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем поступление на адрес получателя [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamCompletionRetryAttempts ?? 30); var delay = Number(manualAllParamCompletionRetryDelayMs ?? 60000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем выборку по TxId финальной транзакции, иначе по адресу получателя.
+          Search: "{{ (function(){ var pickProxy = function(ctx){ if (!ctx) return null; var pool = []; if (ctx.MatchedItem) pool.push(ctx.MatchedItem); if (Array.isArray(ctx.Items)) pool = pool.concat(ctx.Items); for (var i = 0; i < pool.length; i += 1) { var item = pool[i]; if (item && item.TxId) return item; } for (var j = 0; j < pool.length; j += 1) { var item2 = pool[j]; if (item2 && item2.Status === 2) return item2; } return pool.length ? pool[0] : null; }; var proxy = pickProxy(Transaction_Level2_ProxyWithdrawal?.[level2Index]); if (proxy?.TxId) return proxy.TxId; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var isDeposit = function(item){ return item && (item.Type === 1 || item.Type === 2 || item.Type === 10) && (!item.OrderType || item.OrderType === \"ProxyWithdrawal\" || item.OrderType === \"ExternalDeposit\" || item.OrderType === \"Exchange\"); }; if (isDeposit(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isDeposit(item)) { auditItem = item; break; } } } if (auditItem?.TxId) return auditItem.TxId; var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); return dest || \"\"; })() }}"
+        # Финальное появление транзакции на получателе.
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var pickProxy = function(ctx){ if (!ctx) return null; var pool = []; if (ctx.MatchedItem) pool.push(ctx.MatchedItem); if (Array.isArray(ctx.Items)) pool = pool.concat(ctx.Items); for (var i = 0; i < pool.length; i += 1) { var item = pool[i]; if (item && item.TxId) return item; } for (var j = 0; j < pool.length; j += 1) { var item2 = pool[j]; if (item2 && item2.Status === 2) return item2; } return pool.length ? pool[0] : null; }; var proxy = pickProxy(Transaction_Level2_ProxyWithdrawal?.[level2Index]); var proxyAddr = proxy?.SenderAddressesStr || (Array.isArray(proxy?.SenderAddresses) && proxy.SenderAddresses.length ? proxy.SenderAddresses[0] : null); var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var isDeposit = function(item){ if (!item) return false; if (dest && item.DestinationAddress && item.DestinationAddress !== dest) return false; if (item.Type !== 1 && item.Type !== 2 && item.Type !== 10) return false; if (item.OrderType && [\"ProxyWithdrawal\", \"ExternalDeposit\", \"Exchange\"].indexOf(item.OrderType) === -1) return false; return true; }; if (isDeposit(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isDeposit(item)) { auditItem = item; break; } } } var match = { Cryptocurrency: combo.currencySymbol, Status: 2, Type: { $in: [1, 2, 10] } }; if (proxy?.TxId) { match.TxId = proxy.TxId; return match; } if (auditItem?.TxId) { match.TxId = auditItem.TxId; return match; } if (dest) { match.DestinationAddress = dest; if (proxyAddr && (proxy?.TxId || proxy?.Status === 2)) match.SenderAddressesStr = proxyAddr; match.OrderType = { $in: [\"ProxyWithdrawal\", \"Exchange\", \"ExternalDeposit\"] }; return match; } return { Id: -1 }; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для S3-базы.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    requireMatch: true
+
+  Transaction_Level2_PendingConfirmation:
+    title: Проверяем статус подтверждения (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_PendingConfirmation
+    # Не блокируем другие стратегии/уровни.
+    continueOnError: true
+    foreach:
+      items: "{{ (manualAllParamLevel2Targets = manualAllParamLevel2Targets || [], manualAllParamLevel2Targets) }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем статус подтверждения (S2) [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; return new Date(Date.now() + extra).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          # Сужаем выборку по TxId из аудита/прокси, либо адресу получателя.
+          Search: "{{ (function(){ var pickProxy = function(ctx){ if (!ctx) return null; var pool = []; if (ctx.MatchedItem) pool.push(ctx.MatchedItem); if (Array.isArray(ctx.Items)) pool = pool.concat(ctx.Items); for (var i = 0; i < pool.length; i += 1) { var item = pool[i]; if (item && item.TxId) return item; } for (var j = 0; j < pool.length; j += 1) { var item2 = pool[j]; if (item2 && item2.Status === 2) return item2; } return pool.length ? pool[0] : null; }; var statuses = manualAllParamConfirmationStatuses || [1]; var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var isPending = function(item){ if (!item) return false; if (dest && item.DestinationAddress && item.DestinationAddress !== dest) return false; return statuses.indexOf(item.Status) !== -1; }; if (isPending(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isPending(item)) { auditItem = item; break; } } } if (auditItem?.TxId) return auditItem.TxId; var proxy = pickProxy(Transaction_Level2_ProxyWithdrawal?.[level2Index]); if (proxy?.TxId) return proxy.TxId; return dest || \"\"; })() }}"
+          Filter:
+            SpecName: "&"
+          Filters:
+            - Type: 3
+              Column: "Type"
+              Items: [1, 2]
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var statuses = manualAllParamConfirmationStatuses || [1]; var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); var match = { Cryptocurrency: combo.currencySymbol, Status: { $in: statuses }, Type: { $in: [1, 2] } }; var auditCtx = Transaction_TrxAudit?.[level2Item.activeIndex]; var auditItem = null; var isPending = function(item){ if (!item) return false; if (dest && item.DestinationAddress && item.DestinationAddress !== dest) return false; return statuses.indexOf(item.Status) !== -1; }; if (isPending(auditCtx?.MatchedItem)) auditItem = auditCtx.MatchedItem; if (!auditItem && Array.isArray(auditCtx?.Items)) { for (var i = 0; i < auditCtx.Items.length; i += 1) { var item = auditCtx.Items[i]; if (isPending(item)) { auditItem = item; break; } } } if (auditItem?.TxId) return (match.TxId = auditItem.TxId, match); if (dest) match.DestinationAddress = dest; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам для проверки pending-статуса.
+        includeRawResponses: true
+        retryAttempts: 1
+        retryDelayMs: 1000
+    requireMatch: false
+    dependencies: [Transaction_Level2_FinalArrival]
+
+  Transaction_Level2_FinalArrival_AfterPending:
+    title: Проверяем финальное поступление после подтверждения (SafetyLevel 2)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_Level2_FinalArrival_AfterPending
+    # Не блокируем остальные комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ (function(){ var list = manualAllParamLevel2Targets || []; var out = []; for (var i = 0; i < list.length; i += 1) { if (Transaction_Level2_PendingConfirmation?.[i]?.Matched) out.push(list[i]); } return out; })() }}"
+      itemVar: level2Item
+      indexVar: level2Index
+      labelTemplate: "{{ 'Проверяем финальное поступление после подтверждения (S2) [Валюта ' + level2Item.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + level2Item.comboItem.combo.safetyLevel + ' | Комиссия ' + level2Item.comboItem.combo.commissionType + ' | Стратегия ' + level2Item.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[level2Item.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamBlockchainConfirmRetryAttempts ?? 120); var delay = Number(manualAllParamBlockchainConfirmRetryDelayMs ?? 5000); var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ (function(){ var txId = getByPath(Transaction_Level2_PendingConfirmation[level2Index], 'MatchedItem.TxId'); if (txId) return txId; var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); return dest || \"\"; })() }}"
+        match: "{{ (function(){ var combo = level2Item.comboItem.combo; var dest = getByPath(Address_SelectDestination[level2Item.activeIndex], \"MatchedItem.Address\"); var match = { Cryptocurrency: combo.currencySymbol, Status: 2, Type: { $in: [1, 2] } }; var txId = getByPath(Transaction_Level2_PendingConfirmation[level2Index], 'MatchedItem.TxId'); if (txId) match.TxId = txId; else if (dest) match.DestinationAddress = dest; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        # Сохраняем ответы по попыткам после подтверждения.
+        includeRawResponses: true
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitDelayMs ?? manualAllParamPollDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitDelayMs }}"
+    requireMatch: true
+    dependencies: [Transaction_Level2_PendingConfirmation]
+
+  Transaction_TrxAudit_WaitForRecipientDeposits:
+    title: Проверяем финальный депозит в аудите
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_TrxAudit_WaitForRecipientDeposits
+    # Не прерываем сценарий при провале отдельной комбинации.
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Финальный контроль по аудиту [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var combo = comboItem?.combo || {}; var isS1 = Number(combo.safetyLevel ?? 0) === 1; var attempts = Number(isS1 ? manualAllParamFinalStatusRetryAttemptsS1 : manualAllParamAuditWaitRetryAttempts); var delay = Number(isS1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamAuditWaitRetryDelayMs); if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 50
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ (function(){ var combo = comboItem.combo || {}; if (Number(combo.safetyLevel ?? 0) === 1) { var txId = (manualAllParamS1TxIds || [])[activeIndex]; if (txId) return txId; var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); if (dest) return dest; } return \"\"; })() }}"
+        match: "{{ (function(){ var combo = comboItem.combo || {}; var resolveLevel = function(list){ if (!Array.isArray(list)) return null; for (var i = 0; i < list.length; i += 1) { var entry = list[i]; if (entry && entry.activeIndex === activeIndex) return { entry: entry, index: i }; } return null; }; if (Number(combo.safetyLevel ?? 0) === 1) { var txId = (manualAllParamS1TxIds || [])[activeIndex]; var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); var matchS1 = { Cryptocurrency: combo.currencySymbol, Status: 2 }; if (txId) { matchS1.TxId = txId; return matchS1; } if (dest) { matchS1.DestinationAddress = dest; matchS1.Type = { $in: [1, 2] }; return matchS1; } return { Id: -1 }; } var comm = combo.commissionType; var isGas = String(comm).toLowerCase() === 'gas' || Number(comm) === 4; var isEnergy = String(comm).toLowerCase() === 'energy' || Number(comm) === 5; var isChain = isGas || isEnergy; if (isChain) { /* Для Gas/Energy используем финальный депозит из цепочки. */ var chainTargets = manualAllParamChainTargets || []; var chainIndex = -1; for (var c0 = 0; c0 < chainTargets.length; c0 += 1) { var item0 = chainTargets[c0]; if (item0 && item0.activeIndex === activeIndex) { chainIndex = c0; break; } } var chainFinal = chainIndex >= 0 ? Transaction_Chain_FinalDeposit?.[chainIndex]?.MatchedItem : null; if (chainFinal) { var chainTx = chainFinal.TxId || chainFinal.Id; if (chainTx) { var matchChain = { Cryptocurrency: combo.currencySymbol, Status: 2 }; if (chainFinal.TxId) { matchChain.TxId = chainTx; } else { matchChain.Id = chainTx; } if (chainFinal.DestinationAddress) matchChain.DestinationAddress = chainFinal.DestinationAddress; return matchChain; } } } var finalCtx = null; if (combo.safetyLevel === 2) { var level2 = resolveLevel(manualAllParamLevel2Targets); var final2Pending = level2 ? Transaction_Level2_FinalArrival_AfterPending?.[level2.index]?.MatchedItem : null; finalCtx = final2Pending || (level2 ? Transaction_Level2_FinalArrival?.[level2.index]?.MatchedItem : null); } else if (combo.safetyLevel === 3) { var chainTargetsS3 = manualAllParamLevel3ChainConfirmTargets || []; var chainIndexS3 = -1; for (var c = 0; c < chainTargetsS3.length; c += 1) { if (chainTargetsS3[c] && chainTargetsS3[c].activeIndex === activeIndex) { chainIndexS3 = c; break; } } var chainCtx = chainIndexS3 >= 0 ? Transaction_Level3_FinalArrival_AfterChain?.[chainIndexS3]?.MatchedItem : null; if (chainCtx) { finalCtx = chainCtx; } else { var level3 = resolveLevel(manualAllParamLevel3Targets); finalCtx = level3 ? Transaction_Level3_FinalArrival?.[level3.index]?.MatchedItem : null; } } if (!finalCtx) return { Id: -1 }; var txIdFinal = finalCtx.TxId || finalCtx.Id; if (!txIdFinal) return { Id: -1 }; var match = { Cryptocurrency: combo.currencySymbol, Status: 2 }; if (finalCtx.TxId) { match.TxId = txIdFinal; } else { match.Id = txIdFinal; } if (finalCtx.DestinationAddress) match.DestinationAddress = finalCtx.DestinationAddress; return match; })() }}"
+        # Сохраняем ответы по попыткам для финального контроля.
+        includeRawResponses: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var combo = comboItem.combo || {}; var resolveLevel = function(list){ if (!Array.isArray(list)) return null; for (var i = 0; i < list.length; i += 1) { var entry = list[i]; if (entry && entry.activeIndex === activeIndex) return { entry: entry, index: i }; } return null; }; var base = (function(){ if (Number(combo.safetyLevel ?? 0) === 1) return manualAllParamFinalStatusRetryAttemptsS1; if (combo.safetyLevel === 2) { var level2 = resolveLevel(manualAllParamLevel2Targets); var final2 = level2 ? Transaction_Level2_FinalArrival?.[level2.index]?.MatchedItem : null; return final2 ? manualAllParamAuditWaitRetryAttempts : 1; } if (combo.safetyLevel === 3) { var level3 = resolveLevel(manualAllParamLevel3Targets); var final3 = level3 ? Transaction_Level3_FinalArrival?.[level3.index]?.MatchedItem : null; return final3 ? manualAllParamAuditWaitRetryAttempts : 1; } return manualAllParamAuditWaitRetryAttempts; })(); base = Number(base ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(Number(combo.safetyLevel ?? 0) === 1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamAuditWaitRetryDelayMs); if (!isFinite(delay) || delay <= 0) delay = Number(manualAllParamPollDelayMs ?? 5000); var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ (function(){ var combo = comboItem.combo || {}; return Number(combo.safetyLevel ?? 0) === 1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamAuditWaitRetryDelayMs; })() }}"
+    requireMatch: true
+    dependencies: [Transaction_S1_ResolveTxId, Transaction_Level2_FinalArrival, Transaction_Chain_FinalDeposit]
+
+  Transaction_FinalStatus:
+    title: Проверяем финальный статус транзакции
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FinalStatus
+    # Не прерываем цикл при ошибке, чтобы получить полный отчет.
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Финальный статус транзакции [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Фильтруем по окну от момента подтверждения, чтобы не схватить старые успешные транзакции.
+          FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
+          # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
+          ToDate: "{{ (function(){ var combo = comboItem?.combo || {}; var isS1 = Number(combo.safetyLevel ?? 0) === 1; var attempts = Number(isS1 ? manualAllParamFinalStatusRetryAttemptsS1 : manualAllParamCompletionRetryAttempts); var delay = Number(isS1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamCompletionRetryDelayMs); if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; var extra = Number(manualAllParamToDateBufferMs ?? 120000); if (!isFinite(extra) || extra < 0) extra = 120000; var windowMs = Math.max(0, (attempts - 1) * delay) + extra; return new Date(Date.now() + windowMs).toISOString(); })() }}"
+          Page: 1
+          Count: 20
+          SortField: "Date"
+          SortDirection: "DESC"
+          Search: "{{ (function(){ var combo = comboItem?.combo || {}; if (Number(combo.safetyLevel ?? 0) === 1) { var auditFinal = Transaction_TrxAudit_WaitForRecipientDeposits?.[activeIndex]?.MatchedItem; if (auditFinal?.TxId) return auditFinal.TxId; if (auditFinal?.Id !== undefined && auditFinal?.Id !== null) return String(auditFinal.Id); var txId = (manualAllParamS1TxIds || [])[activeIndex]; if (txId) return txId; var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); if (dest) return dest; } return \"\"; })() }}"
+          Filter:
+            SpecName: "&"
+        # Для SafetyLevel 2/3 + Gas/Energy берем TxId финального прихода из цепочки.
+        # Для SafetyLevel 2/3 + Gas/Energy финальный приход может быть у другого мерчанта, поэтому берем MerchantId из цепочки.
+        match: "{{ (function(){ var txCtx = Transaction_InProcess?.[activeIndex] || {}; var tx = txCtx?.MatchedItem || (Array.isArray(txCtx?.Items) && txCtx.Items.length ? txCtx.Items[0] : null); var combo = comboItem?.combo || {}; var safetyLevel = Number(combo.safetyLevel ?? 0); var comm = combo.commissionType; var isGas = String(comm).toLowerCase() === 'gas' || Number(comm) === 4; var isEnergy = String(comm).toLowerCase() === 'energy' || Number(comm) === 5; var isChain = isGas || isEnergy; var chainTargets = manualAllParamChainTargets || []; var chainIndex = -1; for (var i = 0; i < chainTargets.length; i += 1) { var item = chainTargets[i]; if (item && item.activeIndex === activeIndex) { chainIndex = i; break; } } var chainFinal = chainIndex >= 0 ? Transaction_Chain_FinalDeposit?.[chainIndex]?.MatchedItem : null; var sourceMid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); var match = { Cryptocurrency: combo.currencySymbol, Status: 2 }; if (safetyLevel === 1) { var auditFinal = Transaction_TrxAudit_WaitForRecipientDeposits?.[activeIndex]?.MatchedItem; if (auditFinal?.TxId) { match.TxId = auditFinal.TxId; return match; } if (auditFinal?.Id !== undefined && auditFinal?.Id !== null) { match.Id = { $in: [auditFinal.Id, String(auditFinal.Id)] }; return match; } var s1TxId = (manualAllParamS1TxIds || [])[activeIndex]; if (s1TxId) { match.TxId = s1TxId; return match; } var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); if (dest) { match.DestinationAddress = dest; match.Type = { $in: [1, 2] }; return match; } return { Id: -1 }; } if (safetyLevel >= 2 && !isChain) { var findLevelIndex = function(list) { if (!Array.isArray(list)) return -1; for (var j = 0; j < list.length; j += 1) { var entry = list[j]; if (entry && entry.activeIndex === activeIndex) return j; } return -1; }; var finalLevelTx = null; if (safetyLevel === 2) { var level2Index = findLevelIndex(manualAllParamLevel2Targets); if (level2Index >= 0) finalLevelTx = Transaction_Level2_FinalArrival?.[level2Index]?.MatchedItem; } else if (safetyLevel === 3) { var chainTargetsS3 = manualAllParamLevel3ChainConfirmTargets || []; var chainIndexS3 = -1; for (var c = 0; c < chainTargetsS3.length; c += 1) { var entryS3 = chainTargetsS3[c]; if (entryS3 && entryS3.activeIndex === activeIndex) { chainIndexS3 = c; break; } } var chainFinalS3 = chainIndexS3 >= 0 ? Transaction_Level3_FinalArrival_AfterChain?.[chainIndexS3]?.MatchedItem : null; if (chainFinalS3) { finalLevelTx = chainFinalS3; } else { var level3Index = findLevelIndex(manualAllParamLevel3Targets); if (level3Index >= 0) finalLevelTx = Transaction_Level3_FinalArrival?.[level3Index]?.MatchedItem; } } if (finalLevelTx) { var levelMid = finalLevelTx.MerchantId ?? sourceMid; if (levelMid !== undefined && levelMid !== null) match.MerchantId = levelMid; var levelTxId = finalLevelTx.TxId || finalLevelTx.Id; if (levelTxId) { if (finalLevelTx.TxId) { match.TxId = levelTxId; } else { match.Id = levelTxId; } return match; } } } if (safetyLevel >= 2 && isChain) { var chainId = chainFinal?.Id; var chainTxId = chainFinal?.TxId; var chainMid = chainFinal?.MerchantId; if (chainMid !== undefined && chainMid !== null) match.MerchantId = chainMid; if (chainId !== undefined && chainId !== null) { match.Id = chainId; return match; } if (chainTxId) { match.TxId = chainTxId; return match; } return { Id: -1 }; } var txMerchant = tx?.MerchantId ?? sourceMid; if (txMerchant !== undefined && txMerchant !== null) match.MerchantId = txMerchant; var txFinalId = tx?.TxId || tx?.Id; if (txFinalId) { if (tx?.TxId) { match.TxId = txFinalId; } else { match.Id = txFinalId; } return match; } return { Id: -1 }; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+        retryAttempts: "{{ (function(){ var combo = comboItem?.combo || {}; var base = Number(Number(combo.safetyLevel ?? 0) === 1 ? manualAllParamFinalStatusRetryAttemptsS1 : manualAllParamCompletionRetryAttempts); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(Number(combo.safetyLevel ?? 0) === 1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamCompletionRetryDelayMs); if (!isFinite(delay) || delay <= 0) delay = Number(manualAllParamPollDelayMs ?? 5000); var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ (function(){ var combo = comboItem?.combo || {}; return Number(combo.safetyLevel ?? 0) === 1 ? manualAllParamFinalStatusRetryDelayMsS1 : manualAllParamCompletionRetryDelayMs; })() }}"
+    requireMatch: "{{ manualAllParamRequireFinalStatus }}"
+    dependencies: [Transaction_S1_ResolveTxId, Transaction_InProcess, Transaction_Chain_FinalDeposit, Transaction_Level2_FinalArrival, Transaction_Level2_FinalArrival_AfterPending]
+
+execution_order:
+  - Scenario_StartTimer
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Currency_GetQuotes
+  - Currency_GetCommissionsSettings
+  - Withdrawal_GetStrategies
+  - Address_ListSources
+  - Address_ListGasStations
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Scenario_Debug_Combos
+  - Withdrawal_Calculate
+  - Withdrawal_Prepare
+  - Withdrawal_Confirm
+  - Transaction_InProcess
+  - Transaction_TrxAudit
+  - Transaction_S1_WaitTxId
+  - Transaction_S1_ResolveTxId
+  - Transaction_LevelBase_Wait
+  - Transaction_Chain_Base
+  - Transaction_Chain_Fee
+  - Transaction_Chain_ProxyWithdrawal
+  - Transaction_Chain_ProxyCommissionWithdrawal
+  - Transaction_Chain_ProxyCommissionDeposit
+  - Transaction_Chain_ProxyActivation
+  - Transaction_Chain_FinalDeposit_Lookup
+  - Transaction_Chain_FinalDeposit
+  - Transaction_Level2_BaseTransit
+  - Transaction_Level2_TransitDeposit
+  - Transaction_Level2_Activation
+  - Transaction_Level2_TransitDepositFinal
+  - Transaction_Level2_ProxyWithdrawal
+  - Transaction_Level2_FinalArrival
+  - Transaction_Level2_PendingConfirmation
+ # - Transaction_Level2_FinalArrival_AfterPending
+  - Transaction_TrxAudit_WaitForRecipientDeposits
+  - Transaction_FinalStatus
+
+
+
+
+
+
+
+
+
+
+

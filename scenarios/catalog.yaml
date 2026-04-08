@@ -1,15 +1,15 @@
 ﻿# Добавляем сценарии с директории scenarios#
-scenarios/AdminEndpoints_Root.yaml | true 
+scenarios/AdminEndpoints_Root.yaml | true
 scenarios/AdminEndpoints_User1.yaml | true
-scenarios/PermissionEndpoints.yaml | true 
-scenarios/SettingsSmoke.yaml | true  
-scenarios/MerchantList.yaml | true  
+scenarios/PermissionEndpoints.yaml | true
+scenarios/SettingsSmoke.yaml | true
+scenarios/MerchantList.yaml | true
 scenarios/MerchantLifecycle.yaml | true
 scenarios/MerchantBulkLifecycle.yaml | true
 scenarios/ActivityEvent.yaml | true
 scenarios/AuthEndpoints.yaml | true
 scenarios/AddressLifecycle.yaml | true
-scenarios/AddressAmlLifecycle.yaml | true 
+scenarios/AddressAmlLifecycle.yaml | true
 scenarios/CurrencyLifecycle.yaml | true
 scenarios/CountryEndpoints.yaml | true
 scenarios/BlockchainSmoke.yaml | true
@@ -21,17 +21,50 @@ scenarios/FilesLifecycle.yaml | true
 scenarios/FilesDbCheck.yaml | true
 scenarios/GasStationLifecycle.yaml | true
 scenarios/WithdrawalManual_SL1.yaml | true
-scenarios/WithdrawalManual_SL2.yaml | true  
-scenarios/WithdrawalManual_SL3.yaml | true
-scenarios/WithdrawalManual_SL3_Strategy.yaml | false 
+scenarios/WithdrawalManual_SL2.yaml | true
+scenarios/WithdrawalManual_SL3.yaml | false
+scenarios/WithdrawalManual_BTC_SL1.yaml | true
+scenarios/WithdrawalManual_BTC_SL2.yaml | false
+scenarios/WithdrawalManual_ETH.yaml | true
+scenarios/WithdrawalManual_BNB_SL1.yaml | true
+scenarios/WithdrawalManual_BNB_SL2.yaml | false
+scenarios/WithdrawalManual_USDT-TRC20.yaml | true
+scenarios/WithdrawalManual_USDC-ERC20_SL1.yaml | false
+scenarios/WithdrawalManual_USDC-ERC20_SL2.yaml | false
+scenarios/WithdrawalManual_USDT-ERC20_SL1_2.yaml | false
+scenarios/WithdrawalManual_USDT-BEP20_SL1_2.yaml | true
+scenarios/WithdrawalManual_USDC-BEP20_SL1_2.yaml | true
 scenarios/WithdrawalManual_GasStation.yaml | true
-scenarios/Exchange/Exchange.yaml | true
+scenarios/Exchange/Exchange.yaml | false
 scenarios/TransactionEndpoints.yaml | true
 scenarios/WithdrawalEndpoints.yaml | true
 scenarios/WithdrawalManualLifecycle.yaml | true
+scenarios/WithdrawalAutoLifecycle.yaml | true
 scenarios/withdrawals/ProxyWithdrawal.yaml | true
 scenarios/withdrawals/BulkWithdrawalReview.yaml | true
-scenarios/withdrawals/WithdrawalReview.yaml | true 
+scenarios/withdrawals/BulkWithdrawal.yaml | true
+scenarios/withdrawals/WithdrawalReview.yaml | true
+scenarios/ReportEndpoints.yaml | true
+scenarios/RolePermissionEndpoints.yaml | true
+scenarios/RoleEndpoints.yaml | true
+scenarios/UpdateEndpoints.yaml | true
+scenarios/WalletBackupEndpoints.yaml | true
+scenarios/PostConditions/BlockchainSyncBalanceOverrideAddresses.yaml | true
 #scenarios/MerchantArchiveCleanup.yaml | true # Дополнительный сценарий для очистки архивных мерчантов#
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 

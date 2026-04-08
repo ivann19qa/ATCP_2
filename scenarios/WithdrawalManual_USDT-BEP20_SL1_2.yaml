@@ -1,0 +1,582 @@
+scenario: WithdrawalManual_USDT-BEP20_SL1_2
+UserType: user1  # Запуск от user1
+
+variables:
+  # Сценарий только для USDT-BEP20 и уровней безопасности 1/2.
+  manualAllParamScenarioName: "WithdrawalManual_USDT-BEP20_SL1_2"
+  manualAllParamCurrencySymbols:
+    - USDT-BEP20
+
+  # Используем SL1 и SL2.
+  manualAllParamSafetyLevels: [1, 2]
+  manualAllParamSafetyLevel: 1
+
+ #   # Явные комбинации параметров. Добавляйте нужные наборы.
+  # Поля: currencySymbol, commissionType, strategyId, amount (сумма в валюте).
+  # Комментарий: USDT-BEP20 + SL1 + SL2 + стратегия 1, комиссия Gas, ExternalGas
+  # Расширенный перебор: стратегии 1-6, комиссии Gas/ExternalGas, SL1/SL2.
+  manualAllParamCombos:
+    - currencySymbol: USDT-BEP20
+      commissionType: Gas
+      strategyId: 1
+      safetyLevel: 1
+      amount: 0.5
+    - currencySymbol: USDT-BEP20
+      commissionType: Gas
+      strategyId: 1
+      safetyLevel: 2
+      amount: 0.25
+    
+
+  # Активные комбинации после отбора адресов отправителя (fallback по балансу/повторам).
+  manualAllParamActiveCombos: null
+  manualAllParamSkippedCombos: null
+  # Использованные Id адресов источника, чтобы избежать дублей.
+  manualAllParamUsedSourceIds: null
+  # Комбинации, прошедшие prepare, для подтверждения.
+  manualAllParamConfirmCombos: null
+  # Комбинации, успешно подтверждённые и готовые к поиску транзакций.
+  manualAllParamConfirmedCombos: null
+
+  manualAllParamRunTag: ""
+  # UID-комментарии для точного поиска транзакций (по activeIndex).
+  manualAllParamCommentTags: null
+  # UID-маркеры (формат: "UID <value>") для поиска/сопоставления.
+  manualAllParamUidTags: null
+  # Список активных мерчантов для подбора адресов.
+  manualAllParamMerchantIds: null
+
+  # Исключаем недавно использованные адреса отправителя.
+  manualAllParamExcludeSourceAddresses: null
+  manualAllParamExcludeSenderStatuses: [1, 4, 5, 7, 8, 9]
+  manualAllParamExcludeSenderTypes: [2, 9, 10]
+  manualAllParamRecentSenderHours: 24
+
+  # Сортировка адресов по стратегиям подбора.
+  manualAllParamStrategySortFieldMap:
+    1: BalanceUSD
+    2: Created
+    3: BalanceUSD
+    4: Created
+    5: RiskScore
+    6: RiskScore
+  manualAllParamStrategySortDirectionMap:
+    1: DESC
+    2: ASC
+    3: ASC
+    4: DESC
+    5: DESC
+    6: ASC
+
+  # Риск-уровни как в GUI.
+  manualAllParamRiskLevels: [0, 4, 1, 2, 3]
+
+  # Ожидания статусов.
+  manualAllParamStatusWaitRetryAttempts: 240
+  manualAllParamStatusWaitRetryDelayMs: 5000
+  manualAllParamCompletionRetryAttempts: 360
+  manualAllParamCompletionRetryDelayMs: 3000
+
+  # Глобальный лимит времени сценария (15 минут).
+  manualAllParamScenarioMaxMs: 900000
+  manualAllParamScenarioStartMs: null
+  # Оценка накладных расходов на одну попытку (включая время ответа API), мс.
+  manualAllParamAttemptOverheadMs: 5000
+
+  # Требовать финальный статус.
+  manualAllParamRequireFinalStatus: true
+
+steps:
+  Scenario_StartTimer:
+    title: Старт таймера сценария
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_StartTimer
+    request:
+      body:
+        # Фиксируем старт, чтобы ограничить общее время сценария.
+        ScenarioStartMs: "{{ (function(){ var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) { start = Date.now(); manualAllParamScenarioStartMs = start; } return manualAllParamScenarioStartMs; })() }}"
+
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+
+  Merchant_ListWallets:
+    title: Получаем активные мерчанты
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Currency_GetQuotes:
+    title: Котировки валют
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      skipPinCode: true
+      body:
+    dependencies: [Merchant_ListWallets]
+
+  Currency_GetCommissionsSettings:
+    title: Настройки комиссий для USDT-BEP20
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Currencies: "{{ manualAllParamCurrencySymbols }}"
+    dependencies: [Currency_GetQuotes]
+
+  Withdrawal_GetStrategies:
+    title: Стратегии вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+  Currency_SelectBySymbol:
+    title: Находим CurrencyId USDT-BEP20
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectBySymbol
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'CurrencyId для ' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ' | STR ' + comboItem.strategyId }}"
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+          __skipPinCode: true
+        match:
+          Symbol: "{{ comboItem.currencySymbol }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Withdrawal_GetStrategies]
+
+  Db_RecentSenderAddresses:
+    title: "DB: исключаем недавно использованные адреса"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_RecentSenderAddresses
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB адреса [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ']' }}"
+    request:
+      body:
+        # Берём адреса из недавних исходящих транзакций, чтобы избежать коллизий.
+        sql: "{{ (function(){ var hours = Number(manualAllParamRecentSenderHours ?? 24); if (!isFinite(hours) || hours <= 0) hours = 24; var statuses = manualAllParamExcludeSenderStatuses || [1, 4, 5, 7, 8, 9]; var types = manualAllParamExcludeSenderTypes || [2, 9, 10]; var statusList = statuses.map(function(s){ return Number(s); }).filter(function(s){ return isFinite(s); }); var typeList = types.map(function(t){ return Number(t); }).filter(function(t){ return isFinite(t); }); if (!statusList.length) statusList = [1, 4, 5, 7, 8, 9]; if (!typeList.length) typeList = [2, 9, 10]; return \"SELECT SenderAddresses FROM transactions WHERE CurrencyId = ? AND SenderAddresses IS NOT NULL AND SenderAddresses <> '' AND Status IN (\" + statusList.join(',') + \") AND Type IN (\" + typeList.join(',') + \") AND Created >= NOW() - INTERVAL \" + hours + \" HOUR ORDER BY Id DESC LIMIT 200\"; })() }}"
+        params:
+          - "{{ (function(){ var id = getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null && id !== '') return id; var symbol = comboItem.currencySymbol; var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === symbol) return c.Id; } return id; })() }}"
+    dependencies: [Currency_SelectBySymbol]
+
+  Scenario_BuildExcludedSenders:
+    title: Формируем список исключаемых адресов
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_BuildExcludedSenders
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Exclude [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ']' }}"
+    request:
+      body:
+        # Собираем уникальные адреса из DB, чтобы исключить повтор.
+        Excluded: "{{ (function(){ var rows = Db_RecentSenderAddresses?.[activeIndex]?.Rows || []; var map = {}; var list = []; for (var i = 0; i < rows.length; i += 1) { var raw = rows[i]?.SenderAddresses || rows[i]?.SenderAddressesStr || ''; if (!raw) continue; var parts = String(raw).split(','); for (var p = 0; p < parts.length; p += 1) { var addr = parts[p].trim(); if (!addr || map[addr]) continue; map[addr] = true; list.push(addr); } } var store = manualAllParamExcludeSourceAddresses = manualAllParamExcludeSourceAddresses || []; store[activeIndex] = list; return list; })() }}"
+    dependencies: [Db_RecentSenderAddresses]
+
+  Address_GetUnspentAddresses:
+    title: Получаем список unspent-адресов
+    type: endpoint
+    use: AddressController.getUnspentAddresses
+    saveAs: Address_GetUnspentAddresses
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Unspent [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Currency: "{{ comboItem.currencySymbol }}"
+        MerchantIds: "{{ (function(){ var store = manualAllParamMerchantIds || []; if (!store.length) { var list = Merchant_ListWallets?.Merchants || []; store = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) store.push(m.Id); } manualAllParamMerchantIds = store; } return store; })() }}"
+    dependencies: [Scenario_BuildExcludedSenders]
+
+  Address_SelectSource:
+    title: Выбор адреса-источника по стратегии
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    # Не требуем match для всех комбинаций — часть отфильтруем позже.
+    requireMatch: false
+    # Не прерываем сценарий, если часть комбинаций не нашла адрес (отфильтруем позже).
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Source [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ manualAllParamMerchantIds }}"
+          CurrencyIds:
+            # Фолбэк: если Currency_SelectBySymbol не дал Id, берём из списка валют.
+            - "{{ (function(){ var id = getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null && id !== '') return id; var symbol = comboItem.currencySymbol; var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === symbol) return c.Id; } return id; })() }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "{{ manualAllParamStrategySortFieldMap[comboItem.strategyId] || 'BalanceUSD' }}"
+          SortDirection: "{{ manualAllParamStrategySortDirectionMap[comboItem.strategyId] || 'DESC' }}"
+        # Подбираем уникальный адрес из unspent-списка, чтобы избежать дубликатов и нехватки средств.
+        match: "{{ (function(){ var match = { CurrencySymbol: comboItem.currencySymbol, IsGasStation: false, IsOnQuarantine: false, isActivated: true, Balance: { $gt: 0 } }; var list = Address_GetUnspentAddresses?.[activeIndex]?.UnspentAddresses || []; var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount < 0) amount = 0; var excluded = manualAllParamExcludeSourceAddresses?.[activeIndex] || []; var excludeMap = {}; if (Array.isArray(excluded)) { for (var e = 0; e < excluded.length; e += 1) { var ex = excluded[e]; if (ex) excludeMap[String(ex).toLowerCase()] = true; } } var usedMap = manualAllParamUsedSourceIds = manualAllParamUsedSourceIds || {}; var used = usedMap[comboItem.currencySymbol] || []; var candidates = []; for (var i = 0; i < list.length; i += 1) { var item = list[i]; if (!item) continue; var addr = item.Address; if (!addr) continue; var addrKey = String(addr).toLowerCase(); if (excludeMap[addrKey]) continue; var id = item.Id; if (id === undefined || id === null) continue; if (used.indexOf(id) !== -1) continue; var bal = Number(item.UnspentBalance ?? item.Balance ?? 0); if (!(bal > 0)) continue; if (amount > 0 && bal < amount) continue; candidates.push(item); } if (!candidates.length) { match.Id = -1; return match; } var strategyId = Number(comboItem.strategyId ?? 0); var getBal = function(it){ var v = Number(it?.UnspentBalance ?? it?.Balance ?? 0); return isFinite(v) ? v : 0; }; var getRisk = function(it){ var r = Number(it?.RiskScore ?? 0); return isFinite(r) ? r : 0; }; var compare = function(a, b){ var balA = getBal(a); var balB = getBal(b); var riskA = getRisk(a); var riskB = getRisk(b); switch (strategyId) { case 3: if (balA !== balB) return balA - balB; break; case 5: if (riskA !== riskB) return riskB - riskA; break; case 6: if (riskA !== riskB) return riskA - riskB; break; default: if (balA !== balB) return balB - balA; } if (riskA !== riskB) return riskA - riskB; return balB - balA; }; candidates.sort(compare); var picked = candidates[0]; if (!picked || picked.Id === undefined || picked.Id === null) { match.Id = -1; return match; } used.push(picked.Id); usedMap[comboItem.currencySymbol] = used; manualAllParamUsedSourceIds = usedMap; match.Id = picked.Id; return match; })() }}"
+        exclude:
+          Address:
+            # Не используем адреса, уже выбранные в текущем прогоне.
+            $in: "{{ (function(){ var base = manualAllParamExcludeSourceAddresses[activeIndex] || []; if (!Array.isArray(base)) base = []; var used = []; var prev = Address_SelectSource || []; for (var i = 0; i < activeIndex; i += 1) { var addr = prev[i]?.MatchedItem?.Address; if (addr) used.push(addr); } return base.concat(used); })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_GetUnspentAddresses]
+
+  Scenario_SelectActiveCombos:
+    title: Отбор активных комбинаций
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_SelectActiveCombos
+    request:
+      body:
+        # Фолбэк: не берём комбинации с повтором адреса или с недостаточным балансом/unspent.
+        ActiveCombos: "{{ (function(){ var list = manualAllParamCombos || []; var active = []; var skipped = []; var used = {}; for (var i = 0; i < list.length; i += 1) { var combo = list[i]; var src = Address_SelectSource?.[i]; if (!src || !src.Matched || !src.MatchedItem) { skipped.push({ combo: combo, reason: 'Нет адреса отправителя.' }); continue; } var addr = src.MatchedItem.Address; if (!addr) { skipped.push({ combo: combo, reason: 'Пустой адрес отправителя.' }); continue; } var addrKey = String(addr).toLowerCase(); if (used[addrKey]) { skipped.push({ combo: combo, reason: 'Адрес отправителя уже использован.' }); continue; } var amount = Number(combo.amount ?? 0); if (!isFinite(amount) || amount <= 0) { skipped.push({ combo: combo, reason: 'Некорректная сумма.' }); continue; } var unspentList = Address_GetUnspentAddresses?.[i]?.UnspentAddresses || []; var found = false; var unspentBal = 0; for (var u = 0; u < unspentList.length; u += 1) { var entry = unspentList[u]; var entryAddr = entry?.Address; if (!entryAddr) continue; if (String(entryAddr).toLowerCase() !== addrKey) continue; found = true; unspentBal = Number(entry?.UnspentBalance ?? entry?.Balance ?? 0); break; } if (!found) { skipped.push({ combo: combo, reason: 'Адрес не найден в unspent.' }); continue; } if (!isFinite(unspentBal) || unspentBal <= 0) { skipped.push({ combo: combo, reason: 'Нулевой unspent баланс.' }); continue; } if (unspentBal < amount) { skipped.push({ combo: combo, reason: 'Недостаточно unspent для суммы.' }); continue; } used[addrKey] = true; active.push({ combo: combo, comboIndex: i }); } manualAllParamSkippedCombos = skipped; manualAllParamActiveCombos = active; ensure(active.length, 'Нет комбинаций с доступными адресами отправителя.'); return active; })() }}"
+        SkippedCombos: "{{ manualAllParamSkippedCombos }}"
+    dependencies: [Address_SelectSource]
+
+  Address_SelectDestination:
+    title: Выбор адреса-получателя на другом мерчанте
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    requireMatch: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Destination [' + comboItem.combo.currencySymbol + ' | SL ' + comboItem.combo.safetyLevel + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          # Фолбэк: если среди выбранных источников нет адресов других мерчантов, разрешаем тот же мерчант.
+          MerchantIds: "{{ (function(){ var all = manualAllParamMerchantIds || []; if (!Array.isArray(all)) all = []; var sourceMid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); if (sourceMid === undefined || sourceMid === null || sourceMid === '') return all; var other = all.filter(function(id){ return String(id) !== String(sourceMid); }); var items = getByPath(Address_SelectSource[comboItem.comboIndex], 'Items') || []; var hasOther = false; if (Array.isArray(items)) { for (var i = 0; i < items.length; i += 1) { var mid = items[i]?.MerchantId; if (mid === undefined || mid === null) continue; if (String(mid) !== String(sourceMid)) { hasOther = true; break; } } } return (hasOther && other.length) ? other : all; })() }}"
+          CurrencyIds:
+            # Фолбэк: если Currency_SelectBySymbol не дал Id, берём из списка валют.
+            - "{{ (function(){ var id = getByPath(Currency_SelectBySymbol[comboItem.comboIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null && id !== '') return id; var symbol = comboItem.combo.currencySymbol; var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === symbol) return c.Id; } return id; })() }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        # Фолбэк: если нет других мерчантов в выборке, не фильтруем по MerchantId.
+        match: "{{ (function(){ var match = { CurrencySymbol: comboItem.combo.currencySymbol, IsOnQuarantine: false, isActivated: true }; var sourceMid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); var items = getByPath(Address_SelectSource[comboItem.comboIndex], 'Items') || []; var hasOther = false; if (Array.isArray(items)) { for (var i = 0; i < items.length; i += 1) { var mid = items[i]?.MerchantId; if (mid === undefined || mid === null) continue; if (String(mid) !== String(sourceMid)) { hasOther = true; break; } } } if (sourceMid !== undefined && sourceMid !== null && sourceMid !== '' && hasOther) { match.MerchantId = { $ne: sourceMid }; } return match; })() }}"
+        # Не используем адрес отправителя как адрес получателя.
+        exclude:
+          Address:
+            $in: "{{ (function(){ var addr = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); return addr ? [addr] : []; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Scenario_SelectActiveCombos]
+
+  Withdrawal_Calculate:
+    title: Расчёт параметров вывода
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Calc [' + comboItem.combo.currencySymbol + ' | SL ' + comboItem.combo.safetyLevel + ' | STR ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ comboItem.combo.strategyId }}"
+        CurrencySymbol: "{{ comboItem.combo.currencySymbol }}"
+        MerchantIds:
+          - "{{ getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId') }}"
+        Addresses:
+          - "{{ getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.combo.amount }}"
+    dependencies: [Address_SelectDestination]
+
+  Withdrawal_Prepare:
+    title: Подготовка вывода с UID-комментарием
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Prepare [' + comboItem.combo.currencySymbol + ' | SL ' + comboItem.combo.safetyLevel + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ comboItem.combo.commissionType }}"
+        SafetyLevel: "{{ comboItem.combo.safetyLevel ?? manualAllParamSafetyLevel }}"
+        WithdrawalStrategy: "{{ comboItem.combo.strategyId }}"
+        CurrencySymbol: "{{ comboItem.combo.currencySymbol }}"
+        MerchantIds:
+          - "{{ getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId') }}"
+        Addresses:
+          - "{{ getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        # В комментарии фиксируем имя сценария, параметры и UID.
+        Comment: "{{ (function(){ var combo = comboItem.combo || {}; var comboIndex = comboItem.comboIndex; if (comboIndex === undefined || comboIndex === null) comboIndex = activeIndex; var level = combo.safetyLevel ?? manualAllParamSafetyLevel; var scenarioName = manualAllParamScenarioName || 'WithdrawalManual_USDT-BEP20_SL1_2'; var base = '[' + scenarioName + ' | Валюта ' + combo.currencySymbol + ' | SL ' + level + ' | Комиссия ' + combo.commissionType + ' | Стратегия ' + combo.strategyId + ' | Сумма ' + combo.amount + (manualAllParamRunTag ? ' | Run ' + manualAllParamRunTag : '') + ']'; var tags = manualAllParamCommentTags; if (!Array.isArray(tags)) tags = []; var uidTags = manualAllParamUidTags; if (!Array.isArray(uidTags)) uidTags = []; var existing = tags[comboIndex]; if (existing) return existing; var now = new Date(); var stamp = now.toISOString(); var raw = scenarioName + '|' + stamp + '|' + combo.currencySymbol + '|' + level + '|' + combo.strategyId + '|' + combo.commissionType + '|' + combo.amount + '|' + comboIndex; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var full = base + ' | ' + uidTag + ' | TS ' + stamp; tags[comboIndex] = full; uidTags[comboIndex] = uidTag; manualAllParamCommentTags = tags; manualAllParamUidTags = uidTags; return full; })() }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.combo.amount }}"
+    dependencies: [Withdrawal_Calculate]
+
+  Scenario_SelectConfirmCombos:
+    title: Отбор комбинаций для подтверждения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_SelectConfirmCombos
+    request:
+      body:
+        # Берём только те комбинации, где prepare вернул WithdrawalId.
+        ConfirmCombos: "{{ (function(){ var combos = manualAllParamActiveCombos || []; var out = []; for (var i = 0; i < combos.length; i += 1) { var id = getByPath(Withdrawal_Prepare[i], 'WithdrawalId'); if (id !== undefined && id !== null && id !== '') { out.push({ combo: combos[i].combo, comboIndex: combos[i].comboIndex, activeIndex: i, withdrawalId: id }); } } manualAllParamConfirmCombos = out; return out; })() }}"
+    dependencies: [Withdrawal_Prepare]
+
+  Withdrawal_Confirm:
+    title: Подтверждение вывода
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_Confirm
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamConfirmCombos || [] }}"
+      itemVar: confirmItem
+      indexVar: confirmIndex
+      labelTemplate: "{{ 'Confirm [' + confirmItem.combo.currencySymbol + ' | SL ' + confirmItem.combo.safetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ confirmItem.withdrawalId }}"
+        SafetyLevel: "{{ confirmItem.combo.safetyLevel ?? manualAllParamSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Scenario_SelectConfirmCombos]
+
+  Scenario_SelectConfirmedCombos:
+    title: Отбор подтверждённых выводов
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_SelectConfirmedCombos
+    request:
+      body:
+        # Оставляем только успешные confirm, чтобы не ждать несуществующие транзакции.
+        ConfirmedCombos: "{{ (function(){ var list = manualAllParamConfirmCombos || []; var out = []; for (var i = 0; i < list.length; i += 1) { var res = Withdrawal_Confirm?.[i] || {}; var status = res.Status ?? getByPath(res, 'Status'); var ok = (status === 'Success' || status === 'OK' || status === true); if (ok) { out.push(list[i]); } } manualAllParamConfirmedCombos = out; ensure(out.length, 'Нет подтверждённых выводов.'); return out; })() }}"
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_FindByUid:
+    title: Находим транзакцию по UID
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FindByUid
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamConfirmedCombos || [] }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'FindTx [' + comboItem.combo.currencySymbol + ' | SL ' + comboItem.combo.safetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ manualAllParamUidTags[comboItem.comboIndex] }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.combo.currencySymbol }}"
+          Status:
+            $in: [1, 4, 5, 7, 8, 9, 2]
+          Comment:
+            $contains: "{{ manualAllParamUidTags[comboItem.comboIndex] }}"
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Scenario_SelectConfirmedCombos]
+
+  Transaction_WaitForTxId:
+    title: Ждём появления TxId
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_WaitForTxId
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamConfirmedCombos || [] }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'TxId [' + comboItem.combo.currencySymbol + ' | SL ' + comboItem.combo.safetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ manualAllParamUidTags[comboItem.comboIndex] }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match: "{{ (function(){ var match = { Cryptocurrency: comboItem.combo.currencySymbol, Status: { $in: [1, 4, 5, 7, 8, 9, 2] }, TxId: { $ne: null }, Comment: { $contains: manualAllParamUidTags[comboItem.comboIndex] } }; var id = getByPath(Transaction_FindByUid[activeIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null) match.Id = id; return match; })() }}"
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_FindByUid]
+
+  Transaction_FinalStatus:
+    title: Финальный статус с TxId
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FinalStatus
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamConfirmedCombos || [] }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Final [' + comboItem.combo.currencySymbol + ' | SL ' + comboItem.combo.safetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.combo.currencySymbol }}"
+          Status: 2
+          TxId: "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: "{{ manualAllParamRequireFinalStatus }}"
+    dependencies: [Transaction_WaitForTxId]
+
+  Transaction_DbVerify:
+    title: Проверка данных из БД по TxId
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Transaction_DbVerify
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamConfirmedCombos || [] }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB [' + comboItem.combo.currencySymbol + ' | SL ' + comboItem.combo.safetyLevel + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        sql: "SELECT Id, TxId, Status, Cryptocurrency, Amount FROM transactionsview WHERE TxId = ? LIMIT 1"
+        params:
+          - "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+    dependencies: [Transaction_WaitForTxId]
+
+execution_order:
+  - Scenario_StartTimer
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Currency_GetQuotes
+  - Currency_GetCommissionsSettings
+  - Withdrawal_GetStrategies
+  - Currency_SelectBySymbol
+  - Db_RecentSenderAddresses
+  - Scenario_BuildExcludedSenders
+  - Address_GetUnspentAddresses
+  - Address_SelectSource
+  - Scenario_SelectActiveCombos
+  - Address_SelectDestination
+  - Withdrawal_Calculate
+  - Withdrawal_Prepare
+  - Scenario_SelectConfirmCombos
+  - Withdrawal_Confirm
+  - Scenario_SelectConfirmedCombos
+  - Transaction_FindByUid
+  - Transaction_WaitForTxId
+  - Transaction_FinalStatus
+  - Transaction_DbVerify

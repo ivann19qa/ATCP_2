@@ -25,18 +25,6 @@ variables:
       commissionType: Blockchain
       strategyId: 1
       amount: 4
-    - currencySymbol: USDT-TRC20
-      commissionType: Gas
-      strategyId: 1
-      amount: 5
-    - currencySymbol: USDT-TRC20
-      commissionType: Energy
-      strategyId: 1
-      amount: 3
-    - currencySymbol: ETH
-      commissionType: Blockchain
-      strategyId: 1
-      amount: 0.01
   # Тег запуска для уникальности комментариев (опционально).
   manualAllParamRunTag: ""
 
@@ -68,7 +56,8 @@ variables:
   manualAllParamInProcessStatuses: [1, 4, 5, 7, 8, 9]
 
   # Ожидания.
-  manualAllParamStatusWaitRetryAttempts: 120
+  # Увеличили окно ожидания TxId, чтобы дождаться медленных подтверждений.
+  manualAllParamStatusWaitRetryAttempts: 180
   manualAllParamStatusWaitRetryDelayMs: 5000
   # Короткое ожидание для in-process, чтобы не блокировать сценарий.
   manualAllParamInProcessRetryAttempts: 20
@@ -476,6 +465,45 @@ steps:
         retryDelayMs: "{{ manualAllParamInProcessRetryDelayMs }}"
     dependencies: [Withdrawal_Confirm]
 
+  # Первый этап: фиксируем запись по UID без требования TxId.
+  Transaction_FindByUid:
+    title: Находим транзакцию по UID-комментарию (без ожидания TxId)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FindByUid
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Найти по UID [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          # Ищем только по UID.
+          Search: "{{ manualAllParamUidTags[activeIndex] }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status:
+            $in: [1, 4, 5, 7, 8, 9, 2]
+          Comment:
+            $contains: "{{ manualAllParamUidTags[activeIndex] }}"
+        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_InProcess]
+
   Transaction_WaitForTxId:
     title: Ожидаем TxId по UID-комментарию
     type: endpoint
@@ -504,18 +532,11 @@ steps:
           SortField: "Date"
           SortDirection: "DESC"
           Filter: null
-        match:
-          Cryptocurrency: "{{ comboItem.currencySymbol }}"
-          Status:
-            $in: [1, 4, 5, 7, 8, 9, 2]
-          # Ждем только запись с заполненным TxId.
-          TxId:
-            $ne: null
-          Comment:
-            $contains: "{{ manualAllParamUidTags[activeIndex] }}"
+        # Второй этап: ждем TxId по найденной записи.
+        match: "{{ (function(){ var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 4, 5, 7, 8, 9, 2] }, TxId: { $ne: null }, Comment: { $contains: manualAllParamUidTags[activeIndex] } }; var id = getByPath(Transaction_FindByUid[activeIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null) match.Id = id; return match; })() }}"
         retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
-    dependencies: [Transaction_InProcess]
+    dependencies: [Transaction_FindByUid]
 
   Transaction_FinalStatus:
     title: Проверяем финальный статус
@@ -572,5 +593,6 @@ execution_order:
   - Withdrawal_Prepare
   - Withdrawal_Confirm
   - Transaction_InProcess
+  - Transaction_FindByUid
   - Transaction_WaitForTxId
   #- Transaction_FinalStatus

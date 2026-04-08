@@ -9,6 +9,7 @@ import os from 'os';
 import YAML from 'yaml';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
+import axios from 'axios';
 import { createLogger } from './logger.js';
 import { loadEnv, resolveFromRepo, resolveUserKey } from '../lib/common/env.js';
 import { cleanupBySettings } from './cleanup.js';
@@ -202,6 +203,148 @@ function readSettings() {
   }
 }
 
+const DEFAULT_TELEGRAM_CHAT_ID = '-1002763178196';
+
+function resolveTelegramConfig(settings) {
+  const cfg = settings?.catalog?.telegram || settings?.telegram || {};
+  let env = {};
+  try {
+    env = loadEnv(undefined, { useCache: true });
+  } catch {
+    env = {};
+  }
+
+  const enabledRaw =
+    process.env.TELEGRAM_NOTIFY ??
+    process.env.TELEGRAM_ENABLED ??
+    env.TELEGRAM_NOTIFY ??
+    env.TELEGRAM_ENABLED ??
+    cfg.enabled ??
+    cfg.enable;
+  if (enabledRaw !== undefined) {
+    const normalized = String(enabledRaw).trim().toLowerCase();
+    if (['0', 'false', 'no', 'off'].includes(normalized)) {
+      return { enabled: false, reason: 'disabled' };
+    }
+  }
+
+  const token =
+    process.env.TELEGRAM_BOT_TOKEN ||
+    process.env.TELEGRAM_TOKEN ||
+    env.TELEGRAM_BOT_TOKEN ||
+    env.TELEGRAM_TOKEN ||
+    cfg.botToken ||
+    cfg.token ||
+    null;
+
+  const chatId =
+    process.env.TELEGRAM_CHAT_ID ||
+    env.TELEGRAM_CHAT_ID ||
+    cfg.chatId ||
+    cfg.chatID ||
+    cfg.chat_id ||
+    DEFAULT_TELEGRAM_CHAT_ID;
+
+  if (!token) {
+    return { enabled: false, reason: 'missing_token', chatId };
+  }
+
+  return { enabled: true, token, chatId };
+}
+
+function formatDurationMs(durationMs) {
+  const totalSeconds = Math.max(0, Math.floor(Number(durationMs) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (v) => String(v).padStart(2, '0');
+  if (hours > 0) return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  return `${pad(minutes)}:${pad(seconds)}`;
+}
+
+function buildTelegramMessage({
+  catalogRelPath,
+  total,
+  passed,
+  failed,
+  skipped,
+  plannedTotal,
+  notRun,
+  skippedByCatalog,
+  durationMs
+}) {
+  const status = failed > 0 ? 'FAILED' : 'PASSED';
+  const lines = [
+    `Catalog run ${status}`,
+    `Catalog: ${catalogRelPath}`,
+    `Executed: ${total} | Passed: ${passed} | Failed: ${failed} | Skipped: ${skipped}`,
+  ];
+  if (Number.isFinite(plannedTotal) && plannedTotal !== total) {
+    lines.push(`Planned: ${plannedTotal}`);
+  }
+  if (Number.isFinite(notRun) && notRun > 0) {
+    lines.push(`Not run: ${notRun}`);
+  }
+  if (Number.isFinite(skippedByCatalog) && skippedByCatalog > 0) {
+    lines.push(`Catalog skipped: ${skippedByCatalog}`);
+  }
+  lines.push(`Duration: ${formatDurationMs(durationMs)}`);
+  lines.push(`Finished: ${new Date().toISOString()}`);
+  return lines.join('\n');
+}
+
+async function sendTelegramMessage({ token, chatId, text }) {
+  const url = `https://api.telegram.org/bot${token}/sendMessage`;
+  const response = await axios.post(
+    url,
+    { chat_id: chatId, text },
+    { timeout: 15000 }
+  );
+  const ok = response?.data?.ok;
+  if (!ok) {
+    const description = response?.data?.description || `HTTP ${response?.status}`;
+    throw new Error(description);
+  }
+}
+
+async function notifyTelegramCatalogComplete({
+  settings,
+  catalogRelPath,
+  total,
+  plannedTotal,
+  notRun,
+  skippedByCatalog,
+  passed,
+  failed,
+  skipped,
+  durationMs
+}) {
+  const cfg = resolveTelegramConfig(settings);
+  if (!cfg.enabled) {
+    const reason = cfg.reason || 'disabled';
+    logger.info(`[catalog] Telegram notify skipped (${reason}).`);
+    return;
+  }
+
+  const message = buildTelegramMessage({
+    catalogRelPath,
+    total,
+    plannedTotal,
+    notRun,
+    skippedByCatalog,
+    passed,
+    failed,
+    skipped,
+    durationMs,
+  });
+  try {
+    await sendTelegramMessage({ token: cfg.token, chatId: cfg.chatId, text: message });
+    logger.info(`[catalog] Telegram notify sent: ${cfg.chatId}`);
+  } catch (err) {
+    logger.warn(`[catalog] Telegram notify failed: ${err?.message || err}`);
+  }
+}
+
 function resolveMaxWorkers(settings) {
   const raw = Number(settings?.catalog?.parallel?.maxWorkers ?? settings?.catalog?.maxWorkers);
   if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
@@ -262,11 +405,11 @@ async function main() {
     return dir;
   };
 
-  let skipped = 0;
+  let skippedByCatalog = 0;
   let runOrder = 0;
 
   for (const it of items) {
-    if (!it.use) { skipped += it.repeat; continue; }
+    if (!it.use) { skippedByCatalog += it.repeat; continue; }
 
     const filePath = resolveScenarioPath(it.file);
     const fileRelPath = path.relative(process.cwd(), filePath).replace(/\\/g, '/');
@@ -311,6 +454,7 @@ async function main() {
 
   let passed = 0;
   let failed = 0;
+  let skipped = 0;
   let total = 0;
   const sessionStartedAt = Date.now();
   const sessionRuns = [];
@@ -321,9 +465,6 @@ async function main() {
 
   const handleTaskResult = (taskResult) => {
     const { code, statsFilePath, fileRelPath, runLabel, runStartedAt, runFinishedAt, userKey } = taskResult;
-    total += 1;
-    if (code === 0) passed += 1; else failed += 1;
-
     const statsPayload = readScenarioStatsFile(statsFilePath);
     const runStartedAtResolved = Number(statsPayload?.startedAt) || runStartedAt;
     const runFinishedAtResolved = Number(statsPayload?.finishedAt) || runFinishedAt;
@@ -336,6 +477,20 @@ async function main() {
     const fileResolved = statsPayload?.file || fileRelPath;
     // Подхватываем путь к детальному HTML-отчёту из stats файла, если он есть.
     const htmlReportPathResolved = statsPayload?.htmlReportPath || null;
+
+    total += 1;
+    const normalizedStatus = String(statusResolved || '').toLowerCase();
+    if (normalizedStatus === 'passed') {
+      passed += 1;
+    } else if (normalizedStatus === 'skipped') {
+      skipped += 1;
+    } else if (normalizedStatus === 'failed' || normalizedStatus === 'broken') {
+      failed += 1;
+    } else if (code === 0) {
+      passed += 1;
+    } else {
+      failed += 1;
+    }
 
     // Сохраняем информацию о запуске для сводной статистики.
     recordRun(userKey, {
@@ -427,12 +582,27 @@ async function main() {
     globalScope: true,
   });
 
-  logger.info('[catalog] Done: total=' + total + ' passed=' + passed + ' failed=' + failed + ' skipped=' + skipped);
+  const plannedTotal = tasks.length;
+  const notRun = Math.max(0, plannedTotal - total);
+  logger.info('[catalog] Done: executed=' + total + ' passed=' + passed + ' failed=' + failed + ' skipped=' + skipped +
+    ' notRun=' + notRun + ' catalogSkipped=' + skippedByCatalog);
   if (statsReportPath) {
     logger.info('[catalog] Scenario statistics: ' + statsReportPath);
   } else {
     logger.info('[catalog] Scenario statistics: disabled or not generated.');
   }
+  await notifyTelegramCatalogComplete({
+    settings,
+    catalogRelPath,
+    total,
+    plannedTotal,
+    notRun,
+    skippedByCatalog,
+    passed,
+    failed,
+    skipped,
+    durationMs: finishedAt - startedAt,
+  });
   if (failed) process.exitCode = 1;
 }
 

@@ -68,10 +68,26 @@ variables:
   manualAllParamCompletionRetryAttempts: 600
   manualAllParamCompletionRetryDelayMs: 3000
 
+  # Глобальный лимит времени сценария (15 минут).
+  manualAllParamScenarioMaxMs: 900000
+  manualAllParamScenarioStartMs: null
+  # Оценка накладных расходов на одну попытку (включая время ответа API), мс.
+  manualAllParamAttemptOverheadMs: 5000
+
   # Требовать финальный статус.
   manualAllParamRequireFinalStatus: true
 
 steps:
+  Scenario_StartTimer:
+    title: Старт таймера сценария
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_StartTimer
+    request:
+      body:
+        # Фиксируем старт, чтобы ограничить общее время сценария.
+        ScenarioStartMs: "{{ (function(){ var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) { start = Date.now(); manualAllParamScenarioStartMs = start; } return manualAllParamScenarioStartMs; })() }}"
+
   Currency_GetPaymentCurrencies:
     title: Получаем список валют
     type: endpoint
@@ -504,7 +520,7 @@ steps:
           Status: "{{ manualAllParamInProcessStatuses }}"
           Comment:
             $contains: "{{ manualAllParamUidTags[activeIndex] }}"
-        retryAttempts: "{{ manualAllParamInProcessRetryAttempts }}"
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamInProcessRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamInProcessRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamInProcessRetryDelayMs }}"
     dependencies: [Withdrawal_Confirm]
 
@@ -543,7 +559,7 @@ steps:
             $in: [1, 4, 5, 7, 8, 9, 2]
           Comment:
             $contains: "{{ manualAllParamUidTags[activeIndex] }}"
-        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
     dependencies: [Transaction_InProcess]
 
@@ -577,7 +593,7 @@ steps:
           Filter: null
         # Второй этап: ждем TxId по найденной записи.
         match: "{{ (function(){ var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 4, 5, 7, 8, 9, 2] }, TxId: { $ne: null }, Comment: { $contains: manualAllParamUidTags[activeIndex] } }; var id = getByPath(Transaction_FindByUid[activeIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null) match.Id = id; return match; })() }}"
-        retryAttempts: "{{ manualAllParamStatusWaitRetryAttempts }}"
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
     dependencies: [Transaction_FindByUid]
 
@@ -613,12 +629,13 @@ steps:
           Cryptocurrency: "{{ comboItem.currencySymbol }}"
           Status: 2
           TxId: "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
-        retryAttempts: "{{ manualAllParamCompletionRetryAttempts }}"
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
     requireMatch: "{{ manualAllParamRequireFinalStatus }}"
     dependencies: [Transaction_WaitForTxId]
 
 execution_order:
+  - Scenario_StartTimer
   - Currency_GetPaymentCurrencies
   - Merchant_GetList
   - Merchant_ListWallets

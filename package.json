@@ -27,6 +27,7 @@
     "clean:report": "rimraf allure-report",
     "controllers:run": "node runner/runControllerScenarioOnly.js --file",
     "controllers:run:catalog": "node runner/runControllerCatalog.js",
+    "gui": "node tools/gui/server.js",
     "version:patch": "node tools/updateVersion.js patch",
     "version:minor": "node tools/updateVersion.js minor",
     "version:major": "node tools/updateVersion.js major",

@@ -1,0 +1,570 @@
+scenario: ExchangeManual_SingleAddress
+UserType: user1  # Запуск от user1
+
+variables:
+  # Список валют для комиссий/котировок в ручном потоке (без BTC).
+  exchangeCurrencySymbols:
+    - TRX
+   # - ETH
+    #- USDT-ERC20
+   # - USDC-ERC20
+   # - BNB
+
+  # Ручные пары обмена (без BTC).
+  exchangePairs:
+    - sourceCurrency: TRX
+      destinationCurrency: TRX
+      amount: 99
+      withdrawalStrategy: 1
+   # - sourceCurrency: TRX
+   #   destinationCurrency: ETH
+   #   amount: 1
+   #   withdrawalStrategy: 1
+   # - sourceCurrency: TRX
+   #   destinationCurrency: USDT-ERC20
+    #  amount: 1
+   #   withdrawalStrategy: 1
+   # - sourceCurrency: TRX
+   #   destinationCurrency: USDC-ERC20
+   #   amount: 1
+   #   withdrawalStrategy: 1
+   # - sourceCurrency: TRX
+   #   destinationCurrency: BNB
+   #   amount: 1
+   #   withdrawalStrategy: 1
+
+  # Comment: cache active merchant ids for address selection.
+  exchangeMerchantIds: null
+
+  # Тип комиссии для ExchangePrepare (0 - None, по образцу успешного GUI).
+  exchangeCommissionTypeMap:
+    TRX: 0
+    ETH: 0
+    USDT-ERC20: 0
+    USDC-ERC20: 0
+    BNB: 0
+
+  # AML фильтр для unspent адресов (минимальный риск).
+  exchangeAmlLevelRequestTypes: [0, 4, 1, 2, 3]
+  # Файлы для ExchangePrepare, если API требует поле FilesId.
+  exchangePrepareFilesId: []
+  # Ретраи ожидания актуального AML-статуса адреса после Aml.Check.
+  exchangeAmlRetryAttempts: 10
+  exchangeAmlRetryDelayMs: 5000
+
+steps:
+  # Предусловие: готовим AML-значения для адресов.
+  Db_PrepareAmlRisk:
+    title: "Предусловие: готовим AML-значения для адресов"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_PrepareAmlRisk
+    request:
+      body:
+        sqlFile: "Precondition/AML_Risk prepare.sql"
+        splitStatements: true
+
+  # Подготовка: выбираем самого старого активного не-proxy мерчанта.
+  Merchant_SelectSource:
+    title: Подготовка выбираем самого старого активного мерчанта
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectSource
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    expect:
+      matched: true
+
+  Withdrawal_GetStrategies:
+    title: GUI получаем стратегии вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_SelectSource]
+
+  Currency_GetCommissionsSettings:
+    title: GUI получаем настройки комиссий
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currencies: "{{ exchangeCurrencySymbols }}"
+    dependencies: [Withdrawal_GetStrategies]
+
+  Currency_GetQuotes:
+    title: GUI получаем котировки
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+  # Адреса источника из unspent балансов (GUI шаг).
+  Address_GetUnspentAddresses_Source:
+    title: GUI получаем unspent адреса источника
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_GetUnspentAddresses_Source
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "getUnspentAddresses"
+        listPath: "UnspentAddresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Currency: "{{ pair.sourceCurrency }}"
+          MerchantIds: "{{ (exchangeMerchantIds = exchangeMerchantIds || (function(){ var list = Merchant_SelectSource?.Items || []; var ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), exchangeMerchantIds) }}"
+          IsGasStation: false
+          AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
+        match:
+          IsGasStation: false
+          IsActualAml: true
+          UnspentBalance:
+            $gt: 0
+        # Выбираем адрес с максимальным UnspentBalance и минимальным RiskScore.
+        # Порядок сортировки: баланс вниз, HighRisk и RiskScore вверх.
+        selectBest: true
+        sortBy:
+          - field: UnspentBalance
+            direction: DESC
+            mode: number
+          - field: HighRisk
+            direction: ASC
+            mode: number
+          - field: RiskScore
+            direction: ASC
+            mode: number
+        pluckField: "Address"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Currency_GetQuotes]
+
+  # Адреса назначения из unspent балансов (GUI шаг).
+  Address_GetUnspentAddresses_Destination:
+    title: GUI получаем unspent адреса назначения
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_GetUnspentAddresses_Destination
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "getUnspentAddresses"
+        listPath: "UnspentAddresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Currency: "{{ pair.destinationCurrency }}"
+          MerchantIds: "{{ (exchangeMerchantIds = exchangeMerchantIds || (function(){ var list = Merchant_SelectSource?.Items || []; var ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), exchangeMerchantIds) }}"
+          IsGasStation: false
+          AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
+        match:
+          IsGasStation: false
+          UnspentBalance:
+            $gt: 0
+        # Исключаем адрес источника и выбираем максимум по балансу.
+        exclude:
+          Address: "{{ getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.Address') }}"
+        # Порядок сортировки: баланс вниз, HighRisk и RiskScore вверх.
+        selectBest: true
+        sortBy:
+          - field: UnspentBalance
+            direction: DESC
+            mode: number
+          - field: HighRisk
+            direction: ASC
+            mode: number
+          - field: RiskScore
+            direction: ASC
+            mode: number
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Address_GetUnspentAddresses_Source]
+
+  # Шаг: повторно получаем unspent-адреса источника для актуализации списка.
+  Address_GetUnspentAddresses_Source_AfterAml:
+    title: GUI получаем актуализированные unspent адреса источника
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_GetUnspentAddresses_Source_AfterAml
+    continueOnError: true
+    # Комментарий: если AML для адреса из NeedAml не актуализировался, не валим шаг — дальше есть fallback.
+    requireMatch: false
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "getUnspentAddresses"
+        listPath: "UnspentAddresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Currency: "{{ pair.sourceCurrency }}"
+          MerchantIds: "{{ (exchangeMerchantIds = exchangeMerchantIds || (function(){ var list = Merchant_SelectSource?.Items || []; var ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), exchangeMerchantIds) }}"
+          IsGasStation: false
+          AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
+        # Комментарий: ждём, пока адрес из NeedAml получит актуальный AML-статус.
+        match:
+          IsGasStation: false
+          IsActualAml: true
+          UnspentBalance:
+            $gt: 0
+        # Выбираем адрес с максимальным UnspentBalance и минимальным RiskScore.
+        # Порядок сортировки: баланс вниз, HighRisk и RiskScore вверх.
+        selectBest: true
+        sortBy:
+          - field: UnspentBalance
+            direction: DESC
+            mode: number
+          - field: HighRisk
+            direction: ASC
+            mode: number
+          - field: RiskScore
+            direction: ASC
+            mode: number
+        pluckField: "Address"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+        # Комментарий: даем время завершить AML-проверку адреса.
+        retryAttempts: "{{ exchangeAmlRetryAttempts }}"
+        retryDelayMs: "{{ exchangeAmlRetryDelayMs }}"
+    dependencies: [Address_GetUnspentAddresses_Source]
+
+  Exchanger_GetFeesAndTerms:
+    title: GUI получаем комиссии и условия обмена
+    type: endpoint
+    use: ExchangerController.getFeesAndTerms
+    saveAs: Exchanger_GetFeesAndTerms
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Address_GetUnspentAddresses_Destination]
+
+  Exchanger_GetProviders_Initial:
+    title: GUI получаем провайдера по умолчанию
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Exchanger_GetProviders_Initial
+    request:
+      body:
+        controller: "ExchangerController"
+        method: "getProviders"
+        listPath: "Providers"
+        baseBody:
+          Token: "{{sessionToken}}"
+        match:
+          IsDefault: true
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Exchanger_GetFeesAndTerms]
+
+  # Шаг: прямой вызов GetExchangeRate (deprecated эндпоинт).
+  Exchanger_GetExchangeRate:
+    title: Получаем курс обмена (GetExchangeRate)
+    type: endpoint
+    use: ExchangerController.getExchangeRate
+    saveAs: Exchanger_GetExchangeRate
+    continueOnError: true
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        ProviderName: "{{ getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName') }}"
+        SourceCurrency: "{{ pair.sourceCurrency }}"
+        DestinationCurrency: "{{ pair.destinationCurrency }}"
+    dependencies: [Exchanger_GetProviders_Initial]
+
+  Currency_GetPaymentCurrencies:
+    title: GUI получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Exchanger_GetProviders_Initial]
+
+  # Служебно: берём MinExchangeAmount, чтобы выбрать адрес с достаточным балансом.
+  Exchanger_ExchangeCalcLite_Preview:
+    title: "Служебно: получаем MinExchangeAmount для ExchangeCalcLite"
+    type: endpoint
+    use: ExchangerController.exchangeCalcLite
+    saveAs: Exchanger_ExchangeCalcLite_Preview
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: при отсутствии данных после AML используем исходные адреса.
+        MerchantIds:
+          - "{{ getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
+        Addresses: "{{ (function(){ var mid = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId'); var items = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'Items') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'Items') || []; var addrs = []; for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it || !it.Address) continue; if (mid !== undefined && mid !== null && it.MerchantId !== mid) continue; addrs.push(it.Address); } return addrs; })() }}"
+        DestinationAddress: "{{ getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address') }}"
+        SourceCurrency: "{{ pair.sourceCurrency }}"
+        DestinationCurrency: "{{ pair.destinationCurrency }}"
+        Amount: "{{ pair.amount }}"
+        WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
+        IgnoreBalanceCheck: true
+    dependencies: [Currency_GetPaymentCurrencies, Address_GetUnspentAddresses_Destination, Address_GetUnspentAddresses_Source_AfterAml]
+
+  # Выбираем адрес(а) источника с балансом > MinExchangeAmount.
+  Exchange_SelectSource_ByMin:
+    title: "GUI выбираем адрес источника с балансом > MinExchangeAmount"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Exchange_SelectSource_ByMin
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        # Комментарий: подбираем адрес и сумму с учетом MinExchangeAmount и доступного баланса.
+        Selection: "{{ (() => { const minRaw = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates.0.MinExchangeAmount'); const min = Number(minRaw || 0); const fallbackAmount = Number(pair?.amount ?? 0); const minAmount = Number.isFinite(min) && min > 0 ? min : (Number.isFinite(fallbackAmount) ? fallbackAmount : 0); const itemsAfter = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'Items') || []; const itemsBefore = getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'Items') || []; const amlMatched = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'Matched') === true; /* Комментарий: если AML-матч не получен, берём исходный список. */ const items = amlMatched && itemsAfter.length ? itemsAfter : itemsBefore; const dest = getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address'); const rateItems = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates') || []; const providerFromPreview = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates.0.ProviderName'); const providerFallback = getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName'); const providerName = providerFromPreview || providerFallback || null; const rateItem = providerName ? rateItems.find(item => item?.ProviderName === providerName) : rateItems[0]; const availableRaw = Number(rateItem?.AvailableAmount); /* Note: cap amount by provider availability. */ const amlList = getByPath(Exchanger_GetFeesAndTerms, 'AmlCriterias') || []; const aml = providerName ? amlList.find(item => item?.ProviderName === providerName) : null; const maxRiskRaw = aml?.MaxAddressRiskPercents; const maxRisk = Number(maxRiskRaw); const useRiskFilter = Number.isFinite(maxRisk); const withBalance = items.filter(item => Number(item?.UnspentBalance ?? item?.Balance ?? 0) > minAmount); const actualWithBalance = withBalance.filter(item => item?.IsActualAml === true); const filterStrict = (list) => { const base = dest ? list.filter(item => item?.Address !== dest) : list; return base.filter(item => { if (Number(item?.HighRisk ?? 0) > 0) return false; if (!useRiskFilter) return true; const risk = Number(item?.RiskScore); return Number.isFinite(risk) && risk <= maxRisk; }); }; const filterHighRisk = (list) => { const base = dest ? list.filter(item => item?.Address !== dest) : list; return base.filter(item => Number(item?.HighRisk ?? 0) <= 0); }; const filterAny = (list) => dest ? list.filter(item => item?.Address !== dest) : list; let candidates = filterStrict(actualWithBalance); if (!candidates.length) { candidates = filterStrict(withBalance); } if (!candidates.length) { candidates = filterHighRisk(actualWithBalance); } if (!candidates.length) { candidates = filterHighRisk(withBalance); } if (!candidates.length) { candidates = filterAny(actualWithBalance); } if (!candidates.length) { candidates = filterAny(withBalance); } candidates.sort((a, b) => { const left = Number(a?.UnspentBalance ?? a?.Balance ?? 0); const right = Number(b?.UnspentBalance ?? b?.Balance ?? 0); if (right !== left) return right - left; const leftHighRisk = Number(a?.HighRisk ?? 0); const rightHighRisk = Number(b?.HighRisk ?? 0); if (leftHighRisk !== rightHighRisk) return leftHighRisk - rightHighRisk; const leftRiskScore = Number(a?.RiskScore ?? 0); const rightRiskScore = Number(b?.RiskScore ?? 0); return leftRiskScore - rightRiskScore; }); ensure(candidates.length, `Не найден адрес источника с балансом больше MinExchangeAmount и подходящим AML (Min=${minAmount}, MaxRisk=${useRiskFilter ? maxRisk : 'n/a'}).`); const selected = candidates[0]; const selectedMerchantId = selected?.MerchantId; const addressPool = candidates.filter(entry => entry?.item?.MerchantId === selectedMerchantId); const balanceRaw = Number(selected?.UnspentBalance ?? selected?.Balance ?? 0); const list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; let decimals = 8; for (let i = 0; i < list.length; i += 1) { const c = list[i]; if (c && c.Symbol === pair?.sourceCurrency) { decimals = Number(c.Decimal ?? 8); break; } } if (!Number.isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; let amount = minAmount > 0 ? minAmount : 0; const buffer = minAmount > 0 ? Math.max(minAmount * 0.02, 0) : 0; amount = minAmount + buffer; if (Number.isFinite(availableRaw) && availableRaw > 0) amount = Math.min(amount, availableRaw); if (Number.isFinite(balanceRaw) && balanceRaw > 0) amount = Math.min(amount, balanceRaw); if (!(amount > 0)) amount = minAmount > 0 ? minAmount : 0; amount = Number(amount.toFixed(decimals)); return { MinExchangeAmount: minAmount, MaxAddressRiskPercents: useRiskFilter ? maxRisk : null, ProviderName: providerName, SelectedAddress: selected?.Address || null, SelectedMerchantId: selected?.MerchantId || null, SelectedBalance: Number.isFinite(balanceRaw) ? balanceRaw : null, Amount: amount, Addresses: addressPool.map(entry => entry.item.Address), CandidatesCount: candidates.length }; })() }}"
+    dependencies: [Exchanger_ExchangeCalcLite_Preview, Address_GetUnspentAddresses_Source_AfterAml, Address_GetUnspentAddresses_Destination]
+
+  # Шаг: рассчитываем ExchangeCalc (deprecated эндпоинт).
+  Exchanger_ExchangeCalcLite:
+    title: GUI рассчитываем ExchangeCalcLite
+    type: endpoint
+    use: ExchangerController.exchangeCalcLite
+    saveAs: Exchanger_ExchangeCalcLite
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantIds:
+          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
+        # Комментарий: используем один адрес отправителя для расчета.
+        Addresses:
+          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedAddress') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.Address') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address') }}"
+        SourceCurrency: "{{ pair.sourceCurrency }}"
+        DestinationCurrency: "{{ pair.destinationCurrency }}"
+        Amount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount }}"
+        WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
+        IgnoreBalanceCheck: false
+    dependencies: [Exchange_SelectSource_ByMin]
+
+  # Подготовка обмена для проверки отмены (CancelExchangePrepare).
+  Exchanger_ExchangePrepare_Cancel:
+    title: GUI подготавливаем обмен для отмены
+    type: endpoint
+    use: ExchangerController.exchangePrepare
+    saveAs: Exchanger_ExchangePrepare_Cancel
+    continueOnError: true
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        ProviderName: "{{ getByPath(Exchanger_ExchangeCalcLite[activeIndex], 'Rates.0.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName') }}"
+        AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
+        FilesId: "{{ exchangePrepareFilesId }}"
+        CommissionType: "{{ exchangeCommissionTypeMap[pair.sourceCurrency] }}"
+        MerchantIds:
+          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
+        # Комментарий: используем один адрес отправителя для подготовки отмены.
+        Addresses:
+          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedAddress') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.Address') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address') }}"
+        SourceCurrency: "{{ pair.sourceCurrency }}"
+        DestinationCurrency: "{{ pair.destinationCurrency }}"
+        # Сумма обмена в валюте источника.
+        Amount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount }}"
+        WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
+        Comment: "{{ 'Exchange cancel ' + pair.sourceCurrency + '->' + pair.destinationCurrency }}"
+    dependencies: [Exchanger_ExchangeCalcLite]
+
+  # Отменяем подготовленный обмен.
+  Exchanger_CancelExchangePrepare:
+    title: GUI отменяем подготовленный обмен
+    type: endpoint
+    use: ExchangerController.cancelExchangePrepare
+    saveAs: Exchanger_CancelExchangePrepare
+    continueOnError: true
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        ExchangePreparedIds:
+          - "{{ getByPath(Exchanger_ExchangePrepare_Cancel[activeIndex], 'WithdrawalId') }}"
+    dependencies: [Exchanger_ExchangePrepare_Cancel]
+
+  Exchanger_ExchangePrepare:
+    title: GUI подготавливаем ExchangePrepare
+    type: endpoint
+    use: ExchangerController.exchangePrepare
+    saveAs: Exchanger_ExchangePrepare
+    continueOnError: true
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        ProviderName: "{{ getByPath(Exchanger_ExchangeCalcLite[activeIndex], 'Rates.0.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName') }}"
+        AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
+        FilesId: "{{ exchangePrepareFilesId }}"
+        CommissionType: "{{ exchangeCommissionTypeMap[pair.sourceCurrency] }}"
+        MerchantIds:
+          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
+        # Комментарий: явно передаем единственный адрес отправителя.
+        Addresses:
+          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedAddress') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.Address') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address') }}"
+        SourceCurrency: "{{ pair.sourceCurrency }}"
+        DestinationCurrency: "{{ pair.destinationCurrency }}"
+        # Сумма обмена в валюте источника.
+        Amount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount }}"
+        WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
+        Comment: "{{ 'Exchange manual ' + pair.sourceCurrency + '->' + pair.destinationCurrency }}"
+    dependencies: [Exchanger_CancelExchangePrepare]
+
+  Exchanger_GetProviders_BeforeConfirm:
+    title: GUI получаем провайдеров перед подтверждением
+    type: endpoint
+    use: ExchangerController.getProviders
+    saveAs: Exchanger_GetProviders_BeforeConfirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Exchanger_ExchangePrepare]
+
+  Exchanger_ExchangeConfirm:
+    title: GUI подтверждаем ExchangeConfirm
+    type: endpoint
+    use: ExchangerController.exchangeConfirm
+    saveAs: Exchanger_ExchangeConfirm
+    continueOnError: true
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ getByPath(Exchanger_ExchangePrepare[activeIndex], 'WithdrawalId') }}"
+        SendMode: 0
+    dependencies: [Exchanger_GetProviders_BeforeConfirm]
+
+  Exchanger_GetSteps:
+    title: GUI получаем шаги обмена
+    type: endpoint
+    use: ExchangerController.getSteps
+    saveAs: Exchanger_GetSteps
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Page: 1
+        Count: 20
+        SortField: "Date"
+        SortDirection: "DESC"
+    dependencies: [Exchanger_ExchangeConfirm]
+
+
+execution_order:
+  - Db_PrepareAmlRisk
+  - Merchant_SelectSource
+  - Withdrawal_GetStrategies
+  - Currency_GetCommissionsSettings
+  - Currency_GetQuotes
+  - Address_GetUnspentAddresses_Source
+  - Address_GetUnspentAddresses_Destination
+  - Address_GetUnspentAddresses_Source_AfterAml
+  - Exchanger_GetFeesAndTerms
+  - Exchanger_GetProviders_Initial
+  - Exchanger_GetExchangeRate
+  - Currency_GetPaymentCurrencies
+  - Exchanger_ExchangeCalcLite_Preview
+  - Exchange_SelectSource_ByMin
+  - Exchanger_ExchangeCalcLite
+  - Exchanger_ExchangePrepare_Cancel
+  - Exchanger_CancelExchangePrepare
+  - Exchanger_ExchangePrepare
+  - Exchanger_GetProviders_BeforeConfirm
+  - Exchanger_ExchangeConfirm
+  - Exchanger_GetSteps

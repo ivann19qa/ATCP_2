@@ -1,0 +1,406 @@
+scenario: WithdrawalManual_ETH_variant3
+UserType: user1  # Запуск от user1
+
+variables:
+  manualAllParamCurrencySymbols:
+    - ETH
+  # Если нужно прогнать несколько уровней безопасности, указывай список.
+  manualAllParamSafetyLevels: [1,2]
+  manualAllParamSafetyLevel: 1
+  manualAllParamCombos:
+    - currencySymbol: ETH
+      commissionType: Blockchain
+      strategyId: 1
+      amount: 0.05
+  manualAllParamRunTag: ""
+  manualAllParamCommentTags: null
+  manualAllParamUidTags: null
+  manualAllParamMerchantIds: null
+  # Служебный кэш комбинаций для foreach (валюта + стратегия + SafetyLevel).
+  manualAllParamRunCombos: null
+  manualAllParamRiskLevels: [0, 4, 1, 2, 3]
+  manualAllParamStatusWaitRetryAttempts: 240
+  manualAllParamStatusWaitRetryDelayMs: 5000
+  manualAllParamCompletionRetryAttempts: 360
+  manualAllParamCompletionRetryDelayMs: 3000
+  manualAllParamRequireFinalStatus: true
+  manualAllParamTotalTimeoutMs: 900000
+  manualAllParamRetryOverheadMs: 4000
+  manualAllParamScenarioStartMs: null
+  manualAllParamScenarioDeadlineMs: null
+
+steps:
+  Scenario_InitTotalTimeout:
+    title: Инициализация общего лимита времени
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_InitTotalTimeout
+    request:
+      body:
+        StartedAt: "{{ (function(){ var now = Date.now(); var limit = Number(manualAllParamTotalTimeoutMs ?? 0); if (!isFinite(limit) || limit <= 0) limit = 900000; manualAllParamScenarioStartMs = now; manualAllParamScenarioDeadlineMs = now + limit; return new Date(now).toISOString(); })() }}"
+        DeadlineAt: "{{ (function(){ var now = manualAllParamScenarioStartMs || Date.now(); var limit = Number(manualAllParamTotalTimeoutMs ?? 0); if (!isFinite(limit) || limit <= 0) limit = 900000; manualAllParamScenarioStartMs = now; manualAllParamScenarioDeadlineMs = now + limit; return new Date(manualAllParamScenarioDeadlineMs).toISOString(); })() }}"
+        TimeoutMs: "{{ manualAllParamTotalTimeoutMs }}"
+
+  Currency_GetPaymentCurrencies:
+    title: Получаем валюты
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      skipPinCode: true
+      body:
+
+  Merchant_ListWallets:
+    title: Получаем активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Currency_GetQuotes:
+    title: Котировки валют
+    type: endpoint
+    use: CurrencyController.getQuotes
+    saveAs: Currency_GetQuotes
+    request:
+      skipPinCode: true
+      body:
+    dependencies: [Merchant_ListWallets]
+
+  Currency_GetCommissionsSettings:
+    title: Настройки комиссий для ETH
+    type: endpoint
+    use: CurrencyController.getCommissionsSettings
+    saveAs: Currency_GetCommissionsSettings
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        Currencies: "{{ manualAllParamCurrencySymbols }}"
+    dependencies: [Currency_GetQuotes]
+
+  Withdrawal_GetStrategies:
+    title: Стратегии вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Currency_GetCommissionsSettings]
+
+  Scenario_BuildRunCombos:
+    title: Формируем комбинации для SafetyLevel
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_BuildRunCombos
+    request:
+      body:
+        # Комбинируем combos и уровни безопасности, чтобы выполнить отдельный прогон для каждого SL.
+        RunCombos: "{{ (function(){ var combos = manualAllParamCombos || []; var levels = manualAllParamSafetyLevels; if (!Array.isArray(levels) || !levels.length) levels = [manualAllParamSafetyLevel]; var out = []; for (var i = 0; i < combos.length; i += 1) { var base = combos[i] || {}; for (var j = 0; j < levels.length; j += 1) { var level = Number(levels[j]); if (!isFinite(level)) continue; var item = {}; for (var k in base) { if (Object.prototype.hasOwnProperty.call(base, k)) item[k] = base[k]; } item.safetyLevel = level; item.comboIndex = i; item.levelIndex = j; out.push(item); } } manualAllParamRunCombos = out; return out; })() }}"
+    dependencies: [Withdrawal_GetStrategies]
+
+  Address_SelectSource:
+    title: Выбор адреса-источника ETH
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    requireMatch: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Source [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ (function(){ var store = manualAllParamMerchantIds || []; if (!store.length) { var list = Merchant_ListWallets?.Merchants || []; store = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) store.push(m.Id); } manualAllParamMerchantIds = store; } return store; })() }}"
+          CurrencyIds:
+            - "{{ (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === comboItem.currencySymbol) return ensure(c.Id, 'CurrencyId not found for ' + comboItem.currencySymbol); } return null; })() }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          IsOnQuarantine: false
+          isActivated: true
+          IsGasStation: false
+          Balance:
+            $gt: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+    dependencies: [Scenario_BuildRunCombos]
+
+  Address_SelectDestination:
+    title: Выбор адреса-получателя из других мерчантов
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    requireMatch: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Destination [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ (function(){ var list = manualAllParamMerchantIds || []; var sourceMid = getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId'); if (!sourceMid) return list; return list.filter(function(id){ return String(id) !== String(sourceMid); }); })() }}"
+          CurrencyIds:
+            - "{{ (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; for (var i = 0; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === comboItem.currencySymbol) return ensure(c.Id, 'CurrencyId not found for ' + comboItem.currencySymbol); } return null; })() }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          MerchantId:
+            $ne: "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId') }}"
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+    dependencies: [Address_SelectSource]
+
+  Withdrawal_Calculate:
+    title: Расчёт параметров
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Calc [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ comboItem.strategyId }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        MerchantIds:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId') }}"
+        Addresses:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.amount }}"
+    dependencies: [Address_SelectDestination]
+
+  Withdrawal_Prepare:
+    title: Подготовка вывода с UID-комментарием
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Prepare [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+    request:
+      skipPinCode: true
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ comboItem.commissionType }}"
+        SafetyLevel: "{{ comboItem.safetyLevel ?? manualAllParamSafetyLevel }}"
+        WithdrawalStrategy: "{{ comboItem.strategyId }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        MerchantIds:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId') }}"
+        Addresses:
+          - "{{ getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address') }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        # Включаем SafetyLevel в UID-комментарий, чтобы различать прогоны.
+        Comment: "{{ (function(){ var level = comboItem.safetyLevel ?? manualAllParamSafetyLevel; var base = '[Execution ' + comboItem.currencySymbol + ' | SL ' + level + ' | STR ' + comboItem.strategyId + (manualAllParamRunTag ? ' | Run ' + manualAllParamRunTag : '') + ']'; var tags = manualAllParamCommentTags; if (!Array.isArray(tags)) tags = []; var uidTags = manualAllParamUidTags; if (!Array.isArray(uidTags)) uidTags = []; var existing = tags[activeIndex]; if (existing) return existing; var now = new Date(); var stamp = now.toISOString(); var raw = stamp + '|' + comboItem.currencySymbol + '|' + level + '|' + comboItem.strategyId + '|' + activeIndex; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var full = base + ' | ' + uidTag + ' | TS ' + stamp; tags[activeIndex] = full; uidTags[activeIndex] = uidTag; manualAllParamCommentTags = tags; manualAllParamUidTags = uidTags; return full; })() }}"
+        RiskLevels: "{{ manualAllParamRiskLevels }}"
+        Amount: "{{ comboItem.amount }}"
+    dependencies: [Withdrawal_Calculate]
+
+  Withdrawal_Confirm:
+    title: Подтверждение вывода
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_Confirm
+    continueOnError: true
+    foreach:
+      items: "{{ (function(){ var combos = manualAllParamRunCombos || []; var out = []; for (var i = 0; i < combos.length; i += 1) { var id = getByPath(Withdrawal_Prepare[i], 'WithdrawalId'); if (id !== undefined && id !== null && id !== '') { out.push({ comboItem: combos[i], activeIndex: i, withdrawalId: id }); } } return out; })() }}"
+      itemVar: confirmItem
+      indexVar: confirmIndex
+      labelTemplate: "{{ 'Confirm [' + confirmItem.comboItem.currencySymbol + ' | SL ' + (confirmItem.comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ confirmItem.withdrawalId }}"
+        SafetyLevel: "{{ confirmItem.comboItem.safetyLevel ?? manualAllParamSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Withdrawal_Prepare]
+
+  Transaction_FindByUid:
+    title: Находим транзакцию по UID
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FindByUid
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'FindTx [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ manualAllParamUidTags[activeIndex] }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status:
+            $in: [1, 4, 5, 7, 8, 9, 2]
+          Comment:
+            $contains: "{{ manualAllParamUidTags[activeIndex] }}"
+        retryAttempts: "{{ (function(){ var now = Date.now(); var limit = Number(manualAllParamTotalTimeoutMs ?? 0); if (!isFinite(limit) || limit <= 0) limit = 900000; if (!manualAllParamScenarioStartMs) manualAllParamScenarioStartMs = now; if (!manualAllParamScenarioDeadlineMs) manualAllParamScenarioDeadlineMs = manualAllParamScenarioStartMs + limit; var remaining = manualAllParamScenarioDeadlineMs - now; if (!isFinite(remaining) || remaining <= 0) return 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 0); if (!isFinite(delay) || delay < 0) delay = 0; var overhead = Number(manualAllParamRetryOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = 1000; var byTime = Math.max(1, Math.floor(remaining / perAttempt)); var maxAttempts = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(maxAttempts) || maxAttempts <= 0) maxAttempts = 1; return Math.min(maxAttempts, byTime); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_WaitForTxId:
+    title: Ждём появления TxId
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_WaitForTxId
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'TxId [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ manualAllParamUidTags[activeIndex] }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match: "{{ (function(){ var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 4, 5, 7, 8, 9, 2] }, TxId: { $ne: null }, Comment: { $contains: manualAllParamUidTags[activeIndex] } }; var id = getByPath(Transaction_FindByUid[activeIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null) match.Id = id; return match; })() }}"
+        retryAttempts: "{{ (function(){ var now = Date.now(); var limit = Number(manualAllParamTotalTimeoutMs ?? 0); if (!isFinite(limit) || limit <= 0) limit = 900000; if (!manualAllParamScenarioStartMs) manualAllParamScenarioStartMs = now; if (!manualAllParamScenarioDeadlineMs) manualAllParamScenarioDeadlineMs = manualAllParamScenarioStartMs + limit; var remaining = manualAllParamScenarioDeadlineMs - now; if (!isFinite(remaining) || remaining <= 0) return 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 0); if (!isFinite(delay) || delay < 0) delay = 0; var overhead = Number(manualAllParamRetryOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = 1000; var byTime = Math.max(1, Math.floor(remaining / perAttempt)); var maxAttempts = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(maxAttempts) || maxAttempts <= 0) maxAttempts = 1; return Math.min(maxAttempts, byTime); })() }}"
+        retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_FindByUid]
+
+  Transaction_FinalStatus:
+    title: Финальный статус с TxId
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FinalStatus
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Final [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          __skipPinCode: true
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ comboItem.currencySymbol }}"
+          Status: 2
+          TxId: "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+        retryAttempts: "{{ (function(){ var now = Date.now(); var limit = Number(manualAllParamTotalTimeoutMs ?? 0); if (!isFinite(limit) || limit <= 0) limit = 900000; if (!manualAllParamScenarioStartMs) manualAllParamScenarioStartMs = now; if (!manualAllParamScenarioDeadlineMs) manualAllParamScenarioDeadlineMs = manualAllParamScenarioStartMs + limit; var remaining = manualAllParamScenarioDeadlineMs - now; if (!isFinite(remaining) || remaining <= 0) return 1; var delay = Number(manualAllParamCompletionRetryDelayMs ?? 0); if (!isFinite(delay) || delay < 0) delay = 0; var overhead = Number(manualAllParamRetryOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = 1000; var byTime = Math.max(1, Math.floor(remaining / perAttempt)); var maxAttempts = Number(manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(maxAttempts) || maxAttempts <= 0) maxAttempts = 1; return Math.min(maxAttempts, byTime); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    requireMatch: "{{ manualAllParamRequireFinalStatus }}"
+    dependencies: [Transaction_WaitForTxId]
+
+  Transaction_DbVerify:
+    title: Подтверждение данных из БД по TxId
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Transaction_DbVerify
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamRunCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB [' + comboItem.currencySymbol + ' | SL ' + (comboItem.safetyLevel ?? manualAllParamSafetyLevel) + ']' }}"
+    request:
+      body:
+        sql: "SELECT Id, TxId, Status, Cryptocurrency, Amount FROM transactionsview WHERE TxId = ? LIMIT 1"
+        params:
+          - "{{ getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId') }}"
+    dependencies: [Transaction_WaitForTxId]
+
+execution_order:
+  - Scenario_InitTotalTimeout
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Currency_GetQuotes
+  - Currency_GetCommissionsSettings
+  - Withdrawal_GetStrategies
+  - Scenario_BuildRunCombos
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Withdrawal_Calculate
+  - Withdrawal_Prepare
+  - Withdrawal_Confirm
+  - Transaction_FindByUid
+  - Transaction_WaitForTxId
+  - Transaction_FinalStatus
+  - Transaction_DbVerify
+
+

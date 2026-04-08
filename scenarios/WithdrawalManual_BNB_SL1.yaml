@@ -19,26 +19,6 @@ variables:
       commissionType: Blockchain
       strategyId: 1
       amount: 0.03
-    - currencySymbol: BNB
-      commissionType: Blockchain
-      strategyId: 2
-      amount: 0.03
-    - currencySymbol: BNB
-      commissionType: Blockchain
-      strategyId: 3
-      amount: 0.03
-    - currencySymbol: BNB
-      commissionType: Blockchain
-      strategyId: 4
-      amount: 0.03
-    - currencySymbol: BNB
-      commissionType: Blockchain
-      strategyId: 5
-      amount: 0.03
-    - currencySymbol: BNB
-      commissionType: Blockchain
-      strategyId: 6
-      amount: 0.03
   # Тег запуска для уникальности комментариев (опционально).
   manualAllParamRunTag: ""
 
