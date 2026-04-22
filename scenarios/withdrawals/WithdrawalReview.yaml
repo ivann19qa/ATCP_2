@@ -8,8 +8,9 @@ variables:
   reviewWithdrawalStrategy: 1
   reviewRiskLevels: [0, 4, 1, 2, 3]
   reviewBaseAmount: 1
-  reviewWithdrawalCount: 4
-  reviewIndexes: [1, 2, 3, 4]
+  # Комментарий: держим два вывода на запуск, чтобы раздельно проверить одиночное и пакетное отклонение через единый ReviewController.review.
+  reviewWithdrawalCount: 2
+  reviewIndexes: [1, 2]
   reviewSourceAddress: null
   reviewDestinationAddress: null
   reviewSourceMerchantId: null
@@ -21,9 +22,16 @@ variables:
   reviewOrderIds: null
   reviewRequestIds: null
   reviewWithdrawalIds: null
+  reviewExpectedChains: null
+  reviewResolvedChains: null
   reviewApproveOrderId: null
   reviewApproveRequestId: null
   reviewApproveWithdrawalId: null
+  reviewSettingsUserId: null
+  reviewOriginalUserSettings: null
+  reviewTestUserSettings: null
+  reviewHadUserSettings: null
+  reviewApproverUserId: null
 
 steps:
   Review_SetTag:
@@ -44,7 +52,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies_User2
     request:
-      skipPinCode: true
+      
       body:
 
   Merchant_SelectSource_User2:
@@ -60,7 +68,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -93,7 +101,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -128,7 +136,7 @@ steps:
         method: "getPaymentCurrencies"
         listPath: "Cryptocurrencies"
         baseBody:
-          __skipPinCode: true
+          
         match:
           Symbol: "{{ reviewCurrencySymbol }}"
         pageField: null
@@ -153,10 +161,9 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          # Комментарий: ищем источник по всем активным non-proxy merchant, чтобы не зависеть от одного загрязнённого адреса.
           Token: "{{sessionToken}}"
-          MerchantIds:
-            - "{{ getByPath(Merchant_SelectSource_User2, 'MatchedItem.Id') }}"
+          MerchantIds: "{{ (function(){ var items = Merchant_SelectSource_User2?.Items || []; var ids = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item || item.IsArchive || item.IsProxy) continue; if (item.Id === undefined || item.Id === null) continue; ids.push(item.Id); } return ids; })() }}"
           CurrencyIds:
             - "{{ getByPath(Currency_SelectBySymbol_User2, 'MatchedItem.Id') }}"
           IsArchiveMerchant: false
@@ -195,10 +202,9 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          # Комментарий: получателя тоже ищем по всему пулу активных merchant, исключая merchant выбранного источника.
           Token: "{{sessionToken}}"
-          MerchantIds:
-            - "{{ getByPath(Merchant_SelectDestination_User2, 'MatchedItem.Id') || getByPath(Merchant_SelectSource_User2, 'MatchedItem.Id') }}"
+          MerchantIds: "{{ (function(){ var items = Merchant_SelectSource_User2?.Items || []; var ids = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item || item.IsArchive || item.IsProxy) continue; if (item.Id === undefined || item.Id === null) continue; ids.push(item.Id); } return ids; })() }}"
           CurrencyIds:
             - "{{ getByPath(Currency_SelectBySymbol_User2, 'MatchedItem.Id') }}"
           IsArchiveMerchant: false
@@ -208,6 +214,8 @@ steps:
           SortDirection: "DESC"
         match:
           CurrencySymbol: "{{ reviewCurrencySymbol }}"
+          MerchantId:
+            $ne: "{{ getByPath(Address_SelectSource_User2, 'MatchedItem.MerchantId') }}"
           IsGasStation: false
           IsOnQuarantine: false
           isActivated: true
@@ -238,7 +246,7 @@ steps:
     use: WithdrawalController.calculate
     saveAs: Withdrawal_Calculate_User2
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         WithdrawalStrategy: "{{ reviewWithdrawalStrategy }}"
@@ -276,7 +284,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Подготовка #' + reviewIndex }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ reviewCommissionType }}"
@@ -309,6 +317,18 @@ steps:
         OnReview: "{{ (ensure(reviewPrep?.OnReview === true, 'Вывод не помечен как требующий ревью.'), reviewPrep?.OnReview) }}"
     dependencies: [Review_Prepare]
 
+  Review_BuildExpectedChains:
+    title: Формируем ожидаемую цепочку ревью user2
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_BuildExpectedChains
+    request:
+      body:
+        # Комментарий: фиксируем точные комментарии и ожидаемые поля для каждой созданной заявки, чтобы дальше не выбирать Id из похожих записей.
+        ExpectedChains: "{{ (function(){ var prepared = Review_Prepare || []; var indexes = Array.isArray(reviewIndexes) ? reviewIndexes : []; ensure(prepared.length === indexes.length, 'Количество prepared-выводов не совпало с количеством ожидаемых цепочек.'); var currencyId = Number(getByPath(Currency_SelectBySymbol_User2, 'MatchedItem.Id') || 0); ensure(currencyId > 0, 'Не удалось определить CurrencyId для ревью.'); var chains = []; for (var i = 0; i < indexes.length; i += 1) { var prep = prepared[i] || {}; ensure(prep?.WithdrawalId, 'Не получили prepare WithdrawalId для цепочки #' + (i + 1) + '.'); chains.push({ Sequence: i + 1, PrepareWithdrawalId: Number(prep.WithdrawalId), Comment: reviewTag + ' #' + indexes[i], Amount: Number(reviewAmount), Currency: reviewCurrencySymbol, CurrencyId: currencyId, SafetyLevel: Number(reviewSafetyLevel), DestinationAddress: reviewDestinationAddress, SourceAddress: reviewSourceAddress, SourceMerchantId: Number(reviewSourceMerchantId) }); } reviewExpectedChains = chains; return chains; })() }}"
+    dependencies: [Review_CheckOnReview]
+
   Review_Confirm:
     title: Подтверждаем выводы user2
     UserType: user2
@@ -327,21 +347,26 @@ steps:
         Id: "{{ reviewPrep?.WithdrawalId }}"
         SafetyLevel: "{{ reviewSafetyLevel }}"
         SendMode: 0
-    dependencies: [Review_CheckOnReview]
+    dependencies: [Review_BuildExpectedChains]
 
-  Review_PaymentRequests_OrderIds:
-    title: Находим Id (withdrawalorders.Id) для ревью user1
+  Review_PaymentRequests_ByComment:
+    title: Находим payment requests по точным комментариям ревью user1
     type: endpoint
     use: ScenarioHelperController.paginatedList
-    saveAs: Review_PaymentRequests_OrderIds
+    saveAs: Review_PaymentRequests_ByComment
     requireMatch: true
+    foreach:
+      items: "{{ reviewExpectedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('PaymentRequest #' + (activeIndex + 1)) }}"
     request:
       body:
         controller: "WithdrawalController"
         method: "getPaymentRequests"
         listPath: "PaymentRequests"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           CurrencyIds: null
           WalletIds: null
@@ -349,67 +374,34 @@ steps:
           Start: "{{ reviewStartDate }}"
           Finish: "{{ reviewFinishDate }}"
           Page: 1
-          Count: 10
+          Count: 50
           Search: ""
           SortField: "Id"
           SortDirection: "DESC"
           Filters: []
           Filter: null
         match:
-          Comment:
-            $contains: "{{ reviewTag }}"
-        pluckField: "Id"
+          # Комментарий: матчим по полному Comment и ключевым полям заявки, чтобы шаг работал только с текущей цепочкой, а не с похожим набором записей.
+          Comment: "{{ reviewChain?.Comment }}"
+          Status: 2
+          SafetyLevel: "{{ reviewChain?.SafetyLevel }}"
+          Currency: "{{ reviewChain?.Currency }}"
+          RecipientAddress: "{{ reviewChain?.DestinationAddress }}"
+          Amount: "{{ reviewChain?.Amount }}"
+          RequestId:
+            $ne: null
+          OrderId:
+            $ne: null
         pageField: "Page"
         countField: "Count"
         startPage: 1
-        pageSize: 10
-        maxPages: 3
+        pageSize: 50
+        maxPages: 5
         stopOnShortPage: true
-        stopWhenFound: false
+        stopWhenFound: true
         retryAttempts: 12
         retryDelayMs: 5000
     dependencies: [Review_Confirm]
-
-  Review_PaymentRequests_RequestIds:
-    title: Находим RequestId для ревью user1
-    type: endpoint
-    use: ScenarioHelperController.paginatedList
-    saveAs: Review_PaymentRequests_RequestIds
-    requireMatch: true
-    request:
-      body:
-        controller: "WithdrawalController"
-        method: "getPaymentRequests"
-        listPath: "PaymentRequests"
-        baseBody:
-          __skipPinCode: true
-          Token: "{{sessionToken}}"
-          CurrencyIds: null
-          WalletIds: null
-          AmlLevelRequestTypes: "{{ reviewRiskLevels }}"
-          Start: "{{ reviewStartDate }}"
-          Finish: "{{ reviewFinishDate }}"
-          Page: 1
-          Count: 10
-          Search: ""
-          SortField: "Id"
-          SortDirection: "DESC"
-          Filters: []
-          Filter: null
-        match:
-          Comment:
-            $contains: "{{ reviewTag }}"
-        pluckField: "RequestId"
-        pageField: "Page"
-        countField: "Count"
-        startPage: 1
-        pageSize: 10
-        maxPages: 3
-        stopOnShortPage: true
-        stopWhenFound: false
-        retryAttempts: 12
-        retryDelayMs: 5000
-    dependencies: [Review_PaymentRequests_OrderIds]
 
   Review_SetIds:
     title: Фиксируем идентификаторы ревью user1
@@ -418,28 +410,93 @@ steps:
     saveAs: Review_SetIds
     request:
       body:
-        # Комментарий: WithdrawalId используем как withdrawalorders.Id из PaymentRequests.
-        WithdrawalIds: "{{ (reviewWithdrawalIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []), ensure(reviewWithdrawalIds.length >= reviewWithdrawalCount, 'Не нашли достаточно Id для ревью.'), reviewApproveWithdrawalId = reviewWithdrawalIds[0], reviewWithdrawalIds) }}"
-        OrderIds: "{{ (reviewOrderIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []), ensure(reviewOrderIds.length >= reviewWithdrawalCount, 'Не нашли достаточно Id для ревью.'), reviewApproveOrderId = reviewOrderIds[0], reviewOrderIds) }}"
-        RequestIds: "{{ (reviewRequestIds = (Review_PaymentRequests_RequestIds?.PluckedItems || []), ensure(reviewRequestIds.length >= reviewWithdrawalCount, 'Не нашли достаточно RequestId для ревью.'), reviewApproveRequestId = reviewRequestIds[0], reviewRequestIds) }}"
-    dependencies: [Review_PaymentRequests_RequestIds]
+        # Комментарий: строим точную цепочку PrepareWithdrawalId -> WithdrawalId -> OrderId -> RequestId по полному Comment без опоры на массив всех PaymentRequests.
+        Chains: "{{ (function(){ var items = Review_PaymentRequests_ByComment || []; var expected = reviewExpectedChains || []; ensure(items.length === expected.length, 'Не получили все payment request цепочки для ревью.'); var chains = []; var withdrawalIds = []; var orderIds = []; var requestIds = []; for (var i = 0; i < expected.length; i += 1) { var item = items[i] || {}; var matched = item?.MatchedItem || null; var target = expected[i] || {}; ensure(matched, 'Не найден payment request для комментария ' + (target.Comment || ('#' + (i + 1))) + '.'); ensure(String(matched.Comment || '') === String(target.Comment || ''), 'Comment payment request не совпал с ожидаемым для цепочки #' + (i + 1) + '.'); ensure(Number(matched.Id || 0) > 0, 'Payment request не вернул корректный WithdrawalId для цепочки #' + (i + 1) + '.'); ensure(Number(matched.OrderId || 0) > 0, 'Payment request не вернул корректный OrderId для цепочки #' + (i + 1) + '.'); ensure(Number(matched.RequestId || 0) > 0, 'Payment request не вернул корректный RequestId для цепочки #' + (i + 1) + '.'); ensure(Number(matched.Status) === 2, 'Payment request должен оставаться в статусе Review для цепочки #' + (i + 1) + '.'); ensure(Number(matched.SafetyLevel) === Number(target.SafetyLevel), 'SafetyLevel payment request не совпал для цепочки #' + (i + 1) + '.'); ensure(String(matched.Currency || '') === String(target.Currency || ''), 'Валюта payment request не совпала для цепочки #' + (i + 1) + '.'); ensure(String(matched.RecipientAddress || '') === String(target.DestinationAddress || ''), 'Адрес получателя payment request не совпал для цепочки #' + (i + 1) + '.'); ensure(Number(matched.Amount || 0) === Number(target.Amount || 0), 'Сумма payment request не совпала для цепочки #' + (i + 1) + '.'); var chain = { Sequence: Number(target.Sequence || (i + 1)), PrepareWithdrawalId: Number(target.PrepareWithdrawalId || 0), WithdrawalId: Number(matched.Id || 0), OrderId: Number(matched.OrderId || 0), RequestId: Number(matched.RequestId || 0), Comment: String(matched.Comment || ''), Amount: Number(matched.Amount || 0), Currency: String(matched.Currency || ''), CurrencyId: Number(target.CurrencyId || 0), SafetyLevel: Number(matched.SafetyLevel || 0), DestinationAddress: String(matched.RecipientAddress || ''), SourceAddress: String(target.SourceAddress || ''), SourceMerchantId: Number(target.SourceMerchantId || 0) }; chains.push(chain); withdrawalIds.push(chain.WithdrawalId); orderIds.push(chain.OrderId); requestIds.push(chain.RequestId); } ensure(new Set(withdrawalIds).size === withdrawalIds.length, 'WithdrawalId в цепочке ревью должны быть уникальны.'); ensure(new Set(orderIds).size === orderIds.length, 'OrderId в цепочке ревью должны быть уникальны.'); ensure(new Set(requestIds).size === requestIds.length, 'RequestId в цепочке ревью должны быть уникальны.'); reviewResolvedChains = chains; reviewWithdrawalIds = withdrawalIds; reviewOrderIds = orderIds; reviewRequestIds = requestIds; reviewApproveWithdrawalId = withdrawalIds[0]; reviewApproveOrderId = orderIds[0]; reviewApproveRequestId = requestIds[0]; return chains; })() }}"
+        WithdrawalIds: "{{ reviewWithdrawalIds }}"
+        OrderIds: "{{ reviewOrderIds }}"
+        RequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Review_PaymentRequests_ByComment]
+
+  Review_Db_RequestPayloads:
+    title: Проверяем request payload цепочки ревью в БД
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_Db_RequestPayloads
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB request #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        sql: "SELECT Id, JSON_UNQUOTE(JSON_EXTRACT(Payload, '$.Comment')) AS Comment, JSON_UNQUOTE(JSON_EXTRACT(Payload, '$.DestinationAddress')) AS DestinationAddress, JSON_UNQUOTE(JSON_EXTRACT(Payload, '$.SourceAddresses[0].Address')) AS SourceAddress, CAST(JSON_UNQUOTE(JSON_EXTRACT(Payload, '$.SourceAddresses[0].MerchantId')) AS UNSIGNED) AS SourceMerchantId, JSON_UNQUOTE(JSON_EXTRACT(Payload, '$.Currency.Symbol')) AS CurrencySymbol, CAST(JSON_UNQUOTE(JSON_EXTRACT(Payload, '$.Amount')) AS DECIMAL(30,18)) AS Amount, Created FROM withdrawalordersrequests WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ reviewChain?.RequestId }}"
+        single: true
+    dependencies: [Review_SetIds]
+
+  Review_CheckDb_RequestPayloads:
+    title: Сверяем request payload цепочки ревью с ожиданиями
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckDb_RequestPayloads
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB request check #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        # Комментарий: подтверждаем, что RequestId в БД хранит именно payload текущей заявки, а не похожую запись с теми же параметрами.
+        VerifiedRequestId: "{{ (function(){ var row = Review_Db_RequestPayloads?.[activeIndex]?.Single || null; ensure(row, 'Не получили request payload из БД для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Id) === Number(reviewChain?.RequestId), 'RequestId в БД не совпал с ожидаемым для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.Comment || '') === String(reviewChain?.Comment || ''), 'Comment request payload в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.DestinationAddress || '') === String(reviewChain?.DestinationAddress || ''), 'DestinationAddress request payload в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.SourceAddress || '') === String(reviewChain?.SourceAddress || ''), 'SourceAddress request payload в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.SourceMerchantId || 0) === Number(reviewChain?.SourceMerchantId || 0), 'SourceMerchantId request payload в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.CurrencySymbol || '') === String(reviewChain?.Currency || ''), 'Currency request payload в БД не совпала для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Amount || 0) === Number(reviewChain?.Amount || 0), 'Amount request payload в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); return reviewChain?.RequestId; })() }}"
+    dependencies: [Review_Db_RequestPayloads]
+
+  Review_Db_OrderRows_InReview:
+    title: Проверяем order rows цепочки ревью в БД до решения
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_Db_OrderRows_InReview
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB order in review #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        sql: "SELECT Id, RequestId, OrderId, Status, SafetyLevel, Comment, CurrencyId, Amount, RecipientAddress, Created, Modified FROM withdrawalorders WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ reviewChain?.WithdrawalId }}"
+        single: true
+    dependencies: [Review_CheckDb_RequestPayloads]
+
+  Review_CheckDb_OrderRows_InReview:
+    title: Сверяем order rows цепочки ревью в БД до решения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckDb_OrderRows_InReview
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB order review check #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        # Комментарий: в статусе Review order row обязан совпадать с точной цепочкой текущей заявки, включая Id/OrderId/RequestId и адрес получателя.
+        VerifiedWithdrawalId: "{{ (function(){ var row = Review_Db_OrderRows_InReview?.[activeIndex]?.Single || null; ensure(row, 'Не получили order row из БД для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Id) === Number(reviewChain?.WithdrawalId), 'WithdrawalId order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.RequestId) === Number(reviewChain?.RequestId), 'RequestId order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.OrderId) === Number(reviewChain?.OrderId), 'OrderId order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Status) === 2, 'Order row в БД должен быть в статусе Review до решения для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.SafetyLevel) === Number(reviewChain?.SafetyLevel || 0), 'SafetyLevel order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.Comment || '') === String(reviewChain?.Comment || ''), 'Comment order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.CurrencyId || 0) === Number(reviewChain?.CurrencyId || 0), 'CurrencyId order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Amount || 0) === Number(reviewChain?.Amount || 0), 'Amount order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.RecipientAddress || '') === String(reviewChain?.DestinationAddress || ''), 'RecipientAddress order row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); return reviewChain?.WithdrawalId; })() }}"
+    dependencies: [Review_Db_OrderRows_InReview]
 
   Withdrawal_ReviewDetails_Single:
     title: Получаем детали ревью по одному выводу
     type: endpoint
     use: WithdrawalController.getWithdrawalReviewDetails
     saveAs: Withdrawal_ReviewDetails_Single
-    expect:
-      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
-      errorContains:
-        - "Unable to cast object of type"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
-        # Комментарий: используем Id (withdrawalorders.Id) из PaymentRequests.
+        # Комментарий: используем поле Id из PaymentRequests как идентификатор вывода.
         Id: "{{ reviewApproveWithdrawalId }}"
-    dependencies: [Review_SetIds]
+    dependencies: [Review_CheckDb_OrderRows_InReview]
 
   Withdrawal_ReviewRequestDetails_Single:
     title: Получаем детали ревью по RequestId
@@ -447,47 +504,466 @@ steps:
     use: WithdrawalController.withdrawalReviewRequestDetails
     saveAs: Withdrawal_ReviewRequestDetails_Single
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ reviewApproveRequestId }}"
-    dependencies: [Review_SetIds]
+    dependencies: [Review_CheckDb_OrderRows_InReview]
 
-  Withdrawal_Review_Reject_Single:
-    title: Отклоняем один созданный вывод
+  Review_CheckDetails_Single:
+    title: Проверяем детали ревью по одному выводу
     type: endpoint
-    use: WithdrawalController.withdrawalReview
-    saveAs: Withdrawal_Review_Reject_Single
-    expect:
-      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
-      errorContains:
-        - "Unable to cast object of type"
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckDetails_Single
+    request:
+      body:
+        # Комментарий: detail-метод должен вернуть именно адрес источника и сумму текущей цепочки, а не произвольный review-элемент с тем же статусом.
+        VerifiedId: "{{ (function(){ var details = Withdrawal_ReviewDetails_Single?.WithdrawalReviewDetails || null; var chain = (reviewResolvedChains || [])[0] || null; ensure(details && chain, 'Не получили детали ревью по выводу.'); ensure(Number(details.Id) === Number(chain.WithdrawalId), 'Id в деталях ревью не совпадает с ожидаемым.'); ensure(Array.isArray(details.Addresses) && details.Addresses.length > 0, 'В деталях ревью отсутствуют адреса.'); var found = null; for (var i = 0; i < details.Addresses.length; i += 1) { var item = details.Addresses[i] || {}; if (String(item.Address || '') === String(chain.SourceAddress || '')) { found = item; break; } } ensure(found, 'В деталях ревью не найден адрес источника текущей цепочки.'); ensure(Number(found.Amount || 0) === Number(chain.Amount || 0), 'Сумма по адресу источника в деталях ревью не совпадает с ожидаемой.'); return details.Id; })() }}"
+    dependencies: [Withdrawal_ReviewDetails_Single]
+
+  Review_CheckRequestDetails_Single:
+    title: Проверяем детали ревью по RequestId
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckRequestDetails_Single
+    request:
+      body:
+        # Комментарий: дополнительно сверяем Comment/Amount/Address/OrderId, чтобы ответ относился именно к первой цепочке текущего прогона.
+        VerifiedRequestId: "{{ (function(){ var items = Withdrawal_ReviewRequestDetails_Single?.WithdrawalReviewRequestDetails || []; var item = items[0] || null; var chain = (reviewResolvedChains || [])[0] || null; ensure(item && chain, 'Не получили детали ревью по RequestId.'); ensure(Number(item.RequestId) === Number(chain.RequestId), 'RequestId в деталях ревью не совпадает с ожидаемым.'); ensure(Number(item.Id) === Number(chain.WithdrawalId), 'Id вывода в деталях по RequestId не совпадает с ожидаемым.'); ensure(Number(item.OrderId) === Number(chain.OrderId), 'OrderId в деталях по RequestId не совпадает с ожидаемым.'); ensure(Number(item.Status) === 2, 'Вывод должен оставаться в статусе Review до завершения сценария.'); ensure(Number(item.SafetyLevel) === Number(chain.SafetyLevel || 0), 'SafetyLevel в деталях по RequestId не совпадает с ожидаемым.'); ensure(String(item.Comment || '') === String(chain.Comment || ''), 'Comment в деталях по RequestId не совпадает с ожидаемым.'); ensure(String(item.Currency || '') === String(chain.Currency || ''), 'Currency в деталях по RequestId не совпадает с ожидаемой.'); ensure(Number(item.Amount || 0) === Number(chain.Amount || 0), 'Amount в деталях по RequestId не совпадает с ожидаемым.'); ensure(String(item.RecipientAddress || '') === String(chain.DestinationAddress || ''), 'RecipientAddress в деталях по RequestId не совпадает с ожидаемым.'); return item.RequestId; })() }}"
+    dependencies: [Withdrawal_ReviewRequestDetails_Single, Review_CheckDetails_Single]
+
+  Review_Status_InProgress:
+    title: Получаем статусы ревью до отклонения
+    type: endpoint
+    use: ReviewController.getStatus
+    saveAs: Review_Status_InProgress
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: новый review-контур работает по WithdrawalRequestIds.
+        WithdrawalRequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Review_CheckRequestDetails_Single]
+
+  Review_CheckStatus_InProgress:
+    title: Проверяем что заявки находятся в InProgress
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckStatus_InProgress
+    request:
+      body:
+        # Комментарий: до отклонения все RequestId должны оставаться в review со статусом InProgress.
+        Verified: "{{ (function(){ var items = Review_Status_InProgress?.Data || []; var expected = reviewRequestIds || []; ensure(items.length === expected.length, 'GetStatus вернул не все элементы до отклонения.'); for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } ensure(found, 'Не нашли статус для RequestId ' + requestId + '.'); ensure(Number(found.Status) === 1, 'RequestId ' + requestId + ' должен быть в статусе InProgress.'); } return expected.length; })() }}"
+    dependencies: [Review_Status_InProgress]
+
+  Review_Reject_Single:
+    title: Отклоняем один созданный вывод через ReviewController
+    type: endpoint
+    use: ReviewController.review
+    saveAs: Review_Reject_Single
     request:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
-        # Комментарий: отклоняем по Id (withdrawalorders.Id).
-        Id: "{{ reviewApproveWithdrawalId }}"
+        # Комментарий: одиночное отклонение проверяем на первом RequestId.
+        WithdrawalRequestIds:
+          - "{{ reviewApproveRequestId }}"
         IsApproved: false
         Comment: ""
-    dependencies: [Withdrawal_ReviewRequestDetails_Single]
+    dependencies: [Review_CheckStatus_InProgress]
 
-  Withdrawal_Review_Reject_All:
-    title: Отклоняем все созданные выводы
+  Review_Status_SingleDeclined:
+    title: Получаем статусы ревью после одиночного отклонения
     type: endpoint
-    use: WithdrawalController.bulkWithdrawalReview
-    saveAs: Withdrawal_Review_Reject_All
+    use: ReviewController.getStatus
+    saveAs: Review_Status_SingleDeclined
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalRequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Review_Reject_Single]
+
+  Review_CheckStatus_SingleDeclined:
+    title: Проверяем одиночное отклонение и оставшиеся InProgress
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckStatus_SingleDeclined
+    request:
+      body:
+        # Комментарий: первый RequestId должен перейти в Declined, остальные остаются в InProgress до bulk-шага.
+        Verified: "{{ (function(){ var items = Review_Status_SingleDeclined?.Data || []; var expected = reviewRequestIds || []; ensure(items.length === expected.length, 'GetStatus после одиночного отклонения вернул не все элементы.'); for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } ensure(found, 'Не нашли статус для RequestId ' + requestId + ' после одиночного отклонения.'); var expectedStatus = requestId === Number(reviewApproveRequestId) ? 3 : 1; ensure(Number(found.Status) === expectedStatus, 'RequestId ' + requestId + ' получил неожиданный статус после одиночного отклонения.'); } return reviewApproveRequestId; })() }}"
+    dependencies: [Review_Status_SingleDeclined]
+
+  Review_Reject_Remaining:
+    title: Отклоняем оставшиеся выводы пачкой через ReviewController
+    type: endpoint
+    use: ReviewController.review
+    saveAs: Review_Reject_Remaining
     request:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
-        # Комментарий: передаем несколько Id и RequestIds, чтобы не оставались "хвосты".
-        Ids: "{{ reviewOrderIds }}"
-        RequestIds: "{{ reviewRequestIds }}"
+        # Комментарий: bulk-отклонение выполняем только для оставшихся RequestId, чтобы не бить повторно по уже declined-заявке.
+        WithdrawalRequestIds: "{{ (function(){ var ids = (reviewRequestIds || []).slice(1); ensure(ids.length > 0, 'Нет RequestId для пакетного отклонения.'); return ids; })() }}"
         IsApproved: false
         Comment: ""
-    dependencies: [Withdrawal_Review_Reject_Single]
+    dependencies: [Review_CheckStatus_SingleDeclined]
 
+  Review_Status_AllDeclined:
+    title: Получаем статусы ревью после пакетного отклонения
+    type: endpoint
+    use: ReviewController.getStatus
+    saveAs: Review_Status_AllDeclined
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalRequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Review_Reject_Remaining]
+
+  Review_CheckStatus_AllDeclined:
+    title: Проверяем что все заявки отклонены
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckStatus_AllDeclined
+    request:
+      body:
+        # Комментарий: после bulk-шага весь набор RequestId должен оказаться в статусе Declined.
+        Verified: "{{ (function(){ var items = Review_Status_AllDeclined?.Data || []; var expected = reviewRequestIds || []; ensure(items.length === expected.length, 'GetStatus после bulk-отклонения вернул не все элементы.'); for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } ensure(found, 'Не нашли итоговый статус для RequestId ' + requestId + '.'); ensure(Number(found.Status) === 3, 'RequestId ' + requestId + ' должен быть в статусе Declined после bulk-отклонения.'); } return expected.length; })() }}"
+    dependencies: [Review_Status_AllDeclined]
+
+  Review_Db_Transactions_AfterDecline:
+    title: Проверяем transaction rows цепочки ревью в БД после отклонения
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_Db_Transactions_AfterDecline
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB transaction declined #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        sql: "SELECT Id, TxId, Type, Status, Cryptocurrency, Amount, DestinationAddress, Comment FROM transactionsview WHERE Comment = ? ORDER BY Id DESC"
+        params:
+          - "{{ reviewChain?.Comment }}"
+        single: true
+    dependencies: [Review_CheckStatus_AllDeclined]
+
+  Review_CheckDb_Transactions_AfterDecline:
+    title: Сверяем transaction rows цепочки ревью в БД после отклонения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckDb_Transactions_AfterDecline
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB transaction declined check #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        # Комментарий: по точному Comment подтверждаем, что transactionsview содержит ровно одну фактическую транзакцию текущей цепочки и она совпадает по ключевым полям.
+        VerifiedTransactionId: "{{ (function(){ var response = Review_Db_Transactions_AfterDecline?.[activeIndex] || {}; var rows = response.Rows || []; ensure(rows.length === 1, 'transactionsview должен вернуть ровно одну строку для комментария цепочки #' + (activeIndex + 1) + '.'); var row = response.Single || rows[0] || null; ensure(row, 'Не получили transaction row из БД для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Id || 0) > 0, 'Transaction Id в БД должен быть положительным для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Type) === 2, 'Transaction Type в БД должен соответствовать выводу для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Status) === 7, 'Transaction Status в БД должен быть равен 7 для отклоненной цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.Cryptocurrency || '') === String(reviewChain?.Currency || ''), 'Cryptocurrency transaction row в БД не совпала для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Amount || 0) === (0 - Number(reviewChain?.Amount || 0)), 'Amount transaction row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.DestinationAddress || '') === String(reviewChain?.DestinationAddress || ''), 'DestinationAddress transaction row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.Comment || '') === String(reviewChain?.Comment || ''), 'Comment transaction row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); return Number(row.Id || 0); })() }}"
+    dependencies: [Review_Db_Transactions_AfterDecline]
+
+  Review_Db_Reviews_AfterDecline:
+    title: Проверяем review rows цепочки ревью в БД после отклонения
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_Db_Reviews_AfterDecline
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB review declined #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        sql: "SELECT Id, RequestId, Status, AmountUsd, StepsTotal, StepsApproved, ReviewDate, Comments, Created, Modified FROM reviews WHERE RequestId = ? LIMIT 1"
+        params:
+          - "{{ reviewChain?.RequestId }}"
+        single: true
+    dependencies: [Review_CheckDb_Transactions_AfterDecline]
+
+  Review_CheckDb_Reviews_AfterDecline:
+    title: Сверяем review rows цепочки ревью в БД после отклонения
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckDb_Reviews_AfterDecline
+    foreach:
+      items: "{{ reviewResolvedChains }}"
+      itemVar: reviewChain
+      indexVar: activeIndex
+      labelTemplate: "{{ reviewChain?.Comment || ('DB review declined check #' + (activeIndex + 1)) }}"
+    request:
+      body:
+        # Комментарий: финально подтверждаем на уровне БД, что review-решение записано именно для RequestId текущей цепочки и зафиксировано как Declined.
+        VerifiedRequestId: "{{ (function(){ var row = Review_Db_Reviews_AfterDecline?.[activeIndex]?.Single || null; ensure(row, 'Не получили финальный review row из БД для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.RequestId) === Number(reviewChain?.RequestId), 'RequestId финального review row в БД не совпал для цепочки #' + (activeIndex + 1) + '.'); ensure(Number(row.Status) === 3, 'Review row в БД должен быть в статусе Declined после решения для цепочки #' + (activeIndex + 1) + '.'); ensure(String(row.Comments ?? '') === '', 'Comments финального review row в БД не совпал с ожидаемым пустым значением для цепочки #' + (activeIndex + 1) + '.'); ensure(row.ReviewDate !== null && row.ReviewDate !== undefined && row.ReviewDate !== '', 'ReviewDate финального review row в БД должен быть заполнен для цепочки #' + (activeIndex + 1) + '.'); return reviewChain?.RequestId; })() }}"
+    dependencies: [Review_Db_Reviews_AfterDecline]
+
+  Withdrawal_CancelOrder_AfterDecline:
+    title: Проверяем WithdrawalCancelOrder на отклоненных заявках
+    type: endpoint
+    use: WithdrawalController.withdrawalCancelOrder
+    saveAs: Withdrawal_CancelOrder_AfterDecline
+    continueOnError: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: на declined-заявках ожидаем business-level отказ по каждому RequestId без transport error.
+        WithdrawalOrderRequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Review_CheckDb_Reviews_AfterDecline]
+
+  Withdrawal_CheckCancelOrder_AfterDecline:
+    title: Проверяем ответ WithdrawalCancelOrder на отклоненных заявках
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_CheckCancelOrder_AfterDecline
+    request:
+      body:
+        # Комментарий: top-level ответ должен быть успешным, а каждый item обязан содержать AppError про невозможность cancel.
+        Verified: "{{ (function(){ var response = Withdrawal_CancelOrder_AfterDecline || {}; var status = String(response.Status || '').toLowerCase(); ensure(status === 'success', 'WithdrawalCancelOrder должен вернуть Status=Success.'); var expected = reviewRequestIds || []; var results = response.Results || []; ensure(Array.isArray(results), 'WithdrawalCancelOrder не вернул массив Results.'); ensure(results.length === expected.length, 'WithdrawalCancelOrder вернул не все результаты по RequestId.'); for (var i = 0; i < results.length; i += 1) { var item = results[i] || {}; ensure(item.IsFailed === true, 'WithdrawalCancelOrder должен завершиться item-level ошибкой для declined-заявки.'); ensure(String(item?.Error?.Code || '') === 'AppError', 'WithdrawalCancelOrder вернул неожиданный Error.Code.'); var message = String(item?.Error?.Message || item?.ErrorMessage || ''); ensure(message.indexOf('Can`t cancel request Id:') !== -1, 'WithdrawalCancelOrder вернул неожиданный текст ошибки.'); } return results.length; })() }}"
+    dependencies: [Withdrawal_CancelOrder_AfterDecline]
+
+  Withdrawal_SendPayment_AfterDecline:
+    title: Проверяем WithdrawalSendPayment на отклоненных заявках
+    type: endpoint
+    use: WithdrawalController.withdrawalSendPayment
+    saveAs: Withdrawal_SendPayment_AfterDecline
+    continueOnError: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        # Комментарий: declined-заявки не должны проходить в send flow, поэтому ожидаем отказ по каждому RequestId.
+        WithdrawalOrderRequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Withdrawal_CheckCancelOrder_AfterDecline]
+
+  Withdrawal_CheckSendPayment_AfterDecline:
+    title: Проверяем ответ WithdrawalSendPayment на отклоненных заявках
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_CheckSendPayment_AfterDecline
+    request:
+      body:
+        # Комментарий: подтверждаем отказ на заявках не в Approved и не ослабляем проверку до простого Status=Success.
+        Verified: "{{ (function(){ var response = Withdrawal_SendPayment_AfterDecline || {}; var status = String(response.Status || '').toLowerCase(); ensure(status === 'success', 'WithdrawalSendPayment должен вернуть Status=Success.'); var expected = reviewRequestIds || []; var results = response.Results || []; ensure(Array.isArray(results), 'WithdrawalSendPayment не вернул массив Results.'); ensure(results.length === expected.length, 'WithdrawalSendPayment вернул не все результаты по RequestId.'); for (var i = 0; i < results.length; i += 1) { var item = results[i] || {}; ensure(item.IsFailed === true, 'WithdrawalSendPayment должен завершиться item-level ошибкой для declined-заявки.'); ensure(String(item?.Error?.Code || '') === 'AppError', 'WithdrawalSendPayment вернул неожиданный Error.Code.'); var message = String(item?.Error?.Message || item?.ErrorMessage || ''); ensure(message.indexOf('There are orders with status other than Approved') !== -1, 'WithdrawalSendPayment вернул неожиданный текст ошибки.'); } return results.length; })() }}"
+    dependencies: [Withdrawal_SendPayment_AfterDecline]
+
+  Review_GetPaymentRequests_Smoke:
+    title: Smoke-вызов Review.GetPaymentRequests
+    type: endpoint
+    use: ReviewController.getPaymentRequests
+    saveAs: Review_GetPaymentRequests_Smoke
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CurrencyIds: null
+        WalletIds: null
+        AmlLevelRequestTypes: "{{ reviewRiskLevels }}"
+        Start: "{{ reviewStartDate }}"
+        Finish: "{{ reviewFinishDate }}"
+        Page: 1
+        Count: 10
+        Search: ""
+        SortField: "Id"
+        SortDirection: "DESC"
+        Filters: []
+        Filter: null
+    dependencies: [Withdrawal_CheckSendPayment_AfterDecline]
+
+  Review_CheckGetPaymentRequests_Smoke:
+    title: Проверяем успешный ответ Review.GetPaymentRequests
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckGetPaymentRequests_Smoke
+    request:
+      body:
+        # Комментарий: endpoint на текущем стенде может вернуть пустой список, поэтому проверяем только успешный контракт ответа.
+        Verified: "{{ (function(){ var status = String(Review_GetPaymentRequests_Smoke?.Status || '').toLowerCase(); ensure(status === 'success', 'Review/GetPaymentRequests не вернул Status=Success.'); var list = Review_GetPaymentRequests_Smoke?.PaymentRequests; ensure(Array.isArray(list), 'Review/GetPaymentRequests не вернул массив PaymentRequests.'); return list.length; })() }}"
+    dependencies: [Review_GetPaymentRequests_Smoke]
+
+  Review_CancelPrepare_Cleanup:
+    title: Освобождаем зарезервированный баланс после ревью
+    UserType: user2
+    type: endpoint
+    use: WithdrawalController.cancelWithdrawalPrepare
+    saveAs: Review_CancelPrepare_Cleanup
+    continueOnError: true
+    foreach:
+      items: "{{ Review_Prepare }}"
+      itemVar: reviewPrep
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Cleanup #' + (activeIndex + 1) }}"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: best-effort cleanup по prepared Id, чтобы не накапливать резерв на адресах между прогонами.
+        WithdrawalPreparedIds:
+          - "{{ reviewPrep?.WithdrawalId }}"
+    dependencies: [Review_CheckGetPaymentRequests_Smoke]
+
+  Admin_GetSelf_ReviewUser:
+    title: Get current user for review settings
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_GetSelf_ReviewUser
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Review_CancelPrepare_Cleanup]
+
+  Review_GetAllApprovers_Settings:
+    title: Get review approvers
+    type: endpoint
+    use: ReviewController.getAllApprovers
+    saveAs: Review_GetAllApprovers_Settings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Admin_GetSelf_ReviewUser]
+
+  Review_GetUserSettings_Before:
+    title: Get user review settings before changes
+    type: endpoint
+    use: ReviewController.getUserSettings
+    saveAs: Review_GetUserSettings_Before
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ (reviewSettingsUserId = reviewSettingsUserId || Number(Admin_GetSelf_ReviewUser?.Data?.Id || 0), ensure(reviewSettingsUserId > 0, 'Cannot resolve UserId for review settings.'), reviewSettingsUserId) }}"
+    dependencies: [Review_GetAllApprovers_Settings]
+
+  Review_PrepareUserSettings:
+    title: Prepare review settings payload
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_PrepareUserSettings
+    request:
+      body:
+        UserId: "{{ reviewSettingsUserId }}"
+        # Комментарий: если настройки уже существуют, гоняем round-trip на исходном payload; иначе собираем минимальный валидный набор с первым доступным approver.
+        ReviewSettings: "{{ (function(){ var original = Review_GetUserSettings_Before?.Settings || null; reviewOriginalUserSettings = original; reviewHadUserSettings = Boolean(original); if (original) { return (reviewTestUserSettings = original); } var approvers = Review_GetAllApprovers_Settings?.Approvers || []; ensure(Array.isArray(approvers) && approvers.length > 0, 'GetAllApprovers returned no approvers.'); var selfId = Number(Admin_GetSelf_ReviewUser?.Data?.Id || 0); var preferred = approvers.find(function(item){ return Number(item?.Id || 0) > 0 && Number(item.Id) !== selfId; }) || approvers.find(function(item){ return Number(item?.Id || 0) > 0; }); ensure(preferred?.Id, 'Cannot resolve approver id for review settings.'); reviewApproverUserId = Number(preferred.Id); return (reviewTestUserSettings = { AllApproversForFirstStage: false, Stages: [{ FromAmountUsd: 0, ApproverUserIds: [reviewApproverUserId] }] }); })() }}"
+        HadOriginalSettings: "{{ Boolean(reviewHadUserSettings) }}"
+    dependencies: [Review_GetUserSettings_Before]
+
+  Review_ValidateUserSettings:
+    title: Validate review settings
+    UserType: root
+    type: endpoint
+    use: ReviewController.validateUserSettings
+    saveAs: Review_ValidateUserSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ Review_PrepareUserSettings?.UserId }}"
+        ReviewSettings: "{{ Review_PrepareUserSettings?.ReviewSettings }}"
+    dependencies: [Review_PrepareUserSettings]
+
+  Review_SetUserSettings:
+    title: Set review settings
+    UserType: root
+    type: endpoint
+    use: ReviewController.setUserSettings
+    saveAs: Review_SetUserSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ Review_PrepareUserSettings?.UserId }}"
+        ReviewSettings: "{{ Review_PrepareUserSettings?.ReviewSettings }}"
+    dependencies: [Review_ValidateUserSettings]
+
+  Review_GetUserSettings_AfterSet:
+    title: Get user review settings after set
+    type: endpoint
+    use: ReviewController.getUserSettings
+    saveAs: Review_GetUserSettings_AfterSet
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ reviewSettingsUserId }}"
+    dependencies: [Review_SetUserSettings]
+
+  Review_CheckUserSettings_AfterSet:
+    title: Check user review settings after set
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckUserSettings_AfterSet
+    request:
+      body:
+        Verified: "{{ (function(){ function normalize(value){ if (Array.isArray(value)) return value.map(normalize); if (value && typeof value === 'object') { var out = {}; Object.keys(value).sort().forEach(function(key){ out[key] = normalize(value[key]); }); return out; } return value; } var actual = Review_GetUserSettings_AfterSet?.Settings; var expected = reviewTestUserSettings; ensure(actual, 'GetUserSettings after Set returned empty Settings.'); ensure(JSON.stringify(normalize(actual)) === JSON.stringify(normalize(expected)), 'User review settings after Set do not match expected payload.'); return true; })() }}"
+    dependencies: [Review_GetUserSettings_AfterSet]
+
+  Review_DeleteUserSettings:
+    title: Delete user review settings
+    UserType: root
+    type: endpoint
+    use: ReviewController.deleteUserSettings
+    saveAs: Review_DeleteUserSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ reviewSettingsUserId }}"
+    dependencies: [Review_CheckUserSettings_AfterSet]
+
+  Review_GetUserSettings_AfterDelete:
+    title: Get user review settings after delete
+    type: endpoint
+    use: ReviewController.getUserSettings
+    saveAs: Review_GetUserSettings_AfterDelete
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ reviewSettingsUserId }}"
+    dependencies: [Review_DeleteUserSettings]
+
+  Review_CheckUserSettings_AfterDelete:
+    title: Check user review settings after delete
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckUserSettings_AfterDelete
+    request:
+      body:
+        Verified: "{{ (function(){ var settings = Review_GetUserSettings_AfterDelete?.Settings; var hasStages = Array.isArray(settings?.Stages) && settings.Stages.length > 0; ensure(!settings || !hasStages, 'User review settings were not deleted.'); return true; })() }}"
+    dependencies: [Review_GetUserSettings_AfterDelete]
+
+  Review_FinalizeUserSettings:
+    title: Finalize user review settings state
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    saveAs: Review_FinalizeUserSettings
+    request:
+      body:
+        # Комментарий: финализация всегда выполняется без skipped — либо восстанавливаем исходные настройки, либо делаем явный no-op при их отсутствии.
+        controller: "{{ reviewHadUserSettings ? 'ReviewController' : 'ScenarioHelperController' }}"
+        method: "{{ reviewHadUserSettings ? 'setUserSettings' : 'echo' }}"
+        body: "{{ reviewHadUserSettings ? { Token: sessionToken, UserId: reviewSettingsUserId, ReviewSettings: reviewOriginalUserSettings } : { FinalState: 'no_original_settings', UserId: reviewSettingsUserId } }}"
+        retryAttempts: 1
+        retryDelayMs: 0
+    dependencies: [Review_CheckUserSettings_AfterDelete]
+
+  Review_GetUserSettings_Final:
+    title: Get final user review settings
+    type: endpoint
+    use: ReviewController.getUserSettings
+    saveAs: Review_GetUserSettings_Final
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        UserId: "{{ reviewSettingsUserId }}"
+    dependencies: [Review_FinalizeUserSettings]
+
+  Review_CheckUserSettings_Final:
+    title: Check final user review settings state
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckUserSettings_Final
+    request:
+      body:
+        Verified: "{{ (function(){ function normalize(value){ if (Array.isArray(value)) return value.map(normalize); if (value && typeof value === 'object') { var out = {}; Object.keys(value).sort().forEach(function(key){ out[key] = normalize(value[key]); }); return out; } return value; } var settings = Review_GetUserSettings_Final?.Settings || null; if (reviewHadUserSettings) { ensure(settings, 'GetUserSettings final returned empty Settings after restore.'); ensure(JSON.stringify(normalize(settings)) === JSON.stringify(normalize(reviewOriginalUserSettings)), 'Final restored review settings do not match original payload.'); return 'restored'; } var hasStages = Array.isArray(settings?.Stages) && settings.Stages.length > 0; ensure(!settings || !hasStages, 'Final user review settings should stay deleted when there were no original settings.'); return 'deleted'; })() }}"
+    dependencies: [Review_GetUserSettings_Final]
+
+# Комментарий: сценарий покрывает новый review-контур через RequestId, а detail-методы по-прежнему проверяет через WithdrawalController.
+# Цепочка каждой заявки фиксируется по точному Comment и дополнительно сверяется с БД на уровнях withdrawalordersrequests, withdrawalorders, transactionsview и reviews.
 execution_order:
   - Review_SetTag
   - Currency_GetPaymentCurrencies_User2
@@ -501,11 +977,48 @@ execution_order:
   - Review_SetAmount
   - Review_Prepare
   - Review_CheckOnReview
+  - Review_BuildExpectedChains
   - Review_Confirm
-  - Review_PaymentRequests_OrderIds
-  - Review_PaymentRequests_RequestIds
+  - Review_PaymentRequests_ByComment
   - Review_SetIds
+  - Review_Db_RequestPayloads
+  - Review_CheckDb_RequestPayloads
+  - Review_Db_OrderRows_InReview
+  - Review_CheckDb_OrderRows_InReview
   - Withdrawal_ReviewDetails_Single
   - Withdrawal_ReviewRequestDetails_Single
-  - Withdrawal_Review_Reject_Single
-  - Withdrawal_Review_Reject_All
+  - Review_CheckDetails_Single
+  - Review_CheckRequestDetails_Single
+  - Review_Status_InProgress
+  - Review_CheckStatus_InProgress
+  - Review_Reject_Single
+  - Review_Status_SingleDeclined
+  - Review_CheckStatus_SingleDeclined
+  - Review_Reject_Remaining
+  - Review_Status_AllDeclined
+  - Review_CheckStatus_AllDeclined
+  - Review_Db_Transactions_AfterDecline
+  - Review_CheckDb_Transactions_AfterDecline
+  - Review_Db_Reviews_AfterDecline
+  - Review_CheckDb_Reviews_AfterDecline
+  - Withdrawal_CancelOrder_AfterDecline
+  - Withdrawal_CheckCancelOrder_AfterDecline
+  - Withdrawal_SendPayment_AfterDecline
+  - Withdrawal_CheckSendPayment_AfterDecline
+  - Review_GetPaymentRequests_Smoke
+  - Review_CheckGetPaymentRequests_Smoke
+  - Review_CancelPrepare_Cleanup
+  - Admin_GetSelf_ReviewUser
+  - Review_GetAllApprovers_Settings
+  - Review_GetUserSettings_Before
+  - Review_PrepareUserSettings
+  - Review_ValidateUserSettings
+  - Review_SetUserSettings
+  - Review_GetUserSettings_AfterSet
+  - Review_CheckUserSettings_AfterSet
+  - Review_DeleteUserSettings
+  - Review_GetUserSettings_AfterDelete
+  - Review_CheckUserSettings_AfterDelete
+  - Review_FinalizeUserSettings
+  - Review_GetUserSettings_Final
+  - Review_CheckUserSettings_Final

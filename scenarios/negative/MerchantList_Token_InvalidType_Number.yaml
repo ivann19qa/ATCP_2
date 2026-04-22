@@ -1,0 +1,31 @@
+scenario: MerchantList_Token_InvalidType_Number
+UserType: user1
+
+steps:
+  P0_MerchantList_Token_Number_Expect401:
+    title: P0 | Merchant/List | Token=123 | expect 401 (TokenInvalidError)
+    type: endpoint
+    use: MerchantController.list
+    request:
+      body:
+        # Invalid token value (number) to trigger auth error.
+        Token: 123
+        IsArchive: false
+    expect:
+      requireError: true
+      httpStatus: 401
+      errorShape:
+        required: ["Status", "ErrorCode", "ErrorMessage", "Error", "Error.Code", "Error.Token"]
+        type:
+          Status: string
+          ErrorCode: string
+          ErrorMessage: string
+          Error: object
+          "Error.Code": string
+          "Error.Token": string
+        match:
+          Status: "Error"
+          ErrorCode: "TokenInvalidError"
+
+execution_order:
+  - P0_MerchantList_Token_Number_Expect401

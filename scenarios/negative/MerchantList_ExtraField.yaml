@@ -1,0 +1,30 @@
+scenario: MerchantList_ExtraField
+UserType: user1
+
+steps:
+  P0_MerchantList_ExtraField_Expect400:
+    title: P0 | Merchant/List | ExtraField present | expect 400 (RFC9110)
+    type: endpoint
+    use: MerchantController.list
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+        # Field is not defined in swagger schema.
+        ExtraField: "unexpected"
+    expect:
+      requireError: true
+      httpStatus: 400
+      errorShape:
+        required: ["errors", "title", "status"]
+        type:
+          errors: object
+          title: string
+          status: number
+        match:
+          status: 400
+        arrayItems:
+          "errors.*": string
+
+execution_order:
+  - P0_MerchantList_ExtraField_Expect400

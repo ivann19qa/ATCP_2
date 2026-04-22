@@ -21,7 +21,6 @@ steps:
     use: PermissionController.getAllPermissions
     saveAs: Permission_GetAll
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -32,7 +31,6 @@ steps:
     use: PermissionController.getPermissionPresets
     saveAs: Permission_GetPresets
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Permission_GetAll]
@@ -62,7 +60,6 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         pageSize: 50
@@ -154,7 +151,6 @@ steps:
     use: AdminController.listUsers
     saveAs: Admin_ListUsers
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Page: 1

@@ -58,7 +58,7 @@ steps:
       allowEmpty: true
       labelTemplate: "{{ 'Sync [' + (balanceItem.Currency || 'n/a') + ' | ' + (balanceItem.Merchant || 'n/a') + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         SyncBy: 1

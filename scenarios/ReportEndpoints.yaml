@@ -3,6 +3,12 @@ scenario: ReportEndpoints
 UserType: user1  # Запуск от user1
 variables:
   reportMerchantIds: null
+  reportMerchantListInvalidItems: null
+  reportBalanceUnexpectedRootKeys: null
+  reportBalanceInvalidRows: null
+  reportBalanceReportExportIssues: null
+  reportEntityChangesIssues: null
+  reportGetLogsIssues: null
 steps:
   # Шаг 1: Собрать список активных мерчантов для формирования отчетов.
   Report_MerchantList:
@@ -17,11 +23,26 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
         pageSize: 50
         maxPages: 3
+
+  Report_ValidateMerchantList:
+    title: Report.ValidateMerchantList
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Report_ValidateMerchantList
+    expect:
+      matched: true
+    request:
+      body:
+        ItemsCount: "{{ Report_MerchantList?.ItemsCount }}"
+        ItemsLength: "{{ Array.isArray(Report_MerchantList?.Items) ? Report_MerchantList.Items.length : 0 }}"
+        # Комментарий: фиксируем валидность Id и фильтра IsArchive=false перед использованием merchant ids в отчетах.
+        InvalidMerchants: "{{ (function(){ var items = Array.isArray(Report_MerchantList?.Items) ? Report_MerchantList.Items : []; reportMerchantListInvalidItems = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; var idOk = item && typeof item.Id === 'number' && isFinite(item.Id) && Math.floor(item.Id) === item.Id && item.Id > 0; var archiveOk = item && item.IsArchive === false; if (!item || typeof item !== 'object' || !idOk || !archiveOk) reportMerchantListInvalidItems.push({ Index: i, Id: item && item.Id !== undefined ? item.Id : null, IsArchive: item && Object.prototype.hasOwnProperty.call(item, 'IsArchive') ? item.IsArchive : null }); } return reportMerchantListInvalidItems; })() }}"
+        Matched: "{{ Array.isArray(Report_MerchantList?.Items) && Report_MerchantList.Items.length > 0 && Report_MerchantList?.ItemsCount === Report_MerchantList.Items.length && Array.isArray(reportMerchantListInvalidItems) && reportMerchantListInvalidItems.length === 0 }}"
+    dependencies: [Report_MerchantList]
 
   # Шаг 2: Получить баланс по валютам за последнюю неделю.
   Report_GetBalance:
@@ -29,13 +50,32 @@ steps:
     type: endpoint
     use: ReportController.getBalance
     request:
-      skipPinCode: true
       endpoint: /GetBalance
       body:
         MerchantIds: "{{ (() => { reportMerchantIds = reportMerchantIds || (Report_MerchantList?.Items || []).map(m => m?.Id).filter(id => id); ensure(reportMerchantIds.length, 'Не удалось собрать мерчанты для отчетов.'); return reportMerchantIds.slice(0, 5); })() }}"
         TimeBegin: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
         TimeEnd: "{{ new Date().toISOString() }}"
-    dependencies: [Report_MerchantList]
+        Token: "{{sessionToken}}"
+    dependencies: [Report_ValidateMerchantList]
+
+  Report_ValidateGetBalance:
+    title: Report.ValidateGetBalance
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Report_ValidateGetBalance
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ Report_GetBalance?.Status }}"
+        Total: "{{ Report_GetBalance?.Total }}"
+        BalanceCount: "{{ Array.isArray(Report_GetBalance?.Balance) ? Report_GetBalance.Balance.length : 0 }}"
+        # Комментарий: проверяем root shape по Wallet.FrontApi.ReportGetBalanceResponse.
+        UnexpectedRootKeys: "{{ (function(){ var response = Report_GetBalance || {}; var allowedKeys = ['Balance', 'Total', 'Offset', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; reportBalanceUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return reportBalanceUnexpectedRootKeys; })() }}"
+        # Комментарий: валидируем типы строк баланса и арифметику BalanceEnd = BalanceBegin + TotalIn - TotalOut.
+        InvalidBalanceRows: "{{ (function(){ var rows = Array.isArray(Report_GetBalance?.Balance) ? Report_GetBalance.Balance : []; reportBalanceInvalidRows = []; for (var i = 0; i < rows.length; i += 1) { var row = rows[i]; var currencyOk = row && (row.Currency === null || typeof row.Currency === 'string'); var numberFields = ['BalanceBegin', 'TotalIn', 'TotalOut', 'BalanceEnd']; var invalidNumbers = []; for (var j = 0; j < numberFields.length; j += 1) { var field = numberFields[j]; if (!row || typeof row[field] !== 'number' || !isFinite(row[field])) invalidNumbers.push(field); } var arithmeticOk = row && invalidNumbers.length === 0 && Math.abs((row.BalanceBegin + row.TotalIn - row.TotalOut) - row.BalanceEnd) < 0.00000001; if (!row || typeof row !== 'object' || !currencyOk || invalidNumbers.length > 0 || !arithmeticOk) reportBalanceInvalidRows.push({ Index: i, Currency: row && Object.prototype.hasOwnProperty.call(row, 'Currency') ? row.Currency : null, InvalidNumbers: invalidNumbers, ArithmeticOk: arithmeticOk }); } return reportBalanceInvalidRows; })() }}"
+        Matched: "{{ Report_GetBalance?.Status === 'Success' && Report_GetBalance?.ErrorCode === null && Report_GetBalance?.ErrorMessage === null && Report_GetBalance?.Error === null && Array.isArray(Report_GetBalance?.Balance) && typeof Report_GetBalance?.Total === 'number' && isFinite(Report_GetBalance.Total) && Math.floor(Report_GetBalance.Total) === Report_GetBalance.Total && typeof Report_GetBalance?.Offset === 'number' && isFinite(Report_GetBalance.Offset) && Math.floor(Report_GetBalance.Offset) === Report_GetBalance.Offset && Report_GetBalance.Balance.length === Report_GetBalance.Total && Array.isArray(reportBalanceUnexpectedRootKeys) && reportBalanceUnexpectedRootKeys.length === 0 && Array.isArray(reportBalanceInvalidRows) && reportBalanceInvalidRows.length === 0 }}"
+    dependencies: [Report_GetBalance]
 
   # Шаг 3: Сформировать экспорт балансов в Excel.
   Report_BalanceReportExport:
@@ -43,14 +83,29 @@ steps:
     type: endpoint
     use: ReportController.balanceReportExport
     request:
-      skipPinCode: true
       endpoint: /BalanceReportExport
       body:
         MerchantIds: "{{ (() => { reportMerchantIds = reportMerchantIds || (Report_MerchantList?.Items || []).map(m => m?.Id).filter(id => id); ensure(reportMerchantIds.length, 'Не удалось собрать мерчанты для отчетов.'); return reportMerchantIds.slice(0, 5); })() }}"
         TimeBegin: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
         TimeEnd: "{{ new Date().toISOString() }}"
         Format: 1
-    dependencies: [Report_MerchantList]
+        Token: "{{sessionToken}}"
+    dependencies: [Report_ValidateMerchantList]
+
+  Report_ValidateBalanceReportExport:
+    title: Report.ValidateBalanceReportExport
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Report_ValidateBalanceReportExport
+    expect:
+      matched: true
+    request:
+      body:
+        Size: "{{ typeof Report_BalanceReportExport === 'string' ? Report_BalanceReportExport.length : 0 }}"
+        # Комментарий: текущий API фактически возвращает XLSX ZIP-контейнер, поэтому проверяем binary-сигнатуру и XLSX-маркеры.
+        Issues: "{{ (function(){ var raw = Report_BalanceReportExport; reportBalanceReportExportIssues = []; if (typeof raw !== 'string') { reportBalanceReportExportIssues.push('NotStringPayload'); return reportBalanceReportExportIssues; } if (raw.length <= 0) reportBalanceReportExportIssues.push('EmptyPayload'); if (!(raw.charCodeAt(0) === 80 && raw.charCodeAt(1) === 75)) reportBalanceReportExportIssues.push('MissingZipSignature'); if (raw.indexOf('[Content_Types].xml') === -1) reportBalanceReportExportIssues.push('MissingContentTypes'); if (raw.indexOf('xl/workbook.xml') === -1) reportBalanceReportExportIssues.push('MissingWorkbook'); if (raw.indexOf('xl/worksheets/') === -1) reportBalanceReportExportIssues.push('MissingWorksheets'); return reportBalanceReportExportIssues; })() }}"
+        Matched: "{{ Array.isArray(reportBalanceReportExportIssues) && reportBalanceReportExportIssues.length === 0 }}"
+    dependencies: [Report_BalanceReportExport]
 
   # Шаг 4: Получить изменения сущностей за ту же неделю.
   Report_EntityChanges:
@@ -58,13 +113,28 @@ steps:
     type: endpoint
     use: ReportController.entityChanges
     request:
-      skipPinCode: true
       endpoint: /EntityChanges
       body:
         TimeBegin: "{{ new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString() }}"
         TimeEnd: "{{ new Date().toISOString() }}"
         Format: 1
-    dependencies: [Report_MerchantList]
+        Token: "{{sessionToken}}"
+    dependencies: [Report_ValidateMerchantList]
+
+  Report_ValidateEntityChanges:
+    title: Report.ValidateEntityChanges
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Report_ValidateEntityChanges
+    expect:
+      matched: true
+    request:
+      body:
+        Size: "{{ typeof Report_EntityChanges === 'string' ? Report_EntityChanges.length : 0 }}"
+        # Комментарий: для EntityChanges также проверяем фактический XLSX ZIP-контейнер, пока swagger-контракт не синхронизирован.
+        Issues: "{{ (function(){ var raw = Report_EntityChanges; reportEntityChangesIssues = []; if (typeof raw !== 'string') { reportEntityChangesIssues.push('NotStringPayload'); return reportEntityChangesIssues; } if (raw.length <= 0) reportEntityChangesIssues.push('EmptyPayload'); if (!(raw.charCodeAt(0) === 80 && raw.charCodeAt(1) === 75)) reportEntityChangesIssues.push('MissingZipSignature'); if (raw.indexOf('[Content_Types].xml') === -1) reportEntityChangesIssues.push('MissingContentTypes'); if (raw.indexOf('xl/workbook.xml') === -1) reportEntityChangesIssues.push('MissingWorkbook'); if (raw.indexOf('xl/worksheets/') === -1) reportEntityChangesIssues.push('MissingWorksheets'); return reportEntityChangesIssues; })() }}"
+        Matched: "{{ Array.isArray(reportEntityChangesIssues) && reportEntityChangesIssues.length === 0 }}"
+    dependencies: [Report_EntityChanges]
 
   # Шаг 5: Выкачать логи за последние три дня и сохранить их как архив.
   Report_GetLogs:
@@ -72,20 +142,40 @@ steps:
     type: endpoint
     use: ReportController.getLogs
     request:
-      skipPinCode: true
       endpoint: /GetLogs
       body:
         FromDate: "{{ new Date(Date.now() - 60 * 60 * 1000).toISOString() }}"
         ToDate: "{{ new Date().toISOString() }}"
+        Token: "{{sessionToken}}"
     responseFile:
       name: "report_logs_{datetime}.zip"
       encoding: binary
       responseType: arraybuffer
-    dependencies: [Report_MerchantList]
+    dependencies: [Report_ValidateMerchantList]
+
+  Report_ValidateGetLogs:
+    title: Report.ValidateGetLogs
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Report_ValidateGetLogs
+    expect:
+      matched: true
+    request:
+      body:
+        # Комментарий: поддерживаем Buffer, byte array и serialized Buffer, чтобы проверка была устойчивой к формату ответа runner.
+        Issues: "{{ (function(){ var raw = Report_GetLogs; reportGetLogsIssues = []; var bytes = null; if (Buffer.isBuffer(raw)) bytes = raw; else if (raw instanceof ArrayBuffer) bytes = Buffer.from(new Uint8Array(raw)); else if (ArrayBuffer.isView(raw)) bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength); else if (raw && raw.type === 'Buffer' && Array.isArray(raw.data)) bytes = Buffer.from(raw.data); else if (Array.isArray(raw)) bytes = Buffer.from(raw); else if (typeof raw === 'string') bytes = Buffer.from(raw, 'binary'); else reportGetLogsIssues.push('UnsupportedPayloadType'); if (!bytes || bytes.length <= 0) reportGetLogsIssues.push('EmptyPayload'); if (bytes && !(bytes[0] === 80 && bytes[1] === 75)) reportGetLogsIssues.push('MissingZipSignature'); return reportGetLogsIssues; })() }}"
+        Size: "{{ (function(){ var raw = Report_GetLogs; if (Buffer.isBuffer(raw)) return raw.length; if (raw instanceof ArrayBuffer) return raw.byteLength; if (ArrayBuffer.isView(raw)) return raw.byteLength; if (raw && raw.type === 'Buffer' && Array.isArray(raw.data)) return raw.data.length; if (Array.isArray(raw)) return raw.length; if (typeof raw === 'string') return raw.length; return 0; })() }}"
+        Matched: "{{ Array.isArray(reportGetLogsIssues) && reportGetLogsIssues.length === 0 }}"
+    dependencies: [Report_GetLogs]
 
 execution_order:
   - Report_MerchantList
+  - Report_ValidateMerchantList
   - Report_GetBalance
+  - Report_ValidateGetBalance
   - Report_BalanceReportExport
+  - Report_ValidateBalanceReportExport
   - Report_EntityChanges
+  - Report_ValidateEntityChanges
   - Report_GetLogs
+  - Report_ValidateGetLogs

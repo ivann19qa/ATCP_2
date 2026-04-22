@@ -23,7 +23,7 @@ steps:
       label: "dashboard"
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
 
@@ -37,7 +37,7 @@ steps:
       label: "unchecked"
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CurrencyId: "{{ (ensure(portfolioCurrencyId = portfolioCurrencyId || (() => { const raw = Portfolio_GetDashboard; const normalized = Array.isArray(raw) ? (raw[0] || raw[raw.length - 1] || null) : raw; const cardsSource = normalized?.Cards || normalized?.Data?.Cards || normalized?.Dashboard?.Cards || []; const cards = Array.isArray(cardsSource) ? cardsSource : []; if (!cards.length) throw new Error('Не удалось получить список валют в портфеле.'); const pick = cards.find(card => Number(card?.CurrencyId) > 0) || cards[0]; if (!pick || !pick.CurrencyId) throw new Error('Не удалось определить CurrencyId для AML-запросов.'); portfolioCurrencySymbol = pick.CurrencySymbol || pick.BlockchainName || ('Currency #' + pick.CurrencyId); return pick.CurrencyId; })(), 'Не удалось определить валюту портфеля.'), portfolioCurrencyId) }}"
@@ -53,7 +53,7 @@ steps:
       label: "outdated"
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CurrencyId: "{{ (ensure(portfolioCurrencyId = portfolioCurrencyId || (() => { const raw = Portfolio_GetDashboard; const normalized = Array.isArray(raw) ? (raw[0] || raw[raw.length - 1] || null) : raw; const cardsSource = normalized?.Cards || normalized?.Data?.Cards || normalized?.Dashboard?.Cards || []; const cards = Array.isArray(cardsSource) ? cardsSource : []; if (!cards.length) throw new Error('Не удалось получить список валют в портфеле.'); const pick = cards.find(card => Number(card?.CurrencyId) > 0) || cards[0]; if (!pick || !pick.CurrencyId) throw new Error('Не удалось определить CurrencyId для AML-запросов.'); portfolioCurrencySymbol = pick.CurrencySymbol || pick.BlockchainName || ('Currency #' + pick.CurrencyId); return pick.CurrencyId; })(), 'Не удалось определить валюту портфеля.'), portfolioCurrencyId) }}"
@@ -69,7 +69,7 @@ steps:
       label: "required-aml"
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Portfolio_GetDashboard]

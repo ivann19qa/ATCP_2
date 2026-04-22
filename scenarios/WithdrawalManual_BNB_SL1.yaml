@@ -80,7 +80,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
   Merchant_GetList:
     title: Получаем список мерчантов (GUI)
@@ -88,7 +88,7 @@ steps:
     use: MerchantController.get
     saveAs: Merchant_GetList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -104,7 +104,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -123,7 +123,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -155,7 +155,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -183,7 +183,7 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Merchant_ListWallets]
 
@@ -203,7 +203,7 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currencies: "{{ manualAllParamCurrencySymbols }}"
@@ -215,7 +215,7 @@ steps:
     use: WithdrawalController.getStrategies
     saveAs: Withdrawal_GetStrategies
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_GetCommissionsSettings]
@@ -237,7 +237,7 @@ steps:
         method: "getPaymentCurrencies"
         listPath: "Cryptocurrencies"
         baseBody:
-          __skipPinCode: true
+          
         match:
           Symbol: "{{ comboItem.currencySymbol }}"
         pageField: null
@@ -297,7 +297,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Unspent адреса [' + comboItem.currencySymbol + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currency: "{{ comboItem.currencySymbol }}"
@@ -322,7 +322,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Используем всех активных мерчантов, чтобы найти валидный адрес по валюте.
           MerchantIds: "{{ manualAllParamMerchantIds }}"
@@ -367,7 +367,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Берём всех активных мерчантов, кроме мерчанта отправителя.
           MerchantIds: "{{ (function(){ var all = manualAllParamMerchantIds; if (!Array.isArray(all) || !all.length) { var list = Merchant_ListWallets?.Merchants || []; all = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) all.push(m.Id); } manualAllParamMerchantIds = all; } var sourceMid = getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId'); if (sourceMid === undefined || sourceMid === null || sourceMid === '') return all; var filtered = []; for (var j = 0; j < all.length; j += 1) { var id = all[j]; if (String(id) !== String(sourceMid)) filtered.push(id); } return filtered; })() }}"
@@ -403,7 +403,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Расчёт [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         WithdrawalStrategy: "{{ comboItem.strategyId }}"
@@ -430,7 +430,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ comboItem.commissionType }}"
@@ -489,7 +489,7 @@ steps:
         method: "getTransactionsInProcess"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -527,7 +527,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -565,7 +565,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -599,7 +599,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null

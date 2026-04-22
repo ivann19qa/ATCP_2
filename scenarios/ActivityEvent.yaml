@@ -1,42 +1,56 @@
 scenario: ActivityEvent
 UserType: user1  # Запуск от user1
 
+variables:
+  activityEventReportDate: null
+
 steps:
-  # 0. Получениен списка ListTransactionGate
   TransactionGate:
     title: TransactionGate
     type: endpoint
     use: ActivityEventController.listTransactionGate
     saveAs: TransactionGate
     request:
-      skipPinCode: true
       endpoint: /ListTransactionGate
       body:
         Limit: 100
         Token: "{{sessionToken}}"
-    dependencies: []
 
-  # 1. Получение WalletReport
+  TransactionGate_Check:
+    title: Check TransactionGate response
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: TransactionGate_Check
+    request:
+      body:
+        EventsCount: "{{ (function(){ var items = TransactionGate?.ActivityEvents || []; ensure(Array.isArray(items), 'ListTransactionGate did not return ActivityEvents array.'); activityEventReportDate = activityEventReportDate || (items[0]?.Date || items[0]?.Created || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()); return items.length; })() }}"
+    dependencies: [TransactionGate]
+
   WalletReport:
     title: WalletReport
     type: endpoint
     use: ActivityEventController.walletReport
+    saveAs: WalletReport
     request:
-      skipPinCode: true
       endpoint: /WalletReport
       body:
-        # Пример фиксированной даты/времени:
-        # Date: "{{ new Date('2025-12-31T21:00:00Z').toISOString() }}"
-        # Пример рандомной даты из прошлого (последние 30 дней):
-        # Date: "{{ new Date(Date.now() - Math.floor(Math.random() * 30) * 24 * 60 * 60 * 1000).toISOString() }}"
-        # Пример использования данных из предыдущего шага:
-        # Date:"{{ findBy(TransactionGate?.ActivityEvents || [], { Status: 'Success' })?.Date }}"
-        # Пример использования данных за дату случайного события из ответа TransactionGate, а при отсутствии данных подставляет текущий момент
-        # Date:"{{ pickRandom(TransactionGate?.ActivityEvents || [])?.Date || new Date().toISOString() }}"
-        Date: "{{ new Date(Date.now() - Math.floor(Math.random() * 30) * 24 * 60 * 60 * 1000).toISOString() }}"
+        # Комментарий: берем дату из TransactionGate, а при пустом списке используем недавний день, чтобы запрос оставался воспроизводимым.
+        Date: "{{ activityEventReportDate }}"
         Token: "{{sessionToken}}"
-    dependencies: []
+    dependencies: [TransactionGate_Check]
+
+  WalletReport_Check:
+    title: Check WalletReport response
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: WalletReport_Check
+    request:
+      body:
+        ReportsCount: "{{ (function(){ var items = WalletReport?.WalletReports || []; ensure(Array.isArray(items), 'WalletReport did not return WalletReports array.'); ensure(items.length > 0, 'WalletReport returned empty WalletReports array.'); ensure(items[0]?.Date, 'WalletReport item does not contain Date.'); return items.length; })() }}"
+    dependencies: [WalletReport]
 
 execution_order:
-  -  TransactionGate
-  -  WalletReport
+  - TransactionGate
+  - TransactionGate_Check
+  - WalletReport
+  - WalletReport_Check

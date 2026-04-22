@@ -1,4 +1,4 @@
-# Сценарий покрывает CRUD и управление пользователями в RoleController.
+# Сценарий покрывает CRUD и управление пользователями в RoleController
 scenario: RoleEndpoints
 UserType: root  # Запуск от root
 variables:
@@ -14,9 +14,11 @@ steps:
     use: AdminController.getSelf
     saveAs: Admin_CurrentSelf
     request:
-      skipPinCode: true
+      
       endpoint: /Self
-      body: {}
+      body:
+        # Контракт Core.BaseRequest требует Token даже для /Admin/Self.
+        Token: "{{sessionToken}}"
 
   # Шаг 2: убедиться, что удалось прочитать список ролей (страничный запрос).
   Role_ListBefore:
@@ -24,9 +26,10 @@ steps:
     type: endpoint
     use: RoleController.get
     request:
-      skipPinCode: true
+      
       endpoint: /Get
       body:
+        Token: "{{sessionToken}}"
         Page: 1
         Count: 20
 
@@ -37,9 +40,10 @@ steps:
     use: RoleController.create
     saveAs: Role_Create
     request:
-      skipPinCode: true
+      
       endpoint: /Create
       body:
+        Token: "{{sessionToken}}"
         Name: "{{ autoRoleName = autoRoleName || ('AutoRole_' + Date.now()) }}"
         Comment: "Автоматически созданная роль"
 
@@ -54,7 +58,7 @@ steps:
         method: "get"
         listPath: "Roles"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 20
@@ -69,9 +73,10 @@ steps:
     use: RoleController.edit
     saveAs: Role_Edit
     request:
-      skipPinCode: true
+      
       endpoint: /Edit
       body:
+        Token: "{{sessionToken}}"
         Id: "{{ createdRoleId }}"
         Name: "{{ updatedRoleName = updatedRoleName || (autoRoleName + '_updated') }}"
         Comment: "Обновлённый комментарий роли"
@@ -87,7 +92,7 @@ steps:
         method: "get"
         listPath: "Roles"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 20
@@ -102,9 +107,10 @@ steps:
     type: endpoint
     use: RoleController.addUser
     request:
-      skipPinCode: true
+      
       endpoint: /AddUser
       body:
+        Token: "{{sessionToken}}"
         RoleId: "{{ createdRoleId }}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_CurrentSelf?.Data?.Id || Admin_CurrentSelf?.User?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
 
@@ -115,9 +121,10 @@ steps:
     use: RoleController.removeUser
     dependencies: [Role_AddUser]
     request:
-      skipPinCode: true
+      
       endpoint: /RemoveUser
       body:
+        Token: "{{sessionToken}}"
         RoleId: "{{ createdRoleId }}"
         UserId: "{{ adminUserId }}"
 
@@ -128,7 +135,7 @@ steps:
     use: RoleController.delete
     dependencies: [Role_RemoveUser]
     request:
-      skipPinCode: true
+      
       endpoint: /Delete
       body:
         Id: "{{ createdRoleId }}"

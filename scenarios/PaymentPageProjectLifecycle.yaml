@@ -41,7 +41,7 @@ steps:
     use: PaymentProjectController.getMerchantList
     saveAs: PaymentProject_GetMerchantList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Merchant_CreatePaymentProjectOwner]
@@ -52,7 +52,7 @@ steps:
     use: PaymentProjectController.getCryptoCurrencyList
     saveAs: PaymentProject_GetCryptoCurrencyList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
 
@@ -62,7 +62,7 @@ steps:
     use: PaymentProjectController.createProject
     saveAs: PaymentProject_CreateProject
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Project:
@@ -104,7 +104,7 @@ steps:
     use: PaymentProjectController.getProject
     saveAs: PaymentProject_GetProjectCreated
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ (() => { const id = paymentProjectId = paymentProjectId || PaymentProject_CreateProject?.Data?.Project?.Id || PaymentProject_CreateProject?.Project?.Id || PaymentProject_CreateProject?.Id; return ensure(id, 'Не удалось определить Id проекта.'); })() }}"
@@ -116,7 +116,7 @@ steps:
     use: PaymentProjectController.updateProject
     saveAs: PaymentProject_UpdateProject
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Project: "{{ (() => { const source = PaymentProject_GetProjectCreated?.Data?.Project || PaymentProject_GetProjectCreated?.Project; if (!source?.Id) throw new Error('Не удалось получить данные проекта для обновления.'); const updated = { ...source }; updated.Label = paymentProjectLabelUpdated = paymentProjectLabelUpdated || ((paymentProjectLabel || 'PaymentPageProject') + '_updated'); updated.TimeForPaymentMinutes = 30; updated.WebsiteUrl = 'https://payment-project.example/updated'; return updated; })() }}"
@@ -130,7 +130,7 @@ steps:
     use: PaymentProjectController.getProject
     saveAs: PaymentProject_GetProject
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ paymentProjectId }}"
@@ -142,7 +142,7 @@ steps:
     use: PaymentProjectController.getProjectList
     saveAs: PaymentProject_GetProjectList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -157,7 +157,7 @@ steps:
     use: PaymentProjectController.getProjectComboList
     saveAs: PaymentProject_GetProjectComboList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [PaymentProject_UpdateProject]
@@ -168,7 +168,7 @@ steps:
     use: PaymentProjectController.getInvoiceList
     saveAs: PaymentProject_GetInvoiceList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         ProjectIds:

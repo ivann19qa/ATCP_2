@@ -23,7 +23,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
   Merchant_CreateTest:
     title: "Подготовка: создаём тестового мерчанта для газовых станций"
@@ -52,7 +52,7 @@ steps:
     use: GasStationController.create
     saveAs: GasStation_Create
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Name: "{{ gasStationName = gasStationName || ('GS_Auto_' + Date.now()) }}"
@@ -78,13 +78,13 @@ steps:
     use: ScenarioHelperController.paginatedList
     saveAs: GasStation_VerifyList
     request:
-      skipPinCode: true
+      
       body:
         controller: "GasStationController"
         method: "get"
         listPath: "GasStations"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 50
@@ -105,7 +105,7 @@ steps:
     use: GasStationController.get
     saveAs: GasStation_GetList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -120,7 +120,7 @@ steps:
     type: endpoint
     use: GasStationController.edit
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ gasStationId }}"
@@ -132,7 +132,7 @@ steps:
     type: endpoint
     use: GasStationController.activation
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ gasStationId }}"
@@ -144,7 +144,7 @@ steps:
     type: endpoint
     use: GasStationController.activation
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ gasStationId }}"
@@ -157,13 +157,13 @@ steps:
     use: ScenarioHelperController.paginatedList
     saveAs: GasStation_GetByMerchant
     request:
-      skipPinCode: true
+      
       body:
         controller: "GasStationController"
         method: "getGasStationsByMerchant"
         listPath: "MerchantsGasStationsGroup"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 20
@@ -183,7 +183,7 @@ steps:
     use: GasStationController.getGasStationsByCurrency
     saveAs: GasStation_GetByCurrency
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CurrencyId: "{{ gasStationCurrencyId }}"
@@ -195,7 +195,7 @@ steps:
     use: GasStationController.getGasStationAddresses
     saveAs: GasStation_GetAddresses
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ gasStationMerchantId }}"
@@ -208,7 +208,7 @@ steps:
     use: GasStationController.getOperationReport
     saveAs: GasStation_GetOperationReport
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -222,7 +222,7 @@ steps:
     use: GasStationController.getMinBalances
     saveAs: GasStation_GetMinBalances
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [GasStation_GetOperationReport]
@@ -232,7 +232,7 @@ steps:
     type: endpoint
     use: GasStationController.setMinBalances
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MinBalances: "{{ gasStationMinBalancePayload = (GasStation_GetMinBalances?.MinBalances || []).map(item => ({ BlockchainId: item.BlockchainId, MinBalance: Number(item.MinBalance || 0) })), ensure(gasStationMinBalancePayload.length, 'Нет данных по минимальным балансам.'), gasStationMinBalancePayload }}"
@@ -244,7 +244,7 @@ steps:
     use: GasStationController.getLinkedOperationLimits
     saveAs: GasStation_GetLinkedOperationLimits
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [GasStation_SetMinBalances]
@@ -254,7 +254,7 @@ steps:
     type: endpoint
     use: GasStationController.setLinkedOperationLimits
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         LinkedOperationLimits: "{{ gasStationLinkedLimitsPayload = (GasStation_GetLinkedOperationLimits?.LinkedOperationLimits || []).map(item => ({ BlockchainId: item.BlockchainId, LinkedAddressLimit: Number(item.LinkedAddressLimit || 0), LinkedCommissionLimit: Number(item.LinkedCommissionLimit || 0) })), ensure(gasStationLinkedLimitsPayload.length, 'Нет данных по лимитам привязок.'), gasStationLinkedLimitsPayload }}"
@@ -266,7 +266,7 @@ steps:
     use: GasStationController.gasStationsExport
     saveAs: GasStation_Export
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         FromDate: "{{ gasStationExportFrom = gasStationExportFrom || (new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()) }}"
@@ -287,7 +287,7 @@ steps:
     use: GasStationController.gasAdviserPrepare
     saveAs: GasStation_PrepareAdviser
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [GasStation_Export]
@@ -297,7 +297,7 @@ steps:
     type: endpoint
     use: GasStationController.getGasAdviserStatisticReport
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         StatisticId: "{{ ensure(gasStationStatisticId = gasStationStatisticId || GasStation_PrepareAdviser?.StatisticId, 'StatisticId не получен из GasAdviserPrepare.') }}"

@@ -1,0 +1,712 @@
+scenario: ProxyWithdrawal_Cancel
+UserType: user1  # Запуск от user1
+
+variables:
+  # Набор параметров для одного прокси-вывода.
+  proxyCombos:
+    - currencySymbol: USDT-TRC20
+      commissionType: Energy
+      safetyLevel: 2
+      strategyId: 2
+      amount: 55
+
+  # Риск-уровни как в GUI.
+  proxyRiskLevels: [0, 4, 1, 2, 3]
+
+  # Настройки сортировки адресов по стратегиям.
+  proxyStrategySortFieldMap:
+    1: BalanceUSD
+    2: Created
+    3: BalanceUSD
+    4: Created
+    5: RiskScore
+    6: RiskScore
+  proxyStrategySortDirectionMap:
+    1: DESC
+    2: ASC
+    3: ASC
+    4: DESC
+    5: DESC
+    6: ASC
+
+  # Параметры ожидания статусов.
+  proxyInterventionRetryAttempts: 120
+  proxyInterventionRetryDelayMs: 5000
+  proxyCancelRetryAttempts: 60
+  proxyCancelRetryDelayMs: 3000
+  # Ретраи для фейла proxy-транзакции со статусом 5.
+  proxyFailTxRetryAttempts: 120
+  proxyFailTxRetryDelayMs: 3000
+
+  # Параметры для провокации недостачи.
+  proxyCoverageFakeBalance: 1000
+  proxyCurrencyRetryAttempts: 3
+  proxyCurrencyRetryDelayMs: 5000
+  proxyCurrencyTimeoutMs: 60000
+
+  # Настройки мониторинга бродкаста proxy-вывода.
+  proxyBroadcastStatuses: [1, 4, 5, 7, 8, 9]
+  proxyBroadcastPollMs: 2000
+  proxyBroadcastPollMsAllPending: 100
+  proxyBroadcastIdleTimeoutMs: 12000
+
+  # UID-комментарии для точного поиска транзакций.
+  proxyCommentTags: null
+  proxyUidTags: null
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        baseBody:
+          
+          __meta:
+            timeoutMs: "{{ proxyCurrencyTimeoutMs }}"
+        retryAttempts: "{{ proxyCurrencyRetryAttempts }}"
+        retryDelayMs: "{{ proxyCurrencyRetryDelayMs }}"
+        retryOnStatusError: true
+
+  Merchant_ListWallets:
+    title: Получаем список активных мерчантов
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  # Выбираем мерчанта-отправителя (не прокси).
+  Merchant_SelectSource:
+    title: Выбираем мерчанта-отправителя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectSource
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_ListWallets]
+
+  # Выбираем другого мерчанта для адреса получателя.
+  Merchant_SelectDestination:
+    title: Выбираем мерчанта-получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_SelectDestination
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+          IsProxy: false
+          Id:
+            $ne: "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Merchant_SelectSource]
+
+  Withdrawal_GetStrategies:
+    title: Получаем стратегии вывода
+    type: endpoint
+    use: WithdrawalController.getStrategies
+    saveAs: Withdrawal_GetStrategies
+    request:
+      
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Merchant_SelectDestination]
+
+  Currency_SelectBySymbol:
+    title: Находим CurrencyId по символу
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Currency_SelectBySymbol
+    requireMatch: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'CurrencyId для ' + comboItem.currencySymbol }}"
+    request:
+      body:
+        Matched: "{{ (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var found = null; for (var i = 0; i < list.length; i += 1) { var item = list[i]; if (item && item.Symbol === comboItem.currencySymbol) { found = item; break; } } return !!found; })() }}"
+        MatchedItem: "{{ (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; for (var i = 0; i < list.length; i += 1) { var item = list[i]; if (item && item.Symbol === comboItem.currencySymbol) return item; } return null; })() }}"
+    dependencies: [Withdrawal_GetStrategies]
+
+  Address_SelectSource:
+    title: Выбираем адреса отправителей по стратегии
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Отправитель [' + comboItem.currencySymbol + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "{{ proxyStrategySortFieldMap[comboItem.strategyId] }}"
+          SortDirection: "{{ proxyStrategySortDirectionMap[comboItem.strategyId] }}"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          IsGasStation:
+            $in: [false, 0, "0"]
+          IsOnQuarantine: false
+          isActivated: true
+          Balance:
+            $ne: 0
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Currency_SelectBySymbol, Merchant_SelectSource]
+
+  Address_SelectDestination:
+    title: Выбираем адрес получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Получатель [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ getByPath(Merchant_SelectDestination, 'MatchedItem.Id') }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          MerchantId: "{{ getByPath(Merchant_SelectDestination, 'MatchedItem.Id') }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 10
+        stopWhenFound: true
+    dependencies: [Address_SelectSource, Merchant_SelectDestination]
+
+  # Подбираем исходный адрес с минимальным балансом, чтобы вызвать недостачу.
+  Db_SourceAddress_Select:
+    title: "DB: выбираем исходный адрес под недостачу"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SourceAddress_Select
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB source address [' + comboItem.currencySymbol + ']' }}"
+    expect:
+      matched: true
+    request:
+      body:
+        sql: "SELECT v.Id, v.MerchantId, v.Address, v.Balance, v.BalanceUSD, v.DepositTxCount, v.WithdrawalTxCount, v.Created FROM addressesview v WHERE v.MerchantId = ? AND v.CurrencyId = ? AND v.IsGasStation = 0 AND v.IsOnQuarantine = 0 AND v.isActivated = 1 AND v.IsHidden = 0 AND v.Address IS NOT NULL AND v.Address <> '' AND IFNULL(v.Balance, 0) < ? ORDER BY IFNULL(v.Balance, 0) ASC, v.DepositTxCount ASC, v.WithdrawalTxCount ASC, v.Created DESC"
+        params:
+          - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+          - "{{ getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id') }}"
+          - "{{ comboItem.amount }}"
+        single: true
+        limit: 1
+    dependencies: [Address_SelectDestination]
+
+  # Завышаем баланс выбранного исходного адреса, чтобы Prepare не отвалился по сумме.
+  Db_SourceAddress_BoostBalance:
+    title: "DB: завышаем баланс исходного адреса"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SourceAddress_BoostBalance
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB boost source balance [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        sql: "UPDATE addresses SET Balance = ? WHERE Id = ?"
+        params:
+          - "{{ (function(){ var base = Number(proxyCoverageFakeBalance ?? 0); var need = Number(comboItem.amount ?? 0); if (!isFinite(base)) base = 0; if (!isFinite(need)) need = 0; var val = Math.max(base, need + 1); return val > 0 ? val : base; })() }}"
+          - "{{ ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Id'), 'Нет Id исходного адреса для обновления баланса.') }}"
+    dependencies: [Db_SourceAddress_Select]
+
+  ProxyWithdrawal_Prepare:
+    title: Подготавливаем вывод через WithdrawalPrepare
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: ProxyWithdrawal_Prepare
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ comboItem.commissionType }}"
+        SafetyLevel: "{{ comboItem.safetyLevel }}"
+        WithdrawalStrategy: "{{ comboItem.strategyId }}"
+        CurrencySymbol: "{{ comboItem.currencySymbol }}"
+        MerchantIds:
+          - "{{ getByPath(Merchant_SelectSource, 'MatchedItem.Id') }}"
+        # Используем исходный адрес с завышенным балансом из БД.
+        Addresses:
+          - "{{ (function(){ var forced = getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address'); if (forced) return forced; return getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address'); })() }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
+        Amount: "{{ comboItem.amount }}"
+        RiskLevels: "{{ proxyRiskLevels }}"
+        # Комментарий: помечаем USDT-TRC20 cancel-сценарий в UID-комментарии для стабильного поиска proxywithdrawal.
+        Comment: "{{ (function(){ var base = '[ProxyWithdrawal_Cancel_USDT-TRC20 | ' + comboItem.currencySymbol + ' | Комиссия ' + comboItem.commissionType + ' | SL ' + comboItem.safetyLevel + ' | Стратегия ' + comboItem.strategyId + ']'; var tags = proxyCommentTags; if (!Array.isArray(tags)) tags = []; var uidTags = proxyUidTags; if (!Array.isArray(uidTags)) uidTags = []; var existing = tags[activeIndex]; if (existing) return existing; var now = new Date(); var stamp = now.toISOString(); var raw = 'ProxyWithdrawal_Cancel_USDT-TRC20|' + stamp + '|' + comboItem.currencySymbol + '|' + comboItem.strategyId + '|' + activeIndex; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var full = base + ' | ' + uidTag + ' | TS ' + stamp; tags[activeIndex] = full; uidTags[activeIndex] = uidTag; proxyCommentTags = tags; proxyUidTags = uidTags; return full; })() }}"
+    dependencies: [Db_SourceAddress_BoostBalance]
+
+  Db_SourceAddress_RestoreBalance_OnPrepareFailure:
+    title: "DB: восстанавливаем баланс при ошибке подготовки"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SourceAddress_RestoreBalance_OnPrepareFailure
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB: восстановление после ошибки подготовки [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        sql: "{{ (function(){ var wid = getByPath(ProxyWithdrawal_Prepare[activeIndex], 'WithdrawalId'); return wid ? 'SELECT Id, Balance FROM addresses WHERE Id = ?' : 'UPDATE addresses SET Balance = ? WHERE Id = ?; SELECT Id, Balance FROM addresses WHERE Id = ?'; })() }}"
+        splitStatements: true
+        params: "{{ (function(){ var wid = getByPath(ProxyWithdrawal_Prepare[activeIndex], 'WithdrawalId'); var addressId = ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Id'), 'Нет Id исходного адреса для восстановления баланса.'); var balance = getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Balance'); if (wid) return [addressId]; return [balance, addressId, addressId]; })() }}"
+    dependencies: [ProxyWithdrawal_Prepare]
+
+  ProxyWithdrawal_Prepare_Handoff:
+    title: Проверяем результат подготовки прокси-вывода
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: ProxyWithdrawal_Prepare_Handoff
+    requireMatch: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Проверяем подготовку [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Matched: "{{ !!getByPath(ProxyWithdrawal_Prepare[activeIndex], 'WithdrawalId') }}"
+        PreparedId: "{{ getByPath(ProxyWithdrawal_Prepare[activeIndex], 'WithdrawalId') }}"
+    dependencies: [ProxyWithdrawal_Prepare, Db_SourceAddress_RestoreBalance_OnPrepareFailure]
+
+  ProxyWithdrawal_Confirm:
+    title: Подтверждаем вывод
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: ProxyWithdrawal_Confirm
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подтверждение [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ ensure(getByPath(ProxyWithdrawal_Prepare[activeIndex], 'WithdrawalId'), 'Не получили Id подготовленного вывода.') }}"
+        SafetyLevel: "{{ comboItem.safetyLevel }}"
+        SendMode: 0
+    dependencies: [ProxyWithdrawal_Prepare_Handoff]
+
+  Db_CheckActivationTxId:
+    title: "DB: проверяем TxId активации транзитного адреса"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_CheckActivationTxId
+    requireMatch: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB: проверяем TxId активации [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        # Комментарий: ищем TxId активации по proxy-выводу (через UID), только когда выводная транзакция в статусе 5.
+        sql: "SELECT act.Id, act.Type, act.Status, act.TxId, act.DestinationAddress, act.Created FROM proxywithdrawals p JOIN transactions w ON w.OrderId = p.Id AND w.Type IN (2, 9, 10) JOIN transactions act ON act.DestinationAddress = w.DestinationAddress AND act.Type IN (5, 11) WHERE p.Comment LIKE ? AND w.Status = 5 AND act.Status IN (2, 5) AND act.CurrencyId = w.CurrencyId AND act.TxId IS NOT NULL AND act.TxId <> '' AND act.Created >= NOW() - INTERVAL 2 HOUR ORDER BY act.Id DESC LIMIT 1"
+        params:
+          - "{{ (function(){ var uid = proxyUidTags?.[activeIndex]; ensure(uid, 'Не найден UID для проверки TxId активации.'); return '%' + uid + '%'; })() }}"
+        match:
+          TxId:
+            $ne: null
+        single: true
+        limit: 1
+        retryAttempts: "{{ proxyFailTxRetryAttempts }}"
+        retryDelayMs: "{{ proxyFailTxRetryDelayMs }}"
+    dependencies: [ProxyWithdrawal_Confirm]
+
+  # Проверяем, что транзакции proxy-вывода дошли до бродкаста и статусы двигаются.
+  # Db_ProxyWithdrawal_Broadcast:
+  #   title: Проверяем бродкаст транзакций proxy-вывода
+  #   type: endpoint
+  #   use: ScenarioHelperController.dbQuery
+  #   saveAs: Db_ProxyWithdrawal_Broadcast
+  #   continueOnError: true
+  #   foreach:
+  #     items: "{{ proxyCombos }}"
+  #     itemVar: comboItem
+  #     indexVar: activeIndex
+  #     labelTemplate: "{{ 'Бродкаст proxy [' + comboItem.currencySymbol + ']' }}"
+  #   expect:
+  #     matched: true
+  #     matchedErrorMessage: "Транзакци без бродкаста. Проверьте TransactionGate"
+  #   request:
+  #     body:
+  #       # Ищем proxywithdrawals по UID и проверяем статусы транзакций ProxyWithdrawal.
+  #       sql: "SELECT p.Id AS ProxyWithdrawalId, COUNT(t.Id) AS TotalCount, COALESCE(SUM(CASE WHEN t.Status = 1 THEN 1 ELSE 0 END), 0) AS Status1Count, COALESCE(SUM(CASE WHEN t.Status IN (4, 5, 7, 8, 9) THEN 1 ELSE 0 END), 0) AS PendingCount, COALESCE(SUM(CASE WHEN t.Status = 2 THEN 1 ELSE 0 END), 0) AS SuccessCount, COALESCE(SUM(CASE WHEN t.Status = 3 THEN 1 ELSE 0 END), 0) AS FailedCount, COALESCE(SUM(CASE WHEN t.Status = 2 AND (t.blocknumber IS NULL OR t.NodeTime IS NULL) THEN 1 ELSE 0 END), 0) AS MissingChainCount, COALESCE(SUM(CASE WHEN t.Status NOT IN (1, 2, 3, 4, 5, 7, 8, 9) THEN 1 ELSE 0 END), 0) AS UnexpectedStatusCount FROM proxywithdrawals p LEFT JOIN transactions t ON t.Type IN (2, 9, 10) AND t.OrderId = p.Id WHERE p.Comment LIKE ? AND p.Created >= NOW() - INTERVAL 2 HOUR GROUP BY p.Id ORDER BY p.Created DESC LIMIT 1"
+  #       params:
+  #         - "{{ (function(){ var uid = proxyUidTags?.[activeIndex]; ensure(uid, 'Не найден UID для поиска proxywithdrawals.'); return '%' + uid + '%'; })() }}"
+  #       match:
+  #         TotalCount:
+  #           $gt: 0
+  #       # Мониторим статусы очереди/обработки и не прерываем ожидание при активных изменениях.
+  #       monitor:
+  #         statusSql: "SELECT t.Id, t.Status, t.BlockNumber, t.NodeTime FROM transactions t WHERE t.Type IN (2, 9, 10) AND t.OrderId = ? ORDER BY t.Id ASC"
+  #         proxyIdField: "ProxyWithdrawalId"
+  #         statusOneValue: 1
+  #         statusFiveValue: 5
+  #         allowedStatuses: "{{ (function(){ var base = proxyBroadcastStatuses || [1, 4, 5, 7, 8, 9]; var set = {}; var out = []; var add = function(v){ if (!isFinite(v)) return; if (set[v]) return; set[v] = true; out.push(v); }; for (var i = 0; i < base.length; i += 1) add(Number(base[i])); add(2); add(3); return out; })() }}"
+  #         pendingStatuses: "{{ (function(){ var base = proxyBroadcastStatuses || [1, 4, 5, 7, 8, 9]; var out = []; for (var i = 0; i < base.length; i += 1) { var v = Number(base[i]); if (!isFinite(v)) continue; if (v === 1) continue; if (out.indexOf(v) == -1) out.push(v); } return out; })() }}"
+  #         stage1PollMs: "{{ proxyBroadcastPollMs }}"
+  #         # Пока есть Status=1, таймер не запускаем.
+  #         stage1IdleTimeoutMs: 0
+  #         stage2PollMs: "{{ proxyBroadcastPollMsAllPending }}"
+  #         stage2IdleTimeoutMs: "{{ proxyBroadcastIdleTimeoutMs }}"
+  #         stage1TimeoutMessage: "Статусы 1 не меняются более 2 минут."
+  #         stage2TimeoutMessage: "Статусы очереди/обработки не изменяются более 2 минут."
+  #       single: true
+  #       limit: 1
+  #       retryAttempts: 1
+  #       retryDelayMs: 0
+  #   dependencies: [ProxyWithdrawal_Confirm]
+
+  Db_WaitStatus5:
+    title: "DB: ожидаем транзакцию со статусом 5"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_WaitStatus5
+    requireMatch: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB: ждём статус 5 [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        # Комментарий: в Energy-flow транзакция может быстро перейти из 5 в 3, поэтому принимаем оба состояния.
+        sql: "SELECT t.Id, t.Status, t.OrderId, t.Created FROM transactions t JOIN proxywithdrawals p ON p.Id = t.OrderId WHERE t.Type IN (2, 9, 10) AND t.Status IN (5, 3) AND p.Comment LIKE ? AND p.Created >= NOW() - INTERVAL 4 HOUR AND t.Created >= NOW() - INTERVAL 4 HOUR ORDER BY t.Id DESC LIMIT 1"
+        params:
+          - "{{ (function(){ var uid = proxyUidTags?.[activeIndex]; ensure(uid, 'Не найден UID для ожидания статуса 5.'); return '%' + uid + '%'; })() }}"
+        match:
+          Id:
+            $ne: null
+        single: true
+        limit: 1
+        retryAttempts: "{{ proxyFailTxRetryAttempts }}"
+        retryDelayMs: "{{ proxyFailTxRetryDelayMs }}"
+    dependencies: [ProxyWithdrawal_Confirm]
+
+  # Фейлим одну proxy-транзакцию, чтобы проверить сценарий отмены.
+  Db_FailWithdrawalTransaction:
+    title: "DB: фейлим транзакцию вывода"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_FailWithdrawalTransaction
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB: фейлим транзакцию [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        # Комментарий: используем актуальный OrderId из шага ожидания, чтобы не трогать старые строки и не зависеть от splitStatements.
+        sql: "UPDATE transactions SET Status = 3 WHERE Type IN (2, 9, 10) AND Status = 5 AND OrderId = ? AND Created >= NOW() - INTERVAL 4 HOUR"
+        params:
+          - "{{ ensure(getByPath(Db_WaitStatus5[activeIndex], 'Single.OrderId'), 'Не найден OrderId для фейла транзакции.') }}"
+    dependencies: [Db_WaitStatus5]
+
+  # Контроль: повторно проверяем, что статус транзакции стал 3.
+  Db_VerifyStatus3:
+    title: "DB: проверяем статус 3"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_VerifyStatus3
+    requireMatch: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB: проверяем статус 3 [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        # Комментарий: повторно читаем транзакцию по актуальному OrderId; шаг должен проходить и после ручного фейла, и после автофейла.
+        sql: "SELECT Id, Status, OrderId, Created FROM transactions WHERE Type IN (2, 9, 10) AND OrderId = ? AND Created >= NOW() - INTERVAL 4 HOUR ORDER BY Id DESC LIMIT 1"
+        params:
+          - "{{ ensure(getByPath(Db_WaitStatus5[activeIndex], 'Single.OrderId'), 'Не найден OrderId для проверки статуса 3.') }}"
+        match:
+          Status: 3
+        single: true
+        limit: 1
+        retryAttempts: "{{ proxyFailTxRetryAttempts }}"
+        retryDelayMs: "{{ proxyFailTxRetryDelayMs }}"
+    dependencies: [Db_FailWithdrawalTransaction]
+
+  ProxyWithdrawal_WaitIntervention:
+    title: Ожидаем InterventionRequired
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: ProxyWithdrawal_WaitIntervention
+    requireMatch: false
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Wait Intervention [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        controller: "WithdrawalController"
+        method: "getProxyWithdrawals"
+        listPath: "ProxyWithdrawals"
+        baseBody:
+          
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 50
+          Search: "{{ proxyUidTags[activeIndex] }}"
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          Comment:
+            $contains: "{{ proxyUidTags[activeIndex] }}"
+          CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          Status: 8
+        retryAttempts: "{{ proxyInterventionRetryAttempts }}"
+        retryDelayMs: "{{ proxyInterventionRetryDelayMs }}"
+    dependencies: [Db_VerifyStatus3]
+
+  ProxyWithdrawal_InterventionTargets:
+    title: Формируем список proxy-выводов для отмены
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: ProxyWithdrawal_InterventionTargets
+    request:
+      body:
+        Targets: "{{ (function(){ var out = []; var list = ProxyWithdrawal_WaitIntervention || []; for (var i = 0; i < list.length; i += 1) { var item = list[i]?.MatchedItem; if (!item) continue; var id = item.Id ?? item.ProxyWithdrawalId ?? item.WithdrawalId; if (id === undefined || id === null || id === '') continue; out.push({ index: i, id: id, currencySymbol: (proxyCombos || [])[i]?.currencySymbol, uid: (proxyUidTags || [])[i] }); } return out; })() }}"
+    dependencies: [ProxyWithdrawal_WaitIntervention]
+
+  ProxyWithdrawal_Cancel:
+    title: Отменяем прокси-вывод
+    type: endpoint
+    use: WithdrawalController.proxyWithdrawalCancel
+    saveAs: ProxyWithdrawal_Cancel
+    continueOnError: true
+    foreach:
+      items: "{{ ProxyWithdrawal_InterventionTargets?.Targets || [] }}"
+      itemVar: cancelTarget
+      indexVar: cancelIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Отмена [' + (cancelTarget.currencySymbol || '') + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Ids:
+          - "{{ ensure(cancelTarget.id, 'Не нашли Id proxy-вывода для отмены.') }}"
+    dependencies: [ProxyWithdrawal_InterventionTargets]
+
+  Withdrawal_GetProxyWithdrawal:
+    title: Получаем детали прокси-вывода
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawal
+    saveAs: Withdrawal_GetProxyWithdrawal
+    continueOnError: true
+    foreach:
+      items: "{{ ProxyWithdrawal_InterventionTargets?.Targets || [] }}"
+      itemVar: cancelTarget
+      indexVar: cancelIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Детали [' + (cancelTarget.currencySymbol || '') + ']' }}"
+    request:
+      
+      body:
+        Token: "{{sessionToken}}"
+        ProxyWithdrawalId: "{{ ensure(cancelTarget.id, 'Не нашли ProxyWithdrawalId для деталей.') }}"
+    dependencies: [ProxyWithdrawal_Cancel]
+
+  ProxyWithdrawal_StatusCancelled:
+    title: Проверяем статусы прокси-выводов (убеждаемся что прокси отменен)
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: ProxyWithdrawal_StatusCancelled
+    continueOnError: true
+    foreach:
+      items: "{{ ProxyWithdrawal_InterventionTargets?.Targets || [] }}"
+      itemVar: cancelTarget
+      indexVar: cancelIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Проверяем отмену [' + (cancelTarget.currencySymbol || '') + ']' }}"
+    request:
+      body:
+        controller: "WithdrawalController"
+        method: "getProxyWithdrawals"
+        listPath: "ProxyWithdrawals"
+        baseBody:
+          
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 50
+          Search: "{{ cancelTarget.uid }}"
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          Comment:
+            $contains: "{{ cancelTarget.uid }}"
+          CurrencySymbol: "{{ cancelTarget.currencySymbol }}"
+          Status: 6
+        retryAttempts: "{{ proxyCancelRetryAttempts }}"
+        retryDelayMs: "{{ proxyCancelRetryDelayMs }}"
+    dependencies: [Withdrawal_GetProxyWithdrawal]
+
+  # Комментарий: синхронизируем адреса, чей баланс менялся через DB.
+  ProxyWithdrawal_SyncTargets:
+    title: Формируем адреса для синхронизации
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: ProxyWithdrawal_SyncTargets
+    request:
+      body:
+        Targets: "{{ (function(){ var out = []; var combos = proxyCombos || []; for (var i = 0; i < combos.length; i += 1) { var src = Db_SourceAddress_Select?.[i]?.Single; if (!src) continue; var merchantId = src.MerchantId; var address = src.Address; var currencyId = getByPath(Currency_SelectBySymbol[i], 'MatchedItem.Id'); if (merchantId === undefined || merchantId === null) continue; if (!address) continue; if (currencyId === undefined || currencyId === null) continue; out.push({ index: i, merchantId: merchantId, currencyId: currencyId, address: address, currencySymbol: combos[i]?.currencySymbol }); } return out; })() }}"
+    dependencies: [Db_SourceAddress_Select, Currency_SelectBySymbol]
+
+  BlockchainSync_StartAfterScenario:
+    title: Запускаем синхронизацию адресов после сценария
+    type: endpoint
+    use: BlockchainSyncController.start
+    saveAs: BlockchainSync_StartAfterScenario
+    continueOnError: true
+    foreach:
+      items: "{{ ProxyWithdrawal_SyncTargets?.Targets || [] }}"
+      itemVar: syncTarget
+      indexVar: syncIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Синхронизация [' + (syncTarget.currencySymbol || '') + ']' }}"
+    request:
+      
+      body:
+        Token: "{{sessionToken}}"
+        SyncBy: 1
+        MerchantId: "{{ syncTarget.merchantId }}"
+        CurrencyId: "{{ syncTarget.currencyId }}"
+        Address: "{{ syncTarget.address }}"
+    dependencies: [ProxyWithdrawal_SyncTargets]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Merchant_SelectSource
+  - Merchant_SelectDestination
+  - Withdrawal_GetStrategies
+  - Currency_SelectBySymbol
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Db_SourceAddress_Select
+  - Db_SourceAddress_BoostBalance
+  - ProxyWithdrawal_Prepare
+  - Db_SourceAddress_RestoreBalance_OnPrepareFailure
+  - ProxyWithdrawal_Prepare_Handoff
+  - ProxyWithdrawal_Confirm
+  - Db_WaitStatus5
+  - Db_FailWithdrawalTransaction
+  - Db_VerifyStatus3
+  - ProxyWithdrawal_WaitIntervention
+  - ProxyWithdrawal_InterventionTargets
+  - ProxyWithdrawal_Cancel
+  - Withdrawal_GetProxyWithdrawal
+  - ProxyWithdrawal_StatusCancelled
+  - ProxyWithdrawal_SyncTargets
+  - BlockchainSync_StartAfterScenario

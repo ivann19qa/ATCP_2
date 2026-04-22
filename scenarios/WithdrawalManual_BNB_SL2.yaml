@@ -95,6 +95,8 @@ variables:
 
   # Требовать финальный статус.
   manualAllParamRequireFinalStatus: true
+  manualAllParamProxyTransactionIds: null
+  manualAllParamProxyTransactionSources: null
 
 steps:
   Currency_GetPaymentCurrencies:
@@ -103,7 +105,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
   Merchant_GetList:
     title: Получаем список мерчантов (GUI)
@@ -111,7 +113,7 @@ steps:
     use: MerchantController.get
     saveAs: Merchant_GetList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -127,7 +129,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -146,7 +148,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -178,7 +180,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -206,7 +208,7 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Merchant_ListWallets]
 
@@ -226,7 +228,7 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currencies: "{{ manualAllParamCurrencySymbols }}"
@@ -238,7 +240,7 @@ steps:
     use: WithdrawalController.getStrategies
     saveAs: Withdrawal_GetStrategies
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_GetCommissionsSettings]
@@ -260,7 +262,7 @@ steps:
         method: "getPaymentCurrencies"
         listPath: "Cryptocurrencies"
         baseBody:
-          __skipPinCode: true
+          
         match:
           Symbol: "{{ comboItem.currencySymbol }}"
         pageField: null
@@ -326,7 +328,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Используем MerchantIds из переменных (All -> все активные).
           MerchantIds: "{{ manualAllParamMerchantIds = (function(){ var raw = manualAllParamMerchantIds; var list = []; var useAll = false; if (raw === null || raw === undefined) { useAll = true; } else if (Array.isArray(raw)) { if (!raw.length) { useAll = true; } for (var i = 0; i < raw.length; i += 1) { var val = raw[i]; if (String(val).toLowerCase() === 'all') { useAll = true; break; } if (val !== null && val !== undefined && val !== '') list.push(val); } } else { if (String(raw).toLowerCase() === 'all') { useAll = true; } else { list = [raw]; } } if (useAll) { var merchants = Merchant_ListWallets?.Merchants || []; list = []; for (var m = 0; m < merchants.length; m += 1) { var mer = merchants[m]; if (!mer || mer.IsArchive || mer.IsProxy) continue; if (mer.Id !== undefined && mer.Id !== null) list.push(mer.Id); } } ensure(Array.isArray(list) && list.length, 'Не удалось сформировать список мерчантов для подбора адресов.'); manualAllParamMerchantIds = list; return list; })() }}"
@@ -357,7 +359,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Unspent адреса [' + comboItem.currencySymbol + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currency: "{{ comboItem.currencySymbol }}"
@@ -382,7 +384,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Используем список мерчантов из MerchantIds.
           MerchantIds: "{{ manualAllParamMerchantIds }}"
@@ -419,7 +421,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Берём всех активных мерчантов, кроме мерчанта отправителя.
           MerchantIds: "{{ (function(){ var all = manualAllParamMerchantIds; if (!Array.isArray(all) || !all.length) return all; var sourceMid = getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId'); if (sourceMid === undefined || sourceMid === null || sourceMid === '') return all; var filtered = []; for (var i = 0; i < all.length; i += 1) { var id = all[i]; if (String(id) !== String(sourceMid)) filtered.push(id); } return filtered; })() }}"
@@ -455,7 +457,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Расчёт [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         WithdrawalStrategy: "{{ comboItem.strategyId }}"
@@ -480,7 +482,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ comboItem.commissionType }}"
@@ -536,7 +538,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -594,7 +596,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -656,7 +658,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -703,6 +705,26 @@ steps:
         retryAttempts: 10
         retryDelayMs: 3000
     dependencies: [Transaction_Level2_ProxyWithdrawal]
+
+  Db_ProxyWithdrawal_ResolveTransactionId:
+    title: "Resolve: выбираем TransactionId входящего поступления на proxy"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Db_ProxyWithdrawal_ResolveTransactionId
+    requireMatch: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Resolve proxy TransactionId [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Matched: "{{ (function(){ var dbTx = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId'); var apiTx = getByPath(Transaction_Level2_ProxyWithdrawal[activeIndex], 'MatchedItem.Id'); var resolved = dbTx || apiTx; var source = dbTx ? 'DB.ProxyTransactionId' : (apiTx ? 'Transaction_Level2_ProxyWithdrawal' : 'none'); manualAllParamProxyTransactionIds = manualAllParamProxyTransactionIds || []; manualAllParamProxyTransactionSources = manualAllParamProxyTransactionSources || []; manualAllParamProxyTransactionIds[activeIndex] = resolved; manualAllParamProxyTransactionSources[activeIndex] = source; return !!resolved; })() }}"
+        TransactionId: "{{ manualAllParamProxyTransactionIds?.[activeIndex] }}"
+        Source: "{{ manualAllParamProxyTransactionSources?.[activeIndex] }}"
+        DbProxyTransactionIdPresent: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') !== null && getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') !== undefined }}"
+        ProxyWithdrawalId: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id') }}"
+    dependencies: [Db_ProxyWithdrawal_ByProxyTx, Transaction_Level2_ProxyWithdrawal]
 
   Db_WithdrawalRequests_ByProxy:
     title: "DB: withdrawalrequests по proxy OrderId"
@@ -833,12 +855,15 @@ steps:
       body:
         sql: "SELECT Id, OrderType, OrderId, Type, Status, CommissionType, TxId, Created FROM transactions WHERE Id = ?"
         params:
-          - "{{ ensure(getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId'), 'Нет ProxyTransactionId для выборки transactions.') }}"
+          - "{{ ensure(getByPath(Db_ProxyWithdrawal_ResolveTransactionId[activeIndex], 'TransactionId'), 'Нет TransactionId для выборки transactions.') }}"
         match:
-          Id: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') }}"
+          Id:
+            $in:
+              - "{{ getByPath(Db_ProxyWithdrawal_ResolveTransactionId[activeIndex], 'TransactionId') }}"
+              - "{{ String(getByPath(Db_ProxyWithdrawal_ResolveTransactionId[activeIndex], 'TransactionId')) }}"
         single: true
         limit: 1
-    dependencies: [Db_ProxyWithdrawal_ByProxyTx]
+    dependencies: [Db_ProxyWithdrawal_ResolveTransactionId]
 
   Db_TransactionParts:
     title: "DB: transactionparts по TransactionId"
@@ -879,7 +904,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -928,6 +953,7 @@ execution_order:
   - Db_Transactions_ByTxId
   - Transaction_Level2_ProxyWithdrawal
   - Db_ProxyWithdrawal_ByProxyTx
+  - Db_ProxyWithdrawal_ResolveTransactionId
   - Db_WithdrawalRequests_ByProxy
   - Db_ProxyWithdrawalRequests
   - Db_WithdrawalOrders_ByProxy

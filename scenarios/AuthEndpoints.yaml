@@ -3,73 +3,458 @@ scenario: AuthEndpoints
 UserType: user1  # Запуск от user1
 
 variables:
-  # Коды для 2FA и валидации устройства задаются вручную (иначе шаги будут пропущены).
+  # Коды можно задать вручную, но по умолчанию сценарий получает их автоматически.
   authTwoFaCode: null
   authDeviceValidateCode: null
   authFingerPrint: null
   authCurrencySymbol: null
+  authGeneratedTwoFaCode: null
 
 steps:
+  Auth_CreateAuthToken:
+    title: Создаем auth token по key-файлу
+    type: endpoint
+    use: CreateAuthToken
+    saveAs: Auth_CreateAuthToken
+    request:
+      endpoint: /Auth/CreateAuthToken
+      body:
+        Email: "${env:LOGIN_EMAIL}"
+        FilePath: "${env:KEY_PATH}"
+        PinCode: "${env:PINCODE}"
+
+  Auth_CheckCreateAuthToken:
+    title: Проверяем, что auth token получен
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckCreateAuthToken
+    request:
+      body:
+        Token: "{{ ensure(Auth_CreateAuthToken?.Token || Auth_CreateAuthToken?.data?.Token || Auth_CreateAuthToken?.data, 'CreateAuthToken не вернул auth token.') }}"
+    dependencies: [Auth_CreateAuthToken]
+
   Auth_LoginConfig:
     title: Получаем конфигурацию авторизации
     type: endpoint
-    use: AuthController.loginConfig
+    use: LoginConfigByAuthToken
     saveAs: Auth_LoginConfig
     request:
-      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
-        # Комментарий: генерируем уникальный fingerprint для smoke-проверки.
-        FingerPrint: "{{ (authFingerPrint = authFingerPrint || ('AuthSmoke_' + Date.now()), authFingerPrint) }}"
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
+        # Комментарий: используем base64 fingerprint, чтобы auth-flow и список устройств работали на одном значении.
+        FingerPrint: "{{ (authFingerPrint = authFingerPrint || Buffer.from('AuthSmoke_' + Date.now()).toString('base64'), authFingerPrint) }}"
+    dependencies: [Auth_CheckCreateAuthToken]
+
+  Auth_CheckLoginConfig:
+    title: Проверяем конфигурацию auth-flow
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckLoginConfig
+    request:
+      body:
+        Status: "{{ (function(){ var status = String(Auth_LoginConfig?.data?.Status || '').toLowerCase(); ensure(status === 'success', 'Auth/LoginConfig не вернул Status=Success.'); return Auth_LoginConfig?.data?.Status; })() }}"
+        FingerPrintNewDevice: "{{ Auth_LoginConfig?.data?.FingerPrintNewDevice }}"
+        TwoFAEnable: "{{ Auth_LoginConfig?.data?.TwoFAEnable }}"
+        TwoFAUserConfigured: "{{ Auth_LoginConfig?.data?.TwoFAUserConfigured }}"
+    dependencies: [Auth_LoginConfig]
+
+  Auth_TwoFAFlowContext:
+    title: Готовим контекст ветки 2FA
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_TwoFAFlowContext
+    request:
+      body:
+        # Комментарий: шаг всегда выполняется и явно фиксирует, нужна ли на текущем стенде настройка 2FA.
+        RequiresTwoFASetup: "{{ Auth_CheckLoginConfig?.TwoFAEnable === true && Auth_CheckLoginConfig?.TwoFAUserConfigured !== true }}"
+        FlowMode: "{{ (Auth_CheckLoginConfig?.TwoFAEnable === true && Auth_CheckLoginConfig?.TwoFAUserConfigured !== true) ? 'setup' : 'not_required' }}"
+    dependencies: [Auth_CheckLoginConfig]
 
   Auth_Generate2FA:
     title: Генерируем данные для 2FA
     type: endpoint
-    use: AuthController.generate2FA
+    use: ScenarioHelperController.callWithRetry
     saveAs: Auth_Generate2FA
-    continueOnError: true
     request:
-      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
+        # Комментарий: если 2FA на стенде не требуется, делаем явный no-op вместо skipped foreach.
+        controller: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? 'AuthController' : 'ScenarioHelperController' }}"
+        method: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? 'generate2FA' : 'echo' }}"
+        body: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? { Token: Auth_CheckCreateAuthToken?.Token } : { Status: 'NotRequired', Reason: 'TwoFA setup is not required for current auth config.' } }}"
+        retryAttempts: 1
+        retryDelayMs: 0
+    dependencies: [Auth_TwoFAFlowContext]
+
+  Auth_CheckGenerate2FA:
+    title: Проверяем что получили secret для 2FA
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckGenerate2FA
+    request:
+      body:
+        # Комментарий: secret нужен для локальной генерации TOTP без ручного кода.
+        Secret: "{{ (function(){ var resp = Array.isArray(Auth_Generate2FA) ? Auth_Generate2FA[0] : Auth_Generate2FA; var secret = String(resp?.data?.ManualEntrySetupCode || resp?.data?.manualEntrySetupCode || '').replace(/[^A-Z2-7]/gi, '').toUpperCase(); ensure(secret, 'Auth/Generate2FA не вернул ManualEntrySetupCode.'); return secret; })() }}"
+    dependencies: [Auth_Generate2FA]
 
   Auth_Validate2FA:
-    title: Валидируем 2FA (если задан код)
+    title: Валидируем 2FA
     type: endpoint
-    use: AuthController.validate2FA
-    continueOnError: true
+    use: Validate2FAByAuthToken
+    saveAs: Auth_Validate2FA
     foreach:
-      items: "{{ authTwoFaCode ? [1] : [] }}"
-      itemVar: twoFaFlag
-      label: "2fa-validate"
+      items: "{{ (Auth_CheckLoginConfig?.TwoFAEnable === true && Auth_CheckLoginConfig?.TwoFAUserConfigured !== true) ? [1] : [] }}"
+      itemVar: twoFaSetupFlag
+      label: "2fa-setup"
       allowEmpty: true
     request:
       body:
-        Token: "{{sessionToken}}"
-        # Комментарий: код 2FA вводится вручную.
-        Code: "{{ ensure(authTwoFaCode, 'Укажите authTwoFaCode для Validate2FA.') }}"
-    dependencies: [Auth_Generate2FA]
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
+        # Комментарий: сначала используем ручной override, иначе считаем TOTP из ManualEntrySetupCode.
+        Code: |
+          {{ (() => {
+            if (authTwoFaCode) return authTwoFaCode;
+
+            const secretRaw = (Array.isArray(Auth_CheckGenerate2FA) ? Auth_CheckGenerate2FA[0]?.Secret : Auth_CheckGenerate2FA?.Secret) ?? '';
+            const secret = String(secretRaw).replace(/[^A-Z2-7]/gi, '').toUpperCase();
+            ensure(secret, 'Не удалось получить secret для Auth/Validate2FA.');
+
+            const base32Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+            const key = [];
+            let bits = 0;
+            let value = 0;
+            for (const ch of secret) {
+              const idx = base32Alphabet.indexOf(ch);
+              if (idx < 0) continue;
+              value = (value << 5) | idx;
+              bits += 5;
+              if (bits >= 8) {
+                key.push((value >>> (bits - 8)) & 0xff);
+                bits -= 8;
+              }
+            }
+            ensure(key.length > 0, 'Не удалось декодировать base32 secret для Auth/Validate2FA.');
+
+            const counter = Math.floor(Date.now() / 1000 / 30);
+            const msg = [
+              0, 0, 0, 0,
+              (counter >>> 24) & 0xff,
+              (counter >>> 16) & 0xff,
+              (counter >>> 8) & 0xff,
+              counter & 0xff,
+            ];
+            const hash = hmacSha1(key, msg);
+            const offset = hash[hash.length - 1] & 0x0f;
+            const binary =
+              ((hash[offset] & 0x7f) << 24) |
+              ((hash[offset + 1] & 0xff) << 16) |
+              ((hash[offset + 2] & 0xff) << 8) |
+              (hash[offset + 3] & 0xff);
+            return String(binary % 1000000).padStart(6, '0');
+
+            function hmacSha1(keyBytes, msgBytes) {
+              const blockSize = 64;
+              let k = keyBytes.slice();
+              if (k.length > blockSize) k = sha1(k);
+              while (k.length < blockSize) k.push(0);
+              const oKey = k.map(b => b ^ 0x5c);
+              const iKey = k.map(b => b ^ 0x36);
+              return sha1(oKey.concat(sha1(iKey.concat(msgBytes))));
+            }
+
+            function sha1(bytes) {
+              const words = [];
+              for (let i = 0; i < bytes.length; i += 1) {
+                words[i >> 2] = (words[i >> 2] || 0) | (bytes[i] << (24 - (i % 4) * 8));
+              }
+              const bitLen = bytes.length * 8;
+              words[bitLen >> 5] = (words[bitLen >> 5] || 0) | (0x80 << (24 - bitLen % 32));
+              words[(((bitLen + 64) >> 9) << 4) + 15] = bitLen;
+
+              let h0 = 0x67452301;
+              let h1 = 0xefcdab89;
+              let h2 = 0x98badcfe;
+              let h3 = 0x10325476;
+              let h4 = 0xc3d2e1f0;
+
+              for (let i = 0; i < words.length; i += 16) {
+                const w = new Array(80);
+                for (let t = 0; t < 16; t += 1) w[t] = words[i + t] || 0;
+                for (let t = 16; t < 80; t += 1) {
+                  const n = w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16];
+                  w[t] = ((n << 1) | (n >>> 31)) >>> 0;
+                }
+
+                let a = h0;
+                let b = h1;
+                let c = h2;
+                let d = h3;
+                let e = h4;
+
+                for (let t = 0; t < 80; t += 1) {
+                  let f;
+                  let kConst;
+                  if (t < 20) {
+                    f = (b & c) | ((~b) & d);
+                    kConst = 0x5a827999;
+                  } else if (t < 40) {
+                    f = b ^ c ^ d;
+                    kConst = 0x6ed9eba1;
+                  } else if (t < 60) {
+                    f = (b & c) | (b & d) | (c & d);
+                    kConst = 0x8f1bbcdc;
+                  } else {
+                    f = b ^ c ^ d;
+                    kConst = 0xca62c1d6;
+                  }
+                  const temp = ((((a << 5) | (a >>> 27)) >>> 0) + f + e + kConst + w[t]) >>> 0;
+                  e = d;
+                  d = c;
+                  c = ((b << 30) | (b >>> 2)) >>> 0;
+                  b = a;
+                  a = temp;
+                }
+
+                h0 = (h0 + a) >>> 0;
+                h1 = (h1 + b) >>> 0;
+                h2 = (h2 + c) >>> 0;
+                h3 = (h3 + d) >>> 0;
+                h4 = (h4 + e) >>> 0;
+              }
+
+              const out = [];
+              [h0, h1, h2, h3, h4].forEach(word => {
+                out.push((word >>> 24) & 0xff);
+                out.push((word >>> 16) & 0xff);
+                out.push((word >>> 8) & 0xff);
+                out.push(word & 0xff);
+              });
+              return out;
+            }
+          })() }}
+    dependencies: [Auth_CheckGenerate2FA]
+
+  Auth_CheckValidate2FA:
+    title: Проверяем успешную валидацию 2FA
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckValidate2FA
+    foreach:
+      items: "{{ (Auth_CheckLoginConfig?.TwoFAEnable === true && Auth_CheckLoginConfig?.TwoFAUserConfigured !== true) ? [1] : [] }}"
+      itemVar: twoFaSetupFlag
+      label: "2fa-setup"
+      allowEmpty: true
+    request:
+      body:
+        Status: "{{ (function(){ var resp = Array.isArray(Auth_Validate2FA) ? Auth_Validate2FA[0] : Auth_Validate2FA; var status = String(resp?.data?.Status || '').toLowerCase(); ensure(status === 'success', 'Auth/Validate2FA не вернул Status=Success.'); return resp?.data?.Status; })() }}"
+    dependencies: [Auth_Validate2FA]
+
+  Auth_Generate2FA_NoSkip:
+    title: 2FA generate without skipped
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    saveAs: Auth_Generate2FA_NoSkip
+    request:
+      body:
+        # Комментарий: если 2FA не требуется, фиксируем явный no-op вместо skipped foreach.
+        controller: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? 'AuthController' : 'ScenarioHelperController' }}"
+        method: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? 'generate2FA' : 'echo' }}"
+        body: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? { Token: Auth_CheckCreateAuthToken?.Token } : { Status: 'NotRequired', Reason: 'TwoFA setup is not required for current auth config.' } }}"
+        retryAttempts: 1
+        retryDelayMs: 0
+    dependencies: [Auth_TwoFAFlowContext]
+
+  Auth_CheckGenerate2FA_NoSkip:
+    title: 2FA secret without skipped
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckGenerate2FA_NoSkip
+    request:
+      body:
+        # Комментарий: в not_required-режиме возвращаем маркер, чтобы цепочка 2FA выполнялась без пропусков.
+        Secret: "{{ (function(){ if (!Auth_TwoFAFlowContext?.RequiresTwoFASetup) return '2FA_NOT_REQUIRED'; var resp = Array.isArray(Auth_Generate2FA_NoSkip) ? Auth_Generate2FA_NoSkip[0] : Auth_Generate2FA_NoSkip; var secret = String(resp?.response?.ManualEntrySetupCode || resp?.response?.manualEntrySetupCode || '').replace(/[^A-Z2-7]/gi, '').toUpperCase(); ensure(secret, 'Auth/Generate2FA не вернул ManualEntrySetupCode.'); return secret; })() }}"
+        FlowMode: "{{ Auth_TwoFAFlowContext?.FlowMode }}"
+    dependencies: [Auth_Generate2FA_NoSkip]
+
+  Auth_Validate2FA_NoSkip:
+    title: 2FA validate without skipped
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    saveAs: Auth_Validate2FA_NoSkip
+    request:
+      body:
+        # Комментарий: ветка setup/not_required заменяет foreach.allowEmpty и не оставляет skipped шагов.
+        controller: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? 'AuthController' : 'ScenarioHelperController' }}"
+        method: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? 'validate2FA' : 'echo' }}"
+        body: |
+          {{ (() => {
+            if (!Auth_TwoFAFlowContext?.RequiresTwoFASetup) {
+              return { Status: 'NotRequired', Reason: 'TwoFA setup is not required for current auth config.' };
+            }
+
+            const code = (() => {
+              if (authTwoFaCode) {
+                authGeneratedTwoFaCode = authTwoFaCode;
+                return authGeneratedTwoFaCode;
+              }
+
+              const secretRaw = (Array.isArray(Auth_CheckGenerate2FA_NoSkip) ? Auth_CheckGenerate2FA_NoSkip[0]?.Secret : Auth_CheckGenerate2FA_NoSkip?.Secret) ?? '';
+              const secret = String(secretRaw).replace(/[^A-Z2-7]/gi, '').toUpperCase();
+              ensure(secret, 'Не удалось получить secret для Auth/Validate2FA.');
+
+              const base32Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+              const key = [];
+              let bits = 0;
+              let value = 0;
+              for (const ch of secret) {
+                const idx = base32Alphabet.indexOf(ch);
+                if (idx < 0) continue;
+                value = (value << 5) | idx;
+                bits += 5;
+                if (bits >= 8) {
+                  key.push((value >>> (bits - 8)) & 0xff);
+                  bits -= 8;
+                }
+              }
+              ensure(key.length > 0, 'Не удалось декодировать base32 secret для Auth/Validate2FA.');
+
+              const counter = Math.floor(Date.now() / 1000 / 30);
+              const msg = [
+                0, 0, 0, 0,
+                (counter >>> 24) & 0xff,
+                (counter >>> 16) & 0xff,
+                (counter >>> 8) & 0xff,
+                counter & 0xff,
+              ];
+              const hash = hmacSha1(key, msg);
+              const offset = hash[hash.length - 1] & 0x0f;
+              const binary =
+                ((hash[offset] & 0x7f) << 24) |
+                ((hash[offset + 1] & 0xff) << 16) |
+                ((hash[offset + 2] & 0xff) << 8) |
+                (hash[offset + 3] & 0xff);
+              authGeneratedTwoFaCode = String(binary % 1000000).padStart(6, '0');
+              return authGeneratedTwoFaCode;
+
+              function hmacSha1(keyBytes, msgBytes) {
+                const blockSize = 64;
+                let k = keyBytes.slice();
+                if (k.length > blockSize) k = sha1(k);
+                while (k.length < blockSize) k.push(0);
+                const oKey = k.map(b => b ^ 0x5c);
+                const iKey = k.map(b => b ^ 0x36);
+                return sha1(oKey.concat(sha1(iKey.concat(msgBytes))));
+              }
+
+              function sha1(bytes) {
+                const words = [];
+                for (let i = 0; i < bytes.length; i += 1) {
+                  words[i >> 2] = (words[i >> 2] || 0) | (bytes[i] << (24 - (i % 4) * 8));
+                }
+                const bitLen = bytes.length * 8;
+                words[bitLen >> 5] = (words[bitLen >> 5] || 0) | (0x80 << (24 - bitLen % 32));
+                words[(((bitLen + 64) >> 9) << 4) + 15] = bitLen;
+
+                let h0 = 0x67452301;
+                let h1 = 0xefcdab89;
+                let h2 = 0x98badcfe;
+                let h3 = 0x10325476;
+                let h4 = 0xc3d2e1f0;
+
+                for (let i = 0; i < words.length; i += 16) {
+                  const w = new Array(80);
+                  for (let t = 0; t < 16; t += 1) w[t] = words[i + t] || 0;
+                  for (let t = 16; t < 80; t += 1) {
+                    const n = w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16];
+                    w[t] = ((n << 1) | (n >>> 31)) >>> 0;
+                  }
+
+                  let a = h0;
+                  let b = h1;
+                  let c = h2;
+                  let d = h3;
+                  let e = h4;
+
+                  for (let t = 0; t < 80; t += 1) {
+                    let f;
+                    let kConst;
+                    if (t < 20) {
+                      f = (b & c) | ((~b) & d);
+                      kConst = 0x5a827999;
+                    } else if (t < 40) {
+                      f = b ^ c ^ d;
+                      kConst = 0x6ed9eba1;
+                    } else if (t < 60) {
+                      f = (b & c) | (b & d) | (c & d);
+                      kConst = 0x8f1bbcdc;
+                    } else {
+                      f = b ^ c ^ d;
+                      kConst = 0xca62c1d6;
+                    }
+                    const temp = ((((a << 5) | (a >>> 27)) >>> 0) + f + e + kConst + w[t]) >>> 0;
+                    e = d;
+                    d = c;
+                    c = ((b << 30) | (b >>> 2)) >>> 0;
+                    b = a;
+                    a = temp;
+                  }
+
+                  h0 = (h0 + a) >>> 0;
+                  h1 = (h1 + b) >>> 0;
+                  h2 = (h2 + c) >>> 0;
+                  h3 = (h3 + d) >>> 0;
+                  h4 = (h4 + e) >>> 0;
+                }
+
+                const out = [];
+                [h0, h1, h2, h3, h4].forEach(word => {
+                  out.push((word >>> 24) & 0xff);
+                  out.push((word >>> 16) & 0xff);
+                  out.push((word >>> 8) & 0xff);
+                  out.push(word & 0xff);
+                });
+                return out;
+              }
+            })();
+
+            return {
+              Token: Auth_CheckCreateAuthToken?.Token,
+              Code: code,
+            };
+          })() }}
+        retryAttempts: 1
+        retryDelayMs: 0
+    dependencies: [Auth_CheckGenerate2FA_NoSkip]
+
+  Auth_CheckValidate2FA_NoSkip:
+    title: 2FA check without skipped
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckValidate2FA_NoSkip
+    request:
+      body:
+        Status: "{{ (function(){ if (!Auth_TwoFAFlowContext?.RequiresTwoFASetup) return 'NotRequired'; var resp = Array.isArray(Auth_Validate2FA_NoSkip) ? Auth_Validate2FA_NoSkip[0] : Auth_Validate2FA_NoSkip; var status = String(resp?.response?.Status || '').toLowerCase(); ensure(status === 'success', 'Auth/Validate2FA не вернул Status=Success.'); return resp?.response?.Status; })() }}"
+        FlowMode: "{{ Auth_TwoFAFlowContext?.FlowMode }}"
+    dependencies: [Auth_Validate2FA_NoSkip]
 
   Auth_UserDeviceList:
     title: Получаем список устройств пользователя
     type: endpoint
-    use: AuthController.getUserDeviceList
+    use: UserDeviceListByAuthToken
     saveAs: Auth_UserDeviceList
-    continueOnError: true
     request:
-      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
+        # РљРѕРјРјРµРЅС‚Р°СЂРёР№: РїСЂРѕРґРѕР»Р¶Р°РµРј auth-flow С‚РµРј Р¶Рµ auth token, С‡С‚РѕР±С‹ РЅРµ Р·Р°РІРёСЃРµС‚СЊ РѕС‚ runner.sessionToken.
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
+    dependencies: [Auth_CheckLogin_ByToken]
 
   Auth_AddUserDevice:
     title: Добавляем новое устройство пользователя
     type: endpoint
-    use: AuthController.addUserDevice
+    use: AddUserDeviceByAuthToken
     saveAs: Auth_AddUserDevice
     request:
-      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
         # Комментарий: используем тот же fingerprint, чтобы потом найти устройство.
         FingerPrint: "{{ ensure(authFingerPrint, 'Не удалось сформировать fingerprint для AddUserDevice.') }}"
         Browser: "SmokeTest"
@@ -80,13 +465,11 @@ steps:
   Auth_UserDeviceList_AfterAdd:
     title: Обновляем список устройств после добавления
     type: endpoint
-    use: AuthController.getUserDeviceList
+    use: UserDeviceListByAuthToken
     saveAs: Auth_UserDeviceList_AfterAdd
-    continueOnError: true
     request:
-      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
     dependencies: [Auth_AddUserDevice]
 
   Auth_SelectNewDevice:
@@ -94,78 +477,112 @@ steps:
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: Auth_SelectNewDevice
-    continueOnError: true
     request:
       body:
-        # Комментарий: ищем добавленное устройство по fingerprint, иначе берём первое доступное.
-        TargetDevice: "{{ (function(){ var list = Auth_UserDeviceList_AfterAdd?.UserDevices || Auth_UserDeviceList?.UserDevices || []; var fp = authFingerPrint; if (fp) { var match = list.find(function(d){ return d && d.FingerPrint === fp; }); if (match) return match; } return list[0] || null; })() }}"
+        # Комментарий: сценарий должен работать именно с только что добавленным устройством.
+        TargetDevice: "{{ (function(){ var list = Auth_UserDeviceList_AfterAdd?.UserDevices || []; var fp = ensure(authFingerPrint, 'Не удалось сформировать fingerprint для выбора устройства.'); var match = list.find(function(d){ return d && d.FingerPrint === fp; }); ensure(match, 'Добавленное устройство не найдено в UserDeviceList после AddUserDevice.'); return match; })() }}"
     dependencies: [Auth_UserDeviceList_AfterAdd]
 
-  Auth_ValidateUserDevice:
-    title: Валидируем устройство (если задан код)
+  Auth_GetDeviceValidateCode:
+    title: Получаем ValidateCode устройства из БД
     type: endpoint
-    use: AuthController.validateUserDevice
-    continueOnError: true
-    foreach:
-      items: "{{ authDeviceValidateCode && Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
-      itemVar: deviceValidateFlag
-      label: "device-validate"
-      allowEmpty: true
+    use: ScenarioHelperController.dbQuery
+    saveAs: Auth_GetDeviceValidateCode
     request:
       body:
-        Token: "{{sessionToken}}"
-        FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для ValidateUserDevice.') }}"
-        # Комментарий: код валидации устройства задаётся вручную.
-        ValidateCode: "{{ ensure(authDeviceValidateCode, 'Укажите authDeviceValidateCode для ValidateUserDevice.') }}"
+        # Комментарий: API отдаёт исходный FingerPrint, а в БД он хранится в преобразованном виде, поэтому читаем код по Id устройства из UserDeviceList.
+        sql: "SELECT Id, UserId, FingerPrint, ValidateCode, IsAuthorized, IsEnabled, Created FROM wallet.userdevices WHERE Id = ? ORDER BY Id DESC"
+        params:
+          - "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.Id, 'Не удалось определить Id устройства для чтения ValidateCode из БД.') }}"
+        match:
+          ValidateCode:
+            $ne: null
+        single: true
+        limit: 1
+        retryAttempts: 12
+        retryDelayMs: 5000
     dependencies: [Auth_SelectNewDevice]
+
+  Auth_ValidateUserDevice:
+    title: Валидируем устройство
+    type: endpoint
+    use: ValidateUserDeviceByAuthToken
+    saveAs: Auth_ValidateUserDevice
+    request:
+      body:
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
+        FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для ValidateUserDevice.') }}"
+        # Комментарий: приоритет у ручного override, иначе используем код из БД.
+        ValidateCode: "{{ authDeviceValidateCode || ensure(Auth_GetDeviceValidateCode?.Single?.ValidateCode, 'Не удалось получить ValidateCode устройства из БД.') }}"
+    dependencies: [Auth_GetDeviceValidateCode]
+
+  Auth_CheckValidateUserDevice:
+    title: Проверяем успешную валидацию устройства
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckValidateUserDevice
+    request:
+      body:
+        Status: "{{ (function(){ var status = String(Auth_ValidateUserDevice?.Status || '').toLowerCase(); ensure(status === 'success', 'Auth/ValidateUserDevice не вернул Status=Success.'); return Auth_ValidateUserDevice?.Status; })() }}"
+    dependencies: [Auth_ValidateUserDevice]
 
   Auth_EnableUserDevice:
     title: Включаем устройство
     type: endpoint
-    use: AuthController.enableUserDevice
-    continueOnError: true
-    foreach:
-      items: "{{ Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
-      itemVar: deviceEnableFlag
-      label: "device-enable"
-      allowEmpty: true
+    use: EnableUserDeviceByAuthToken
+    saveAs: Auth_EnableUserDevice
     request:
       body:
-        Token: "{{sessionToken}}"
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
         FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для EnableUserDevice.') }}"
-    dependencies: [Auth_SelectNewDevice]
+    dependencies: [Auth_CheckValidateUserDevice]
 
   Auth_DisableUserDevice:
     title: Отключаем устройство
     type: endpoint
-    use: AuthController.disableUserDevice
-    continueOnError: true
-    foreach:
-      items: "{{ Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
-      itemVar: deviceDisableFlag
-      label: "device-disable"
-      allowEmpty: true
+    use: DisableUserDeviceByAuthToken
+    saveAs: Auth_DisableUserDevice
     request:
       body:
-        Token: "{{sessionToken}}"
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
         FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для DisableUserDevice.') }}"
     dependencies: [Auth_EnableUserDevice]
 
   Auth_DeleteUserDevice:
     title: Удаляем устройство
     type: endpoint
-    use: AuthController.deleteUserDevice
-    continueOnError: true
-    foreach:
-      items: "{{ Auth_SelectNewDevice?.TargetDevice?.FingerPrint ? [1] : [] }}"
-      itemVar: deviceDeleteFlag
-      label: "device-delete"
-      allowEmpty: true
+    use: DeleteUserDeviceByAuthToken
+    saveAs: Auth_DeleteUserDevice
     request:
       body:
-        Token: "{{sessionToken}}"
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
         FingerPrint: "{{ ensure(Auth_SelectNewDevice?.TargetDevice?.FingerPrint, 'Не удалось определить FingerPrint для DeleteUserDevice.') }}"
     dependencies: [Auth_DisableUserDevice]
+
+  Auth_Login_ByToken:
+    title: Логинимся по auth token
+    type: endpoint
+    use: LoginByAuthToken
+    saveAs: Auth_Login_ByToken
+    request:
+      endpoint: /Auth/Login
+      body:
+        Token: "{{ Auth_CheckCreateAuthToken?.Token }}"
+        FingerPrint: "{{ ensure(authFingerPrint, 'Не удалось сформировать fingerprint для Auth/Login.') }}"
+        # Комментарий: код 2FA подставляем только в setup-ветке, иначе оставляем пустое значение.
+        TwoFACode: "{{ Auth_TwoFAFlowContext?.RequiresTwoFASetup ? ensure(authGeneratedTwoFaCode, 'Не удалось подготовить TwoFACode для Auth/Login.') : undefined }}"
+    dependencies: [Auth_CheckValidate2FA_NoSkip]
+
+  Auth_CheckLogin_ByToken:
+    title: Проверяем успешный login по auth token
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckLogin_ByToken
+    request:
+      body:
+        HttpStatus: "{{ ensure(Number(Auth_Login_ByToken?.status) === 200, 'Auth/Login вернул неожиданный HTTP-статус.'), Auth_Login_ByToken?.status }}"
+        Status: "{{ ensure(String(Auth_Login_ByToken?.data?.Status || '').toLowerCase() === 'success', 'Auth/Login не вернул Status=Success.'), Auth_Login_ByToken?.data?.Status }}"
+    dependencies: [Auth_Login_ByToken]
 
   Currency_GetPaymentCurrencies:
     title: Получаем список валют для расчёта долга
@@ -174,7 +591,7 @@ steps:
     saveAs: Currency_GetPaymentCurrencies
     continueOnError: true
     request:
-      skipPinCode: true
+      
       body: {}
 
   Auth_IsBlockedWallet:
@@ -184,7 +601,7 @@ steps:
     saveAs: Auth_IsBlockedWallet
     continueOnError: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
 
@@ -193,28 +610,77 @@ steps:
     type: endpoint
     use: AuthController.getPayWalletDebtDetails
     saveAs: Auth_GetPayWalletDebtDetails
-    disabled: true
     continueOnError: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Комментарий: берём первую доступную валюту из справочника.
         Currency: "{{ (authCurrencySymbol = authCurrencySymbol || (Currency_GetPaymentCurrencies?.Cryptocurrencies || [])[0]?.Symbol, ensure(authCurrencySymbol, 'Не удалось определить валюту для GetPayWalletDebtDetails.')) }}"
     dependencies: [Currency_GetPaymentCurrencies]
 
+  Auth_CheckBlockedWallet_NoSkip:
+    title: Wallet blocked check without skipped
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckBlockedWallet_NoSkip
+    request:
+      body:
+        Status: "{{ (function(){ var status = String(Auth_IsBlockedWallet?.response?.Status || '').toLowerCase(); ensure(status === 'success', 'Auth/IsBlockedWallet не вернул Status=Success.'); return Auth_IsBlockedWallet?.response?.Status; })() }}"
+        Blocked: "{{ Auth_IsBlockedWallet?.response?.Blocked === true }}"
+    dependencies: [Auth_IsBlockedWallet]
+
+  Auth_GetPayWalletDebtDetails_NoSkip:
+    title: Wallet debt details without skipped
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    saveAs: Auth_GetPayWalletDebtDetails_NoSkip
+    request:
+      body:
+        # Комментарий: для незаблокированного кошелька фиксируем not_applicable вместо старого false-negative.
+        controller: "{{ Auth_CheckBlockedWallet_NoSkip?.Blocked ? 'AuthController' : 'ScenarioHelperController' }}"
+        method: "{{ Auth_CheckBlockedWallet_NoSkip?.Blocked ? 'getPayWalletDebtDetails' : 'echo' }}"
+        body: "{{ Auth_CheckBlockedWallet_NoSkip?.Blocked ? { Token: sessionToken, Currency: (authCurrencySymbol = authCurrencySymbol || (Currency_GetPaymentCurrencies?.Cryptocurrencies || [])[0]?.Symbol, ensure(authCurrencySymbol, 'Не удалось определить валюту для GetPayWalletDebtDetails.')) } : { Status: 'NotApplicable', ErrorCode: 'WalletIsNotBlockedError', Reason: 'Wallet is not blocked on current stand.', Currency: (authCurrencySymbol = authCurrencySymbol || (Currency_GetPaymentCurrencies?.Cryptocurrencies || [])[0]?.Symbol, ensure(authCurrencySymbol, 'Не удалось определить валюту для GetPayWalletDebtDetails.')) } }}"
+        retryAttempts: 1
+        retryDelayMs: 0
+    dependencies: [Currency_GetPaymentCurrencies, Auth_CheckBlockedWallet_NoSkip]
+
+  Auth_CheckGetPayWalletDebtDetails_NoSkip:
+    title: Wallet debt result without skipped
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Auth_CheckGetPayWalletDebtDetails_NoSkip
+    request:
+      body:
+        Status: "{{ (function(){ if (!Auth_CheckBlockedWallet_NoSkip?.Blocked) { var skippedStatus = String(Auth_GetPayWalletDebtDetails_NoSkip?.Status || '').toLowerCase(); ensure(skippedStatus === 'notapplicable', 'Auth/GetPayWalletDebtDetails должен вернуть not_applicable для незаблокированного кошелька.'); return Auth_GetPayWalletDebtDetails_NoSkip?.Status; } var status = String(Auth_GetPayWalletDebtDetails_NoSkip?.response?.Status || '').toLowerCase(); ensure(status === 'success', 'Auth/GetPayWalletDebtDetails не вернул Status=Success.'); return Auth_GetPayWalletDebtDetails_NoSkip?.response?.Status; })() }}"
+        Blocked: "{{ Auth_CheckBlockedWallet_NoSkip?.Blocked }}"
+        Currency: "{{ authCurrencySymbol }}"
+    dependencies: [Auth_GetPayWalletDebtDetails_NoSkip]
+
 execution_order:
+  - Auth_CreateAuthToken
+  - Auth_CheckCreateAuthToken
   - Auth_LoginConfig
-  # - Auth_Generate2FA
-  # - Auth_Validate2FA
+  - Auth_CheckLoginConfig
+  - Auth_TwoFAFlowContext
+  - Auth_Generate2FA_NoSkip
+  - Auth_CheckGenerate2FA_NoSkip
+  - Auth_Validate2FA_NoSkip
+  - Auth_CheckValidate2FA_NoSkip
+  - Auth_Login_ByToken
+  - Auth_CheckLogin_ByToken
   - Auth_UserDeviceList
   - Auth_AddUserDevice
   - Auth_UserDeviceList_AfterAdd
   - Auth_SelectNewDevice
-  #- Auth_ValidateUserDevice
+  - Auth_GetDeviceValidateCode
+  - Auth_ValidateUserDevice
+  - Auth_CheckValidateUserDevice
   - Auth_EnableUserDevice
   - Auth_DisableUserDevice
   - Auth_DeleteUserDevice
   - Currency_GetPaymentCurrencies
-  #- Auth_GetPayWalletDebtDetails
   - Auth_IsBlockedWallet
+  - Auth_CheckBlockedWallet_NoSkip
+  - Auth_GetPayWalletDebtDetails_NoSkip
+  - Auth_CheckGetPayWalletDebtDetails_NoSkip

@@ -11,7 +11,7 @@ steps:
     use: CurrencyController.get
     saveAs: Currency_GetList
     request:
-      skipPinCode: true
+      
       body:
   Currency_GetBlockchains:
     title: Получаем справочник блокчейнов
@@ -19,7 +19,7 @@ steps:
     use: CurrencyController.getBlockchains
     saveAs: Currency_GetBlockchains
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Currency_GetList]
 
@@ -29,7 +29,7 @@ steps:
     use: CurrencyController.getAvailableCommissions
     saveAs: Currency_GetAvailableCommissions
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_GetList]
@@ -40,7 +40,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Currency_GetAvailableCommissions]
 
@@ -50,7 +50,7 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currencies: "{{ (currencySymbolsList = (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).map(c => c?.Symbol).filter(symbol => !!symbol), ensure(currencySymbolsList?.length, 'Не удалось собрать перечень символов для запросов комиссий'), currencySymbolsList.slice(0, 5)) }}"
@@ -62,7 +62,7 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Currency_GetCommissionsSettings]
 

@@ -16,7 +16,7 @@ steps:
     use: CountryController.getAll
     saveAs: Country_GetAll
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
 
@@ -26,12 +26,32 @@ steps:
     type: endpoint
     use: CountryController.update
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Комментарий: обновляем только выбранные страны, чтобы не зацепить "blocked by default".
         Countries: "{{ (() => { const list = Country_GetAll?.Countries || []; ensure(list.length, 'Не получили список стран для Country.Update.'); const rawIds = Array.isArray(countryToggleId) ? countryToggleId : String(countryToggleId).split(',').map(x => x.trim()).filter(Boolean).map(Number); const ids = rawIds.filter(n => Number.isFinite(n)); ensure(ids.length, 'Не заданы корректные ID для обновления.'); const targets = list.filter(c => ids.includes(c.Id)); ensure(targets.length === ids.length, 'Не нашли все страны для обновления. Ожидаемые ID: ' + ids.join(', ')); const original = targets.map(c => ({ Id: c.Id, IsBlocked: c.IsBlocked })); countryOriginalCountries = original; const updated = targets.map(c => ({ Id: c.Id, IsBlocked: !c.IsBlocked })); countryUpdateBatch = updated; return updated; })() }}"
     dependencies: [Country_GetAll]
+
+  Country_GetAll_AfterToggle:
+    title: Country.GetAll after toggle
+    type: endpoint
+    use: CountryController.getAll
+    saveAs: Country_GetAll_AfterToggle
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Country_Update_Toggle]
+
+  Country_CheckAfterToggle:
+    title: Check toggled country states
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Country_CheckAfterToggle
+    request:
+      body:
+        CheckedCount: "{{ (function(){ var list = Country_GetAll_AfterToggle?.Countries || []; var expected = countryUpdateBatch || []; ensure(expected.length > 0, 'No countries prepared for toggle check.'); for (var i = 0; i < expected.length; i += 1) { var item = expected[i] || {}; var found = list.find(function(country){ return Number(country?.Id) === Number(item?.Id); }); ensure(found, 'Country not found after toggle: ' + item.Id); ensure(Boolean(found.IsBlocked) === Boolean(item.IsBlocked), 'Unexpected IsBlocked after toggle for country ' + item.Id); } return expected.length; })() }}"
+    dependencies: [Country_GetAll_AfterToggle]
 
   # Шаг 3: возвращаем страны в исходное состояние.
   Country_Update_Restore:
@@ -39,14 +59,38 @@ steps:
     type: endpoint
     use: CountryController.update
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Комментарий: отправляем сохранённые исходные флаги IsBlocked.
         Countries: "{{ (() => { const original = countryOriginalCountries || []; ensure(original.length, 'Не сохранили исходный список стран для восстановления.'); return original; })() }}"
-    dependencies: [Country_Update_Toggle]
+    dependencies: [Country_CheckAfterToggle]
+
+  Country_GetAll_AfterRestore:
+    title: Country.GetAll after restore
+    type: endpoint
+    use: CountryController.getAll
+    saveAs: Country_GetAll_AfterRestore
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Country_Update_Restore]
+
+  Country_CheckAfterRestore:
+    title: Check restored country states
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Country_CheckAfterRestore
+    request:
+      body:
+        CheckedCount: "{{ (function(){ var list = Country_GetAll_AfterRestore?.Countries || []; var expected = countryOriginalCountries || []; ensure(expected.length > 0, 'No countries prepared for restore check.'); for (var i = 0; i < expected.length; i += 1) { var item = expected[i] || {}; var found = list.find(function(country){ return Number(country?.Id) === Number(item?.Id); }); ensure(found, 'Country not found after restore: ' + item.Id); ensure(Boolean(found.IsBlocked) === Boolean(item.IsBlocked), 'Unexpected IsBlocked after restore for country ' + item.Id); } return expected.length; })() }}"
+    dependencies: [Country_GetAll_AfterRestore]
 
 execution_order:
   - Country_GetAll
   - Country_Update_Toggle
+  - Country_GetAll_AfterToggle
+  - Country_CheckAfterToggle
   - Country_Update_Restore
+  - Country_GetAll_AfterRestore
+  - Country_CheckAfterRestore

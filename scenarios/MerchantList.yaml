@@ -4,6 +4,14 @@ UserType: user1  # Запуск от user1
 variables:
   merchantForcedId: null        # Зафиксируй Id, если нужен конкретный мерчант
   merchantFilter: null          # Пример фильтра: { IsArchive: false, IsProxy: false } или { label: { $in: ["for exchange","WallfromFile"] } }
+  merchantSelectedId: null      # Сохраняем Id выбранного мерчанта, чтобы сверить запрос и ответ.
+  merchantSelectedMerchant: null
+  merchantListUnexpectedRootKeys: null
+  merchantListInvalidItems: null
+  merchantGetUnexpectedRootKeys: null
+  merchantGetUnexpectedMerchantKeys: null
+  merchantGetContractIssues: null
+  merchantCommonFieldMismatches: null
 
 steps:
   # 0. Получение списка мерчантов
@@ -13,12 +21,32 @@ steps:
     use: MerchantController.list
     saveAs: Merchants_listMerchants
     request:
-      skipPinCode: true
-      endpoint: /MerchantList
+      endpoint: /Merchant/List
       body:
         IsArchive: false
         Token: "{{sessionToken}}"
     dependencies: []
+
+  Merchants_ValidateListResponse:
+    title: Проверяем контракт Merchant List
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Merchants_ValidateListResponse
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ Merchants_listMerchants?.Status }}"
+        ErrorCode: "{{ Merchants_listMerchants?.ErrorCode }}"
+        ErrorMessage: "{{ Merchants_listMerchants?.ErrorMessage }}"
+        Error: "{{ Merchants_listMerchants?.Error }}"
+        MerchantsCount: "{{ Array.isArray(Merchants_listMerchants?.Merchants) ? Merchants_listMerchants.Merchants.length : 0 }}"
+        # Комментарий: проверяем корневой shape ответа списка и отсутствие лишних полей по Wallet.FrontApi.MerchantsList.
+        UnexpectedRootKeys: "{{ (function(){ var response = Merchants_listMerchants || {}; var allowedKeys = ['Merchants', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; merchantListUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return merchantListUnexpectedRootKeys; })() }}"
+        # Комментарий: валидируем элементы списка и сразу подтверждаем фильтр IsArchive=false для позитивного сценария.
+        InvalidMerchants: "{{ (function(){ var items = Array.isArray(Merchants_listMerchants?.Merchants) ? Merchants_listMerchants.Merchants : []; var allowedItemKeys = ['Id', 'Name', 'Label', 'Logo', 'IsArchive', 'IsProxy', 'IsFavorite', 'AmlAllow']; merchantListInvalidItems = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; var itemKeys = item && typeof item === 'object' ? Object.keys(item) : []; var extraKeys = itemKeys.filter(function(key){ return allowedItemKeys.indexOf(key) === -1; }); var idOk = item && typeof item.Id === 'number' && isFinite(item.Id) && Math.floor(item.Id) === item.Id; var nameOk = item && (item.Name === null || typeof item.Name === 'string'); var labelOk = item && (item.Label === null || typeof item.Label === 'string'); var logoOk = item && (item.Logo === null || typeof item.Logo === 'string'); var archiveOk = item && item.IsArchive === false; var proxyOk = item && typeof item.IsProxy === 'boolean'; var favoriteOk = item && typeof item.IsFavorite === 'boolean'; var amlOk = item && typeof item.AmlAllow === 'boolean'; if (!item || typeof item !== 'object' || extraKeys.length > 0 || !idOk || !nameOk || !labelOk || !logoOk || !archiveOk || !proxyOk || !favoriteOk || !amlOk) { merchantListInvalidItems.push({ Index: i, ExtraKeys: extraKeys, Id: item && item.Id !== undefined ? item.Id : null, Name: item && Object.prototype.hasOwnProperty.call(item, 'Name') ? item.Name : null, IsArchive: item && Object.prototype.hasOwnProperty.call(item, 'IsArchive') ? item.IsArchive : null, IsProxy: item && Object.prototype.hasOwnProperty.call(item, 'IsProxy') ? item.IsProxy : null, IsFavorite: item && Object.prototype.hasOwnProperty.call(item, 'IsFavorite') ? item.IsFavorite : null, AmlAllow: item && Object.prototype.hasOwnProperty.call(item, 'AmlAllow') ? item.AmlAllow : null }); } } return merchantListInvalidItems; })() }}"
+        Matched: "{{ Merchants_listMerchants?.Status === 'Success' && Merchants_listMerchants?.ErrorCode === null && Merchants_listMerchants?.ErrorMessage === null && Merchants_listMerchants?.Error === null && Array.isArray(Merchants_listMerchants?.Merchants) && Merchants_listMerchants.Merchants.length > 0 && Array.isArray(merchantListUnexpectedRootKeys) && merchantListUnexpectedRootKeys.length === 0 && Array.isArray(merchantListInvalidItems) && merchantListInvalidItems.length === 0 }}"
+    dependencies: [Merchants_listMerchants]
 
   # 1. Получение мерчантов по ID 
   Merchants_GetMerchant:
@@ -26,18 +54,40 @@ steps:
     type: endpoint
     use: MerchantController.getMerchant
     request:
-      skipPinCode: true
-      endpoint: /GetMerchant
+      endpoint: /Merchant/GetMerchant
       body:
         # Примеры:
         #   Конкретный Id:            merchantForcedId: 123
         #   Фильтр по полям:          merchantFilter: { IsArchive: false, IsProxy: false }
         #   Подстрока + массив:       merchantFilter: { Name: { $contains: "Test" }, label: { $in: ["for exchange","WallfromFile"] } }
-        #   По умолчанию — случайный Id из списка
-        Id: "{{ merchantForcedId || (merchantFilter ? findBy(Merchants_listMerchants?.Merchants || [], merchantFilter)?.Id : null) || pickRandom(Merchants_listMerchants?.Merchants || [])?.Id }}"
+        #   По умолчанию — случайный Id из списка; при merchantFilter отсутствие совпадения не маскируем fallback-ом.
+        Id: "{{ (function(){ var listResponse = Merchants_listMerchants; var merchants = Array.isArray(listResponse?.Merchants) ? listResponse.Merchants : []; ensure(Merchants_ValidateListResponse?.Matched === true, 'Контракт Merchant List не прошел валидацию.'); ensure(listResponse?.Status === 'Success', 'MerchantList вернул неуспешный статус.'); ensure(merchants.length > 0, 'MerchantList вернул пустой список мерчантов.'); if (merchantForcedId) { merchantSelectedId = merchantForcedId; merchantSelectedMerchant = merchants.find(function(item){ return item && item.Id === merchantSelectedId; }) || { Id: merchantSelectedId }; return merchantSelectedId; } if (merchantFilter) { merchantSelectedMerchant = findBy(merchants, merchantFilter) || null; merchantSelectedId = merchantSelectedMerchant?.Id; ensure(merchantSelectedId, 'Не найден мерчант по merchantFilter.'); return merchantSelectedId; } merchantSelectedMerchant = pickRandom(merchants) || null; merchantSelectedId = merchantSelectedMerchant?.Id; ensure(merchantSelectedId, 'Не удалось выбрать Id мерчанта из списка.'); return merchantSelectedId; })() }}"
         Token: "{{sessionToken}}"
-    dependencies: []
+    dependencies: [Merchants_ValidateListResponse]
+
+  Merchants_ValidateSelectedMerchant:
+    title: Проверяем выбранного мерчанта
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Merchants_ValidateSelectedMerchant
+    expect:
+      matched: true
+    request:
+      body:
+        # Комментарий: подтверждаем, что GetMerchant вернул нужного мерчанта и не нарушил контракт ответа.
+        SelectedId: "{{ ensure(merchantSelectedId, 'Не сохранили Id выбранного мерчанта.') }}"
+        ReturnedId: "{{ (function(){ var returnedId = ensure(Merchants_GetMerchant?.Merchant?.Id, 'Не получили Merchant.Id в ответе GetMerchant.'); ensure(Merchants_GetMerchant?.Status === 'Success', 'GetMerchant вернул неуспешный статус.'); ensure(returnedId === merchantSelectedId, 'Id мерчанта в ответе не совпал с выбранным из списка.'); return returnedId; })() }}"
+        UnexpectedRootKeys: "{{ (function(){ var response = Merchants_GetMerchant || {}; var allowedKeys = ['Merchant', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; merchantGetUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return merchantGetUnexpectedRootKeys; })() }}"
+        UnexpectedMerchantKeys: "{{ (function(){ var merchant = Merchants_GetMerchant?.Merchant || {}; var allowedKeys = ['Id', 'Name', 'Label', 'PublicKey', 'CallBackLink', 'IsReusableMode', 'PublicWithdrawalAllowed', 'PublicWithdrawalIPs', 'IsReviewPublicApi', 'Created', 'Users', 'UsersId', 'CallBackToken', 'IsArchive', 'IsFavorite', 'Logo', 'IsProxy', 'AmlAllow']; merchantGetUnexpectedMerchantKeys = Object.keys(merchant).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return merchantGetUnexpectedMerchantKeys; })() }}"
+        # Комментарий: валидируем типы полей MerchantResponseData без отказа от случайного выбора мерчанта.
+        ContractIssues: "{{ (function(){ var merchant = ensure(Merchants_GetMerchant?.Merchant, 'Не получили Merchant в ответе GetMerchant.'); var intArrayOk = function(values){ if (values === null || values === undefined) return true; if (!Array.isArray(values)) return false; for (var i = 0; i < values.length; i += 1) { var value = values[i]; if (!(typeof value === 'number' && isFinite(value) && Math.floor(value) === value)) return false; } return true; }; merchantGetContractIssues = []; if (!(typeof merchant.Id === 'number' && isFinite(merchant.Id) && Math.floor(merchant.Id) === merchant.Id)) merchantGetContractIssues.push('Id'); if (!(merchant.Name === null || typeof merchant.Name === 'string')) merchantGetContractIssues.push('Name'); if (!(merchant.Label === null || typeof merchant.Label === 'string')) merchantGetContractIssues.push('Label'); if (!(merchant.PublicKey === null || typeof merchant.PublicKey === 'string')) merchantGetContractIssues.push('PublicKey'); if (!(merchant.CallBackLink === null || typeof merchant.CallBackLink === 'string')) merchantGetContractIssues.push('CallBackLink'); if (typeof merchant.IsReusableMode !== 'boolean') merchantGetContractIssues.push('IsReusableMode'); if (typeof merchant.PublicWithdrawalAllowed !== 'boolean') merchantGetContractIssues.push('PublicWithdrawalAllowed'); if (!(merchant.PublicWithdrawalIPs === null || typeof merchant.PublicWithdrawalIPs === 'string')) merchantGetContractIssues.push('PublicWithdrawalIPs'); if (typeof merchant.IsReviewPublicApi !== 'boolean') merchantGetContractIssues.push('IsReviewPublicApi'); if (!(merchant.Created === null || typeof merchant.Created === 'string')) merchantGetContractIssues.push('Created'); if (!intArrayOk(merchant.Users)) merchantGetContractIssues.push('Users'); if (!intArrayOk(merchant.UsersId)) merchantGetContractIssues.push('UsersId'); if (!(merchant.CallBackToken === null || typeof merchant.CallBackToken === 'string')) merchantGetContractIssues.push('CallBackToken'); if (typeof merchant.IsArchive !== 'boolean') merchantGetContractIssues.push('IsArchive'); if (typeof merchant.IsFavorite !== 'boolean') merchantGetContractIssues.push('IsFavorite'); if (!(merchant.Logo === null || typeof merchant.Logo === 'string')) merchantGetContractIssues.push('Logo'); if (typeof merchant.IsProxy !== 'boolean') merchantGetContractIssues.push('IsProxy'); if (typeof merchant.AmlAllow !== 'boolean') merchantGetContractIssues.push('AmlAllow'); return merchantGetContractIssues; })() }}"
+        # Комментарий: сверяем общие поля list/get только для тех полей, которые реально были в выбранной записи списка.
+        CommonFieldMismatches: "{{ (function(){ var selected = merchantSelectedMerchant || {}; var returned = ensure(Merchants_GetMerchant?.Merchant, 'Не получили Merchant в ответе GetMerchant.'); var fields = ['Id', 'Name', 'Label', 'Logo', 'IsArchive', 'IsProxy', 'IsFavorite', 'AmlAllow']; merchantCommonFieldMismatches = []; for (var i = 0; i < fields.length; i += 1) { var field = fields[i]; if (!Object.prototype.hasOwnProperty.call(selected, field)) continue; if (selected[field] !== returned[field]) { if (field === 'Logo') { merchantCommonFieldMismatches.push({ Field: field, SelectedLength: selected[field] ? String(selected[field]).length : 0, ReturnedLength: returned[field] ? String(returned[field]).length : 0 }); } else { merchantCommonFieldMismatches.push({ Field: field, Selected: selected[field], Returned: returned[field] }); } } } return merchantCommonFieldMismatches; })() }}"
+        Matched: "{{ Merchants_GetMerchant?.Status === 'Success' && Merchants_GetMerchant?.ErrorCode === null && Merchants_GetMerchant?.ErrorMessage === null && Merchants_GetMerchant?.Error === null && merchantSelectedId === Merchants_GetMerchant?.Merchant?.Id && Array.isArray(merchantGetUnexpectedRootKeys) && merchantGetUnexpectedRootKeys.length === 0 && Array.isArray(merchantGetUnexpectedMerchantKeys) && merchantGetUnexpectedMerchantKeys.length === 0 && Array.isArray(merchantGetContractIssues) && merchantGetContractIssues.length === 0 && Array.isArray(merchantCommonFieldMismatches) && merchantCommonFieldMismatches.length === 0 }}"
+    dependencies: [Merchants_GetMerchant]
 
 execution_order:
   -  Merchants_listMerchants
+  -  Merchants_ValidateListResponse
   -  Merchants_GetMerchant
+  -  Merchants_ValidateSelectedMerchant

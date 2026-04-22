@@ -13,6 +13,21 @@ const CONTROLLERS_PATH = resolveFromRepo('controllers');
 let isControllerLoaded = false;
 let counter = 0; // ← порядковый номер энд-поинта
 
+function extractEndpointCallInfo(methodSource, fallbackAction) {
+  const source = String(methodSource || '');
+  // ???????????: meta.path ?????? ????????? ?? ???????? action ?? ???????????, ? ?? ?? ??? JS-??????.
+  const match = source.match(/(?:this|super)\.(postForm|post|get)\(\s*['"`]([^'"`]+)['"`]/);
+  if (!match) {
+    return { httpMethod: 'POST', action: fallbackAction };
+  }
+
+  const [, callType, action] = match;
+  return {
+    httpMethod: callType === 'get' ? 'GET' : 'POST',
+    action: action || fallbackAction,
+  };
+}
+
 /**
  * @typedef {Object} EndpointMeta
  * @property {string} name
@@ -113,17 +128,16 @@ export async function loadControllers() {
                 !methodName.startsWith('_')
               ) {
                 const methodString = method.toString();
-                let finalMethod = 'POST';
-
-                if (methodString.includes('this.get(')) finalMethod = 'GET';
-                else if (methodString.includes('this.post(')) finalMethod = 'POST';
-
+                const endpointCall = extractEndpointCallInfo(methodString, methodName);
+                const finalMethod = endpointCall.httpMethod;
+                const actionName = endpointCall.action;
+ 
                 /** @type {EndpointMeta} */
                 const meta = {
                   name: methodName,
                   domain: domainName,
                   method: finalMethod,
-                  path: `/api/v1/${domainName}/${methodName}`,
+                  path: `/api/v1/${domainName}/${actionName}`,
                   id: `${registryName}.${methodName}`,
                 };
 

@@ -1,24 +1,46 @@
 # Permission controller smoke coverage for all exposed endpoints.
 scenario: PermissionEndpoints
-variables: {}
+
+variables:
+  permissionGetAllUnexpectedRootKeys: null
+  permissionGetAllInvalidItems: null
+  adminSelfUnexpectedRootKeys: null
+  adminSelfInvalidPermissions: null
+  permissionGetUserUnexpectedRootKeys: null
+  permissionGetUserInvalidIds: null
+  permissionPresetsUnexpectedRootKeys: null
+  permissionPresetsInvalidItems: null
+  permissionPluginsUnexpectedRootKeys: null
+  permissionPluginsInvalidItems: null
+
 steps:
   # Step 1: list every available permission to verify read access.
   Permission_GetAll:
     title: Permission.GetAllPermissions (permissions list)
     type: endpoint
-    use: ScenarioHelperController.paginatedList
-    requireMatch: false
+    use: PermissionController.getAllPermissions
+    saveAs: Permission_GetAll
+    request:
+      endpoint: /Permission/GetAllPermissions
+      body:
+        Token: "{{sessionToken}}"
+
+  Permission_ValidateGetAll:
+    title: Проверяем контракт Permission.GetAllPermissions
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Permission_ValidateGetAll
+    expect:
+      matched: true
     request:
       body:
-        controller: "PermissionController"
-        method: "getAllPermissions"
-        listPath: "Permissions"
-        baseBody:
-          __skipPinCode: true
-          Token: "{{sessionToken}}"
-        pageField: null
-        countField: null
-        maxPages: 1
+        PermissionsCount: "{{ Array.isArray(Permission_GetAll?.Permissions) ? Permission_GetAll.Permissions.length : 0 }}"
+        # Комментарий: проверяем корневой shape ответа PermissionResponse и запрещаем лишние поля.
+        UnexpectedRootKeys: "{{ (function(){ var response = Permission_GetAll || {}; var allowedKeys = ['Permissions', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; permissionGetAllUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return permissionGetAllUnexpectedRootKeys; })() }}"
+        # Комментарий: Permissions в позитивном smoke должны быть непустым массивом PermissionInfoData.
+        InvalidPermissions: "{{ (function(){ var items = Array.isArray(Permission_GetAll?.Permissions) ? Permission_GetAll.Permissions : []; var allowedKeys = ['Id', 'Name']; permissionGetAllInvalidItems = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; var itemKeys = item && typeof item === 'object' ? Object.keys(item) : []; var extraKeys = itemKeys.filter(function(key){ return allowedKeys.indexOf(key) === -1; }); var idOk = item && typeof item.Id === 'number' && isFinite(item.Id) && Math.floor(item.Id) === item.Id; var nameOk = item && (item.Name === null || typeof item.Name === 'string'); if (!item || typeof item !== 'object' || extraKeys.length > 0 || !idOk || !nameOk) { permissionGetAllInvalidItems.push({ Index: i, ExtraKeys: extraKeys, Id: item && item.Id !== undefined ? item.Id : null, Name: item && Object.prototype.hasOwnProperty.call(item, 'Name') ? item.Name : null }); } } return permissionGetAllInvalidItems; })() }}"
+        Matched: "{{ Permission_GetAll?.Status === 'Success' && Permission_GetAll?.ErrorCode === null && Permission_GetAll?.ErrorMessage === null && Permission_GetAll?.Error === null && Array.isArray(Permission_GetAll?.Permissions) && Permission_GetAll.Permissions.length > 0 && Array.isArray(permissionGetAllUnexpectedRootKeys) && permissionGetAllUnexpectedRootKeys.length === 0 && Array.isArray(permissionGetAllInvalidItems) && permissionGetAllInvalidItems.length === 0 }}"
+    dependencies: [Permission_GetAll]
 
   # Step 2: fetch current user profile to obtain UserId for targeted calls.
   Admin_GetSelf:
@@ -27,61 +49,117 @@ steps:
     use: AdminController.getSelf
     saveAs: Admin_CurrentSelf
     request:
-      skipPinCode: true
-      endpoint: /Self
-      body: {}
+      endpoint: /Admin/Self
+      body:
+        Token: "{{sessionToken}}"
+
+  Admin_ValidateSelf:
+    title: Проверяем контракт Admin.GetSelf для UserId
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Admin_ValidateSelf
+    expect:
+      matched: true
+    request:
+      body:
+        UserId: "{{ Admin_CurrentSelf?.Data?.Id }}"
+        # Комментарий: проверяем только нужную для Permission.GetUserPermissions часть профиля.
+        UnexpectedRootKeys: "{{ (function(){ var response = Admin_CurrentSelf || {}; var allowedKeys = ['Data', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; adminSelfUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return adminSelfUnexpectedRootKeys; })() }}"
+        InvalidPermissions: "{{ (function(){ var items = Admin_CurrentSelf?.Data?.Permissions; adminSelfInvalidPermissions = []; if (items === undefined || items === null) return adminSelfInvalidPermissions; if (!Array.isArray(items)) { adminSelfInvalidPermissions = ['PermissionsNotArray']; return adminSelfInvalidPermissions; } for (var i = 0; i < items.length; i += 1) { var item = items[i]; var idOk = item && typeof item.Id === 'number' && isFinite(item.Id) && Math.floor(item.Id) === item.Id; var nameOk = item && (item.Name === null || typeof item.Name === 'string'); if (!item || typeof item !== 'object' || !idOk || !nameOk) adminSelfInvalidPermissions.push({ Index: i, Id: item && item.Id !== undefined ? item.Id : null, Name: item && Object.prototype.hasOwnProperty.call(item, 'Name') ? item.Name : null }); } return adminSelfInvalidPermissions; })() }}"
+        Matched: "{{ Admin_CurrentSelf?.Status === 'Success' && Admin_CurrentSelf?.ErrorCode === null && Admin_CurrentSelf?.ErrorMessage === null && Admin_CurrentSelf?.Error === null && Admin_CurrentSelf?.Data && typeof Admin_CurrentSelf.Data.Id === 'number' && isFinite(Admin_CurrentSelf.Data.Id) && Math.floor(Admin_CurrentSelf.Data.Id) === Admin_CurrentSelf.Data.Id && Array.isArray(adminSelfUnexpectedRootKeys) && adminSelfUnexpectedRootKeys.length === 0 && Array.isArray(adminSelfInvalidPermissions) && adminSelfInvalidPermissions.length === 0 }}"
+    dependencies: [Admin_GetSelf]
 
   # Step 3: request permissions for the logged-in user.
   Permission_GetUser:
     title: Permission.GetUserPermissions
     type: endpoint
     use: PermissionController.getUserPermissions
+    saveAs: Permission_GetUser
     request:
-      skipPinCode: true
-      endpoint: /GetUserPermissions
+      endpoint: /Permission/GetUserPermissions
       body:
         UserId: "{{ ensure(Admin_CurrentSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
-    dependencies: [Admin_GetSelf]
+        Token: "{{sessionToken}}"
+    dependencies: [Admin_ValidateSelf]
+
+  Permission_ValidateGetUser:
+    title: Проверяем контракт Permission.GetUserPermissions
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Permission_ValidateGetUser
+    expect:
+      matched: true
+    request:
+      body:
+        PermissionsCount: "{{ Array.isArray(Permission_GetUser?.Permissions) ? Permission_GetUser.Permissions.length : 0 }}"
+        # Комментарий: пустой Permissions допустим, пока нет отдельного бизнес-инварианта о непустом списке.
+        UnexpectedRootKeys: "{{ (function(){ var response = Permission_GetUser || {}; var allowedKeys = ['Permissions', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; permissionGetUserUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return permissionGetUserUnexpectedRootKeys; })() }}"
+        InvalidPermissionIds: "{{ (function(){ var ids = Array.isArray(Permission_GetUser?.Permissions) ? Permission_GetUser.Permissions : []; permissionGetUserInvalidIds = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; if (!(typeof id === 'number' && isFinite(id) && Math.floor(id) === id)) permissionGetUserInvalidIds.push({ Index: i, Value: id }); } return permissionGetUserInvalidIds; })() }}"
+        Matched: "{{ Permission_GetUser?.Status === 'Success' && Permission_GetUser?.ErrorCode === null && Permission_GetUser?.ErrorMessage === null && Permission_GetUser?.Error === null && Array.isArray(Permission_GetUser?.Permissions) && Array.isArray(permissionGetUserUnexpectedRootKeys) && permissionGetUserUnexpectedRootKeys.length === 0 && Array.isArray(permissionGetUserInvalidIds) && permissionGetUserInvalidIds.length === 0 }}"
+    dependencies: [Permission_GetUser]
 
   # Step 4: enumerate permission presets that can be reused later.
   Permission_Presets:
     title: Permission.GetPermissionPresets
     type: endpoint
-    use: ScenarioHelperController.paginatedList
-    requireMatch: false
+    use: PermissionController.getPermissionPresets
+    saveAs: Permission_Presets
+    request:
+      endpoint: /Permission/GetPermissionPresets
+      body:
+        Token: "{{sessionToken}}"
+
+  Permission_ValidatePresets:
+    title: Проверяем контракт Permission.GetPermissionPresets
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Permission_ValidatePresets
+    expect:
+      matched: true
     request:
       body:
-        controller: "PermissionController"
-        method: "getPermissionPresets"
-        listPath: "PermissionPresets"
-        baseBody:
-          __skipPinCode: true
-          Token: "{{sessionToken}}"
-        pageField: null
-        countField: null
-        maxPages: 1
+        PermissionPresetsCount: "{{ Array.isArray(Permission_Presets?.PermissionPresets) ? Permission_Presets.PermissionPresets.length : 0 }}"
+        # Комментарий: пресеты в позитивном smoke должны быть непустым массивом PermissionPresetInfoData.
+        UnexpectedRootKeys: "{{ (function(){ var response = Permission_Presets || {}; var allowedKeys = ['PermissionPresets', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; permissionPresetsUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return permissionPresetsUnexpectedRootKeys; })() }}"
+        InvalidPresets: "{{ (function(){ var items = Array.isArray(Permission_Presets?.PermissionPresets) ? Permission_Presets.PermissionPresets : []; var allowedKeys = ['Id', 'Name', 'Permissions']; permissionPresetsInvalidItems = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; var itemKeys = item && typeof item === 'object' ? Object.keys(item) : []; var extraKeys = itemKeys.filter(function(key){ return allowedKeys.indexOf(key) === -1; }); var idOk = item && typeof item.Id === 'number' && isFinite(item.Id) && Math.floor(item.Id) === item.Id; var nameOk = item && (item.Name === null || typeof item.Name === 'string'); var permissionsOk = item && (item.Permissions === null || Array.isArray(item.Permissions)); if (permissionsOk && Array.isArray(item.Permissions)) { for (var j = 0; j < item.Permissions.length; j += 1) { var permissionId = item.Permissions[j]; if (!(typeof permissionId === 'number' && isFinite(permissionId) && Math.floor(permissionId) === permissionId)) permissionsOk = false; } } if (!item || typeof item !== 'object' || extraKeys.length > 0 || !idOk || !nameOk || !permissionsOk) { permissionPresetsInvalidItems.push({ Index: i, ExtraKeys: extraKeys, Id: item && item.Id !== undefined ? item.Id : null, Name: item && Object.prototype.hasOwnProperty.call(item, 'Name') ? item.Name : null }); } } return permissionPresetsInvalidItems; })() }}"
+        Matched: "{{ Permission_Presets?.Status === 'Success' && Permission_Presets?.ErrorCode === null && Permission_Presets?.ErrorMessage === null && Permission_Presets?.Error === null && Array.isArray(Permission_Presets?.PermissionPresets) && Permission_Presets.PermissionPresets.length > 0 && Array.isArray(permissionPresetsUnexpectedRootKeys) && permissionPresetsUnexpectedRootKeys.length === 0 && Array.isArray(permissionPresetsInvalidItems) && permissionPresetsInvalidItems.length === 0 }}"
+    dependencies: [Permission_Presets]
 
   # Step 5: verify that available plugins map to permissions correctly.
   Permission_Plugins:
     title: Permission.GetAvailablePlugins
     type: endpoint
-    use: ScenarioHelperController.paginatedList
-    requireMatch: false
+    use: PermissionController.getAvailablePlugins
+    saveAs: Permission_Plugins
+    request:
+      endpoint: /Permission/GetAvailablePlugins
+      body:
+        Token: "{{sessionToken}}"
+
+  Permission_ValidatePlugins:
+    title: Проверяем контракт Permission.GetAvailablePlugins
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Permission_ValidatePlugins
+    expect:
+      matched: true
     request:
       body:
-        controller: "PermissionController"
-        method: "getAvailablePlugins"
-        listPath: "Plugins"
-        baseBody:
-          __skipPinCode: true
-          Token: "{{sessionToken}}"
-        pageField: null
-        countField: null
-        maxPages: 1
+        PluginsCount: "{{ Array.isArray(Permission_Plugins?.Plugins) ? Permission_Plugins.Plugins.length : 0 }}"
+        # Комментарий: пустой Plugins допустим; проверяем контракт массива и типы элементов, если они есть.
+        UnexpectedRootKeys: "{{ (function(){ var response = Permission_Plugins || {}; var allowedKeys = ['Plugins', 'Status', 'ErrorCode', 'ErrorMessage', 'Error']; permissionPluginsUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return permissionPluginsUnexpectedRootKeys; })() }}"
+        InvalidPlugins: "{{ (function(){ var items = Array.isArray(Permission_Plugins?.Plugins) ? Permission_Plugins.Plugins : []; var allowedKeys = ['PluginName', 'PermisssionId']; permissionPluginsInvalidItems = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; var itemKeys = item && typeof item === 'object' ? Object.keys(item) : []; var extraKeys = itemKeys.filter(function(key){ return allowedKeys.indexOf(key) === -1; }); var nameOk = item && (item.PluginName === null || typeof item.PluginName === 'string'); var permissionOk = item && typeof item.PermisssionId === 'number' && isFinite(item.PermisssionId) && Math.floor(item.PermisssionId) === item.PermisssionId; if (!item || typeof item !== 'object' || extraKeys.length > 0 || !nameOk || !permissionOk) { permissionPluginsInvalidItems.push({ Index: i, ExtraKeys: extraKeys, PluginName: item && Object.prototype.hasOwnProperty.call(item, 'PluginName') ? item.PluginName : null, PermisssionId: item && Object.prototype.hasOwnProperty.call(item, 'PermisssionId') ? item.PermisssionId : null }); } } return permissionPluginsInvalidItems; })() }}"
+        Matched: "{{ Permission_Plugins?.Status === 'Success' && Permission_Plugins?.ErrorCode === null && Permission_Plugins?.ErrorMessage === null && Permission_Plugins?.Error === null && Array.isArray(Permission_Plugins?.Plugins) && Array.isArray(permissionPluginsUnexpectedRootKeys) && permissionPluginsUnexpectedRootKeys.length === 0 && Array.isArray(permissionPluginsInvalidItems) && permissionPluginsInvalidItems.length === 0 }}"
+    dependencies: [Permission_Plugins]
 
 execution_order:
   - Permission_GetAll
+  - Permission_ValidateGetAll
   - Admin_GetSelf
+  - Admin_ValidateSelf
   - Permission_GetUser
+  - Permission_ValidateGetUser
   - Permission_Presets
+  - Permission_ValidatePresets
   - Permission_Plugins
+  - Permission_ValidatePlugins

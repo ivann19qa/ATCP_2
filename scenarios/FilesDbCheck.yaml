@@ -14,7 +14,7 @@ steps:
     use: FilesController.upload
     saveAs: Files_UploadTemp
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         File:
@@ -43,7 +43,7 @@ steps:
     use: FilesController.list
     saveAs: Files_ListUploaded
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         RequestedIds:

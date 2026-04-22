@@ -20,9 +20,17 @@ variables:
   # Префикс комментария для идентификации сценария в транзакциях.
   manualCommentPrefix: "Withdrawal manual lifecycle"
   manualComment: null
+  manualCommentUid: null
   manualCommissionType: null
   manualWithdrawalStrategyId: null
   manualPrepareId: null
+  manualInProcessStatuses: [1, 4, 5, 7, 8, 9]
+  manualInProcessRetryAttempts: 5
+  manualInProcessRetryDelayMs: 5000
+  manualTransactionLookupRetryAttempts: 60
+  manualTransactionLookupRetryDelayMs: 5000
+  manualTxIdRetryAttempts: 180
+  manualTxIdRetryDelayMs: 5000
   manualCompletionRetryAttempts: 20
   manualCompletionRetryDelayMs: 60000
   manualRequireFinalStatus: true
@@ -34,7 +42,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+
       body:
   Merchant_GetList:
     title: Получаем список мерчантов (GUI)
@@ -42,7 +50,7 @@ steps:
     use: MerchantController.get
     saveAs: Merchant_GetList
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -58,7 +66,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -82,7 +90,7 @@ steps:
         method: "getUnspentAddresses"
         listPath: "UnspentAddresses"
         baseBody:
-          __skipPinCode: true
+
           Token: "{{sessionToken}}"
           # Комментарий: используем всех активных мерчантов, чтобы не зависеть от одного кошелька.
           MerchantIds: "{{ (manualMerchantIds = manualMerchantIds || (function(){ var list = Merchant_ListWallets?.Merchants || []; var ids = []; var i = 0; for (; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), ensure(manualMerchantIds && manualMerchantIds.length, 'Не удалось собрать список мерчантов.'), manualMerchantIds) }}"
@@ -127,7 +135,7 @@ steps:
     use: MerchantController.getMerchant
     saveAs: Merchant_GetSelected
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
         Id: "{{ (ensure(manualMerchantId = manualMerchantId || preferredMerchantId, 'Не удалось выбрать мерчанта для ручного вывода.'), manualCurrencyId = manualCurrencyId || (function(){ var list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; var i = 0; for (; i < list.length; i += 1) { var c = list[i]; if (c && c.Symbol === manualCurrencySymbol) return c.Id; } return null; })(), ensure(manualCurrencyId, 'Не удалось определить CurrencyId.'), manualMerchantId) }}"
@@ -139,7 +147,7 @@ steps:
     use: AddressController.addressesView
     saveAs: Address_AddressesView
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
         MerchantIds:
@@ -165,7 +173,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+
           Token: "{{sessionToken}}"
           MerchantIds:
             - "{{ manualMerchantId }}"
@@ -197,7 +205,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+
           Token: "{{sessionToken}}"
           MerchantIds: "{{ manualMerchantIds }}"
           CurrencyIds:
@@ -227,7 +235,7 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes
     request:
-      skipPinCode: true
+
       body:
     dependencies: [Address_SelectDestination]
 
@@ -247,7 +255,7 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
         Currencies:
@@ -260,7 +268,7 @@ steps:
     use: WithdrawalController.getStrategies
     saveAs: Withdrawal_GetStrategies
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_GetCommissionsSettings]
@@ -271,7 +279,7 @@ steps:
     use: WithdrawalController.calculate
     saveAs: Withdrawal_Calculate
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
         WithdrawalStrategy: "{{ (manualWithdrawalStrategyId = manualWithdrawalStrategyId || Withdrawal_GetStrategies?.DefaultStrategyId || 1, manualWithdrawalStrategyId) }}"
@@ -292,7 +300,7 @@ steps:
     use: WithdrawalController.prepare
     saveAs: Withdrawal_Prepare
     request:
-      skipPinCode: true
+
       body:
         Token: "{{sessionToken}}"
         # Выбираем доступный тип комиссии по настройкам валюты.
@@ -308,7 +316,7 @@ steps:
         RiskLevels: [0, 4, 1, 2, 3]
         Amount: "{{ manualAmount }}"
         # Комментарий: добавляем метку сценария для поиска созданной транзакции.
-        Comment: "{{ (manualComment = manualComment || (function(){ var now = new Date(); var stamp = now.toISOString(); var prefix = manualCommentPrefix || 'Withdrawal manual lifecycle'; var safetyLevel = Number(manualSafetyLevel ?? 1); if (!isFinite(safetyLevel) || safetyLevel <= 0) safetyLevel = 1; var strategyId = manualWithdrawalStrategyId || 1; var comm = manualCommissionType; if (comm === null || comm === undefined || comm === '') { var list = Currency_GetCommissionsSettings?.CurrencyCommissions || []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry) continue; var symbol = entry.CurrencySymbol || entry.Symbol; if (symbol && symbol !== manualCurrencySymbol) continue; if (entry.IsDefault) { comm = entry.CommissionType; break; } } if (comm === null || comm === undefined || comm === '') { for (i = 0; i < list.length; i += 1) { var item = list[i]; if (!item) continue; var sym = item.CurrencySymbol || item.Symbol; if (sym && sym !== manualCurrencySymbol) continue; if (item.IsAvailable) { comm = item.CommissionType; break; } } } } var typeToLabel = { 1: 'Fast', 2: 'Medium', 3: 'Slow', 4: 'Gas', 5: 'Energy', 6: 'Blockchain', 7: 'ExternalGas' }; var commLabel = (typeof comm === 'number' && typeToLabel[comm]) ? typeToLabel[comm] : comm; if (commLabel === null || commLabel === undefined || commLabel === '') commLabel = 'n/a'; var raw = stamp + '|' + manualCurrencySymbol + '|' + safetyLevel + '|' + strategyId + '|' + commLabel + '|' + manualMerchantId; var hash = 0; for (i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); return '[' + prefix + ' | ' + manualCurrencySymbol + ' | Уровень безопасности ' + safetyLevel + ' | Комиссия ' + commLabel + ' | Стратегия ' + strategyId + ' | UID ' + uid + ' | TS ' + stamp + ']'; })()) }}"
+        Comment: "{{ (manualComment = manualComment || (function(){ var now = new Date(); var stamp = now.toISOString(); var prefix = manualCommentPrefix || 'Withdrawal manual lifecycle'; var safetyLevel = Number(manualSafetyLevel ?? 1); if (!isFinite(safetyLevel) || safetyLevel <= 0) safetyLevel = 1; var strategyId = manualWithdrawalStrategyId || 1; var comm = manualCommissionType; if (comm === null || comm === undefined || comm === '') { var list = Currency_GetCommissionsSettings?.CurrencyCommissions || []; var i = 0; for (; i < list.length; i += 1) { var entry = list[i]; if (!entry) continue; var symbol = entry.CurrencySymbol || entry.Symbol; if (symbol && symbol !== manualCurrencySymbol) continue; if (entry.IsDefault) { comm = entry.CommissionType; break; } } if (comm === null || comm === undefined || comm === '') { for (i = 0; i < list.length; i += 1) { var item = list[i]; if (!item) continue; var sym = item.CurrencySymbol || item.Symbol; if (sym && sym !== manualCurrencySymbol) continue; if (item.IsAvailable) { comm = item.CommissionType; break; } } } } var typeToLabel = { 1: 'Fast', 2: 'Medium', 3: 'Slow', 4: 'Gas', 5: 'Energy', 6: 'Blockchain', 7: 'ExternalGas' }; var commLabel = (typeof comm === 'number' && typeToLabel[comm]) ? typeToLabel[comm] : comm; if (commLabel === null || commLabel === undefined || commLabel === '') commLabel = 'n/a'; var raw = stamp + '|' + manualCurrencySymbol + '|' + safetyLevel + '|' + strategyId + '|' + commLabel + '|' + manualMerchantId; var hash = 0; for (i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); manualCommentUid = 'UID ' + uid; return '[' + prefix + ' | ' + manualCurrencySymbol + ' | Уровень безопасности ' + safetyLevel + ' | Комиссия ' + commLabel + ' | Стратегия ' + strategyId + ' | ' + manualCommentUid + ' | TS ' + stamp + ']'; })()) }}"
     dependencies: [Withdrawal_Calculate]
 
   Currency_GetQuotes_After:
@@ -317,7 +325,7 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes_After
     request:
-      skipPinCode: true
+
       body:
     dependencies: [Withdrawal_Prepare]
 
@@ -336,41 +344,130 @@ steps:
     dependencies: [Currency_GetQuotes_After]
 
   Transaction_InProcess:
-    title: Проверяем транзакцию в обработке со статусом WaitingConfirmation
+    title: Проверяем транзакцию в обработке по UID
     type: endpoint
     use: ScenarioHelperController.paginatedList
     saveAs: Transaction_InProcess
+    # Комментарий: in-process состояние может быть коротким, поэтому отсутствие match не должно ломать успешный вывод.
+    requireMatch: false
     request:
       body:
         controller: "TransactionController"
         method: "getTransactionsInProcess"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+
           Token: "{{sessionToken}}"
-          FromDate: "{{ new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() }}"
-          ToDate: "{{ new Date().toISOString() }}"
+          FromDate: null
+          ToDate: null
           Page: 1
-          Count: 20
+          Count: 50
+          # Комментарий: ищем только свежую транзакцию текущего запуска по UID из комментария.
+          Search: "{{ manualCommentUid }}"
           SortField: "Date"
           SortDirection: "DESC"
+          Filter: null
         match:
-          MerchantId: "{{ manualMerchantId }}"
           Cryptocurrency: "{{ manualCurrencySymbol }}"
-          DestinationAddress: "{{ manualDestinationAddress }}"
-          Status: 5
+          Status: "{{ manualInProcessStatuses }}"
+          Comment:
+            $contains: "{{ manualCommentUid }}"
         startPage: 1
-        pageSize: 20
+        pageSize: 50
         maxPages: 5
         stopWhenFound: true
-        retryAttempts: 5
-        retryDelayMs: 5000
-    expect:
-      matched: true
+        retryAttempts: "{{ manualInProcessRetryAttempts }}"
+        retryDelayMs: "{{ manualInProcessRetryDelayMs }}"
     dependencies: [Withdrawal_Confirm]
 
+  Transaction_FindByUid:
+    title: Находим транзакцию по UID-комментарию
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FindByUid
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          # Комментарий: UID исключает совпадение со старыми операциями на тот же адрес.
+          Search: "{{ manualCommentUid }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ manualCurrencySymbol }}"
+          Status:
+            $in: [1, 2, 3, 4, 5, 7, 8, 9]
+          Comment:
+            $contains: "{{ manualCommentUid }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ manualTransactionLookupRetryAttempts }}"
+        retryDelayMs: "{{ manualTransactionLookupRetryDelayMs }}"
+    expect:
+      matched: true
+    dependencies: [Transaction_InProcess]
+
+  Transaction_WaitForTxId:
+    title: Ожидаем TxId созданной транзакции
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_WaitForTxId
+    continueOnError: true
+    requireMatch: false
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ manualCommentUid }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        # Комментарий: привязываемся к Id, найденному по UID, и ждём заполненный TxId.
+        match: "{{ (function(){ var match = { Cryptocurrency: manualCurrencySymbol, Status: { $in: [1, 2, 3, 4, 5, 7, 8, 9] }, TxId: { $ne: null }, Comment: { $contains: manualCommentUid } }; var id = getByPath(Transaction_FindByUid, 'MatchedItem.Id'); if (id !== undefined && id !== null) match.Id = id; return match; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+        retryAttempts: "{{ manualTxIdRetryAttempts }}"
+        retryDelayMs: "{{ manualTxIdRetryDelayMs }}"
+    dependencies: [Transaction_FindByUid]
+
+  Transaction_TxId_Handoff:
+    title: Диагностируем выдачу TxId
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Transaction_TxId_Handoff
+    requireMatch: true
+    request:
+      body:
+        # Если TxId не появился, явно показываем, упала ли транзакция или это таймаут ожидания.
+        Matched: "{{ (function(){ var txId = getByPath(Transaction_WaitForTxId, 'MatchedItem.TxId') || getByPath(Transaction_FindByUid, 'MatchedItem.TxId'); if (txId) return true; var failed = getByPath(Transaction_WaitForTxId, 'MatchedItem') || getByPath(Transaction_WaitForTxId, 'Items.0') || getByPath(Transaction_FindByUid, 'MatchedItem') || {}; var status = Number(failed.Status); var reason = failed.FailReason || failed.ErrorMessage || failed.Error || 'нет текста ошибки'; if (isFinite(status) && status === 3) ensure(false, 'Транзакция завершилась ошибкой до выдачи TxId: ' + reason); ensure(false, 'Не дождались TxId для транзакции по UID ' + manualCommentUid + '.'); })() }}"
+        TxId: "{{ getByPath(Transaction_WaitForTxId, 'MatchedItem.TxId') || getByPath(Transaction_FindByUid, 'MatchedItem.TxId') || null }}"
+        Status: "{{ getByPath(Transaction_WaitForTxId, 'MatchedItem.Status') || getByPath(Transaction_WaitForTxId, 'Items.0.Status') || getByPath(Transaction_FindByUid, 'MatchedItem.Status') || null }}"
+        FailReason: "{{ getByPath(Transaction_WaitForTxId, 'MatchedItem.FailReason') || getByPath(Transaction_WaitForTxId, 'Items.0.FailReason') || getByPath(Transaction_FindByUid, 'MatchedItem.FailReason') || null }}"
+    dependencies: [Transaction_WaitForTxId]
+
   Transaction_FinalStatus:
-    title: Проверяем финальный статус транзакции (Completed/Failed)
+    title: Проверяем финальный статус транзакции Completed
     type: endpoint
     use: ScenarioHelperController.paginatedList
     saveAs: Transaction_FinalStatus
@@ -380,34 +477,27 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+
           Token: "{{sessionToken}}"
-          FromDate: "{{ new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() }}"
-          ToDate: "{{ new Date().toISOString() }}"
+          FromDate: null
+          ToDate: null
           Page: 1
-          Count: 20
+          Count: 50
+          # Комментарий: ищем именно транзакцию, найденную по UID, а не любую операцию на тот же адрес.
+          Search: "{{ getByPath(Transaction_TxId_Handoff, 'TxId') || null }}"
           SortField: "Date"
           SortDirection: "DESC"
-          Filters:
-            - Type: 3
-              Column: "Status"
-              Items: [2, 3]
-          Filter:
-            SpecName: "&"
-        match:
-          MerchantId: "{{ manualMerchantId }}"
-          Cryptocurrency: "{{ manualCurrencySymbol }}"
-          DestinationAddress: "{{ manualDestinationAddress }}"
-          Status:
-            $in: [2, 3]
+          Filter: null
+        # Комментарий: позитивный lifecycle должен завершиться Completed, статус Failed не считаем успешным.
+        match: "{{ (function(){ var txId = getByPath(Transaction_TxId_Handoff, 'TxId'); if (!txId) return { Id: -1 }; var match = { Cryptocurrency: manualCurrencySymbol, Status: 2, TxId: txId, Comment: { $contains: manualCommentUid } }; var id = getByPath(Transaction_FindByUid, 'MatchedItem.Id'); if (id !== undefined && id !== null) match.Id = id; return match; })() }}"
         startPage: 1
-        pageSize: 20
+        pageSize: 50
         maxPages: 5
         stopWhenFound: true
         retryAttempts: "{{ manualCompletionRetryAttempts }}"
         retryDelayMs: "{{ manualCompletionRetryDelayMs }}"
-    requireMatch: "{{ manualRequireFinalStatus }}"
-    dependencies: [Transaction_InProcess]
+    requireMatch: "{{ manualRequireFinalStatus && !!getByPath(Transaction_TxId_Handoff, 'TxId') }}"
+    dependencies: [Transaction_TxId_Handoff]
 
 execution_order:
   - Currency_GetPaymentCurrencies
@@ -428,4 +518,7 @@ execution_order:
   - Currency_GetQuotes_After
   - Withdrawal_Confirm
   - Transaction_InProcess
- # - Transaction_FinalStatus
+  - Transaction_FindByUid
+  - Transaction_WaitForTxId
+  - Transaction_TxId_Handoff
+  - Transaction_FinalStatus

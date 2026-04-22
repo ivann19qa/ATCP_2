@@ -26,7 +26,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
   Merchant_ListWallets:
     title: Получаем список активных мерчантов
@@ -34,7 +34,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -51,7 +51,7 @@ steps:
         method: "getAddresses"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 50
@@ -79,7 +79,7 @@ steps:
     use: WithdrawalController.getAutoWithdrawalMerchantBalance
     saveAs: Withdrawal_GetAutoWithdrawalMerchantBalance
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Инициализация ключевых переменных для авто-вывода.
@@ -93,7 +93,7 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currencies:
@@ -124,7 +124,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds: "{{ (function(){ var ids = autoMerchantIds || []; if (!Array.isArray(ids)) ids = []; var out = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; if (id === undefined || id === null) continue; if (String(id) !== String(autoMerchantId)) out.push(id); } ensure(out.length, 'No other merchants found for auto-withdrawal destination.'); return out; })() }}"
           CurrencyIds:
@@ -210,7 +210,7 @@ steps:
     use: WithdrawalController.getAutoWithdrawals
     saveAs: Withdrawal_GetAutoWithdrawals
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1

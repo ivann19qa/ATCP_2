@@ -11,6 +11,7 @@ import { getSettings } from '../tests/common/settings.js';
 import { sanitizeForReporting } from '../tests/common/reportSanitizer.js';
 import crypto from 'crypto';
 import { initSync } from '../lib/logger.js';
+import { getRequestFieldContract } from '../lib/common/swaggerContract.js';
 
 const IS_CATALOG_RUN = process.env.CATALOG_RUN === '1';
 
@@ -232,26 +233,50 @@ const initializedControllers = new Set();
 
 class BaseController {
     static CONTROLLER_NAME = '';
+    static CONTROLLER_ALIAS = '';
+    static API_MODE = 'session';
+    static API_SERVER_ENV_KEY = 'AUTH_SERVER';
+    static API_FALLBACK_SERVER_ENV_KEY = null;
+    static API_DEFAULT_PORT = '8646';
+    static API_FORCE_DEFAULT_PORT = false;
+    static SWAGGER_SOURCE = 'front';
 
     constructor() {
         if (!new.target.CONTROLLER_NAME) throw new Error(`Subclass ${new.target.name} must declare static property CONTROLLER_NAME.`);
+        const controllerClass = new.target;
         const env = loadEnv();
-        if (!env.PINCODE) throw new Error('PINCODE is not set in env.txt');
-        if (!env.AUTH_SERVER) throw new Error('AUTH_SERVER is not set in env.txt');
-        this.controllerName = new.target.CONTROLLER_NAME;
+        const serverEnvKey = controllerClass.API_SERVER_ENV_KEY || 'AUTH_SERVER';
+        const fallbackServerEnvKey =
+            controllerClass.API_FALLBACK_SERVER_ENV_KEY ??
+            (serverEnvKey === 'AUTH_SERVER' ? null : 'AUTH_SERVER');
+        if (!env[serverEnvKey] && !(fallbackServerEnvKey && env[fallbackServerEnvKey])) {
+            throw new Error(`${serverEnvKey} is not set in env.txt`);
+        }
+        this.controllerName = controllerClass.CONTROLLER_NAME;
+        this.controllerAlias = controllerClass.CONTROLLER_ALIAS || this.controllerName;
+        this.apiMode = controllerClass.API_MODE || 'session';
+        this.swaggerSource =
+            controllerClass.SWAGGER_SOURCE ||
+            (this.apiMode === 'public' ? 'public' : 'front');
         // *** ИЗМЕНЕНИЕ 1: УДАЛЕНА строка this._initialSession = loadStoredSession();
         this.env = env;
-        this.pinCode = env.PINCODE;
+        // ???????????: PinCode ?????? ?? ?????????? ?????????; ?? ????? ?????? ???? endpoint ????????? ??? ?? swagger.
+        this.pinCode = env.PINCODE ?? null;
         // *** ИЗМЕНЕНИЕ 2: Прямой вызов loadStoredSession() для userName
-        let userNameRaw = loadStoredSession()?.userName || 'unknown_user';
+        const userNameRaw = loadStoredSession()?.userName || 'unknown_user';
         this.userName = ['N_A', 'N/A'].includes(userNameRaw) ? 'unknown_user' : userNameRaw;
-        this.baseURL = getApiBaseUrlByController(this.controllerName, this.env);
-        this.artifactsPath = path.join(ARTIFACTS_ROOT_DIR, this.controllerName.toLowerCase());
+        this.baseURL = getApiBaseUrlByController(this.controllerName, this.env, {
+            serverEnvKey,
+            fallbackServerEnvKey,
+            defaultPort: controllerClass.API_DEFAULT_PORT || '8646',
+            forceDefaultPort: controllerClass.API_FORCE_DEFAULT_PORT === true,
+        });
+        this.artifactsPath = path.join(ARTIFACTS_ROOT_DIR, this.controllerAlias.toLowerCase());
         this.httpClient = createHttpClient({ baseURL: this.baseURL });
         this.createArtifactsDirectory();
-        if (!initializedControllers.has(this.controllerName)) {
-            console.debug(`[BaseController] Controller: ${this.controllerName}`);
-            initializedControllers.add(this.controllerName);
+        if (!initializedControllers.has(this.controllerAlias)) {
+            console.debug(`[BaseController] Controller: ${this.controllerAlias}`);
+            initializedControllers.add(this.controllerAlias);
         }
     }
 
@@ -276,14 +301,64 @@ class BaseController {
         try { fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8'); } catch {}
     }
 
-    _prepareAuthParams(data = {}, token = null, authOptions = {}) {
-        // *** ИЗМЕНЕНИЕ 3: Принудительная перезагрузка сессии (обход кэша) ***
-        const storedSession = loadStoredSession(true); 
-        const effectiveToken = token || storedSession?.sessionToken || storedSession?.authToken || null;
+    async _prepareAuthParams(data = {}, token = null, authOptions = {}) {
+        // *** ?????????????????? 3: ???????????????????????????? ???????????????????????? ???????????? (?????????? ????????) ***
+        const authMode = String(authOptions?.authMode || this.apiMode || 'session').trim().toLowerCase();
+        const swaggerSource =
+            authOptions?.swaggerSource ||
+            this.swaggerSource ||
+            (authMode === 'public' ? 'public' : 'front');
+        const storedSession = authMode === 'public' ? null : loadStoredSession(true);
+        const effectiveToken =
+            authMode === 'public'
+                ? null
+                : token || storedSession?.sessionToken || storedSession?.authToken || null;
         const finalData = { ...data };
         const skipPinCode = Boolean(authOptions?.skipPinCode);
+        const httpMethod = authOptions?.httpMethod || 'POST';
+        const endpointPath = authOptions?.endpointPath || '';
+        const pinContract = await getRequestFieldContract(endpointPath, 'PinCode', {
+            method: httpMethod,
+            swaggerSource,
+        });
+        const hasExplicitPinCode = Object.prototype.hasOwnProperty.call(finalData, 'PinCode');
+
         if (effectiveToken && !('Token' in finalData)) finalData.Token = effectiveToken;
-        if (this.pinCode && !skipPinCode && !('PinCode' in finalData)) finalData.PinCode = this.pinCode;
+
+        if (skipPinCode && hasExplicitPinCode) {
+            throw new Error(`PinCode ?????? ?????????? ?????? ? skipPinCode ??? ${String(httpMethod).toUpperCase()} ${pinContract.normalizedPath || endpointPath || this.controllerName}.`);
+        }
+
+        if (hasExplicitPinCode) {
+            if (!pinContract.knownPath) {
+                throw new Error(`Нельзя проверить поле PinCode: endpoint ${endpointPath || this.controllerName} отсутствует в Swagger contract.`);
+            }
+            if (!pinContract.fieldAllowed) {
+                throw new Error(`PinCode отсутствует в Swagger contract для ${String(httpMethod).toUpperCase()} ${pinContract.normalizedPath}.`);
+            }
+            return finalData;
+        }
+
+        if (skipPinCode) {
+            if (pinContract.knownPath && !pinContract.fieldAllowed) {
+                throw new Error(`skipPinCode нельзя использовать для ${String(httpMethod).toUpperCase()} ${pinContract.normalizedPath}: PinCode отсутствует в Swagger contract.`);
+            }
+            return finalData;
+        }
+
+        if (authMode === 'public') {
+            if (pinContract.fieldRequired) {
+                throw new Error(
+                    `PinCode обязателен по Swagger contract для ${String(httpMethod).toUpperCase()} ${pinContract.normalizedPath}, но в public-режиме его нужно передавать явно.`
+                );
+            }
+            return finalData;
+        }
+
+        if (pinContract.fieldAllowed && this.pinCode) finalData.PinCode = this.pinCode;
+        if (pinContract.fieldRequired && !this.pinCode) {
+            throw new Error(`PINCODE обязателен по Swagger contract для ${String(httpMethod).toUpperCase()} ${pinContract.normalizedPath}, но не задан в env.txt.`);
+        }
         return finalData;
     }
 
@@ -303,21 +378,21 @@ class BaseController {
                 registry.topSuiteCreated = true;
             }
         }
-        const controllerKey = this.controllerName;
+        const controllerKey = this.controllerAlias;
         if (!registry.controllers.has(controllerKey)) {
-            registry.controllers.set(controllerKey, { display: this.controllerName, endpoints: new Set() });
+            registry.controllers.set(controllerKey, { display: this.controllerAlias, endpoints: new Set() });
         }
         const entry = registry.controllers.get(controllerKey);
         const endpointsSet = entry.endpoints;
         if (!endpointsSet.has(cleanEndpoint)) {
             endpointsSet.add(cleanEndpoint);
             if (!IS_CATALOG_RUN) {
-                try { allure.label('feature', this.controllerName); } catch {}
+                try { allure.label('feature', this.controllerAlias); } catch {}
                 try { allure.label('endpoint', cleanEndpoint); } catch {}
                 if (httpMethod) try { allure.label('method', httpMethod); } catch {}
             }
         }
-        return { fullRoute: `${this.controllerName}/${cleanEndpoint}`, stepName: `${this.controllerName}.${cleanEndpoint}` };
+        return { fullRoute: `${this.controllerAlias}/${cleanEndpoint}`, stepName: `${this.controllerAlias}.${cleanEndpoint}` };
     }
 
   async _executeRequest(method, endpoint, dataOrParams, token, isPost) {
@@ -336,9 +411,17 @@ class BaseController {
       delete dataOrParams.__skipPinCode;
     }
     const start = performance.now();
+    const requestAuthMode = requestMeta?.authMode || this.apiMode;
+    const requestSwaggerSource = requestMeta?.swaggerSource || this.swaggerSource;
     const { fullRoute } = this._registerEndpoint(endpoint, method);
-    const finalDataOrParams = this._prepareAuthParams(dataOrParams, token, { skipPinCode });
     const finalEndpoint = this._buildEndpoint(endpoint);
+    const finalDataOrParams = await this._prepareAuthParams(dataOrParams, token, {
+      skipPinCode,
+      endpointPath: finalEndpoint,
+      httpMethod: method,
+      authMode: requestAuthMode,
+      swaggerSource: requestSwaggerSource,
+    });
     const headers = { 'Accept': 'application/json' };
     if (isPost) headers['Content-Type'] = 'application/json';
     const axiosOptions = { headers };
@@ -360,9 +443,9 @@ class BaseController {
             const errorMessage = isLogicalError ? response.data.ErrorMessage || JSON.stringify(response.data, null, 2) : null;
             updateStats(fullRoute, duration, isLogicalError);
 
-            console.debug(`[${this.controllerName}]: ${method} ${finalEndpoint} - Request:`, finalDataOrParams);
-            console.debug(`[${this.controllerName}]: ${method} ${finalEndpoint} - Response Status: ${response.status}`);
-        console.debug(`[${this.controllerName}]: ${method} ${finalEndpoint} - Response Data:`, response.data);
+            console.debug(`[${this.controllerAlias}]: ${method} ${finalEndpoint} - Request:`, finalDataOrParams);
+            console.debug(`[${this.controllerAlias}]: ${method} ${finalEndpoint} - Response Status: ${response.status}`);
+        console.debug(`[${this.controllerAlias}]: ${method} ${finalEndpoint} - Response Data:`, response.data);
 
         const responsePayload = response?.data?.response ?? response?.data;
         const sanitizedResponsePayload = sanitizeForReporting(responsePayload);
@@ -373,11 +456,11 @@ class BaseController {
             const respAtt = writeAttachmentSync('Response', sanitizedResponsePayload ?? responsePayload, 'application/json');
             const allureStatus = isLogicalError ? 'failed' : 'passed';
             writeTestResultSync({
-                name: `${this.controllerName}/${endpoint}`,
-                    fullName: `${this.controllerName}/${endpoint}`,
+                name: `${this.controllerAlias}/${endpoint}`,
+                    fullName: `${this.controllerAlias}/${endpoint}`,
                     status: allureStatus,
                     labels: [
-                        { name: 'controller', value: this.controllerName },
+                        { name: 'controller', value: this.controllerAlias },
                         ...(isLogicalError ? [{ name: 'type', value: 'logical_error' }] : [])
                     ],
                     attachments: [reqAtt, respAtt],
@@ -391,7 +474,11 @@ class BaseController {
 
         if (isLogicalError) {
             this.saveArtifact(`error_logical_${method.toLowerCase()}`, sanitizeForReporting(response.data), finalEndpoint.replace(/\//g, '_'));
-            throw new Error(`API Logical Error at ${finalEndpoint}: ${errorMessage}`);
+            const logicalError = new Error(`API Logical Error at ${finalEndpoint}: ${errorMessage}`);
+            logicalError.response = response;
+            logicalError.status = response?.status;
+            logicalError.data = response?.data;
+            throw logicalError;
         }
 
         this.saveArtifact(`request_${method.toLowerCase()}`, finalDataOrParams, finalEndpoint.replace(/\//g, '_'));
@@ -408,19 +495,23 @@ class BaseController {
             updateStats(fullRoute, duration, true);
             if (error?.response) {
                 const { status, statusText, data } = error.response;
-                console.error(`[${this.controllerName}]: ${method} ${finalEndpoint} - HTTP Error ${status}:`, data);
+                console.error(`[${this.controllerAlias}]: ${method} ${finalEndpoint} - HTTP Error ${status}:`, data);
             if (!IS_CATALOG_RUN) {
                 const respAtt = writeAttachmentSync('Error response', sanitizeForReporting(data || error.response), 'application/json');
                 writeTestResultSync({
-                    name: `${this.controllerName}/${endpoint}`,
-                        fullName: `${this.controllerName}/${endpoint}`,
+                    name: `${this.controllerAlias}/${endpoint}`,
+                        fullName: `${this.controllerAlias}/${endpoint}`,
                         status: 'failed',
-                        labels: [{ name: 'controller', value: this.controllerName }],
+                        labels: [{ name: 'controller', value: this.controllerAlias }],
                         attachments: [respAtt]
                     }, { error, startedAt: start, durationMs: duration });
                 }
             this.saveArtifact(`error_${status}_${method.toLowerCase()}`, sanitizeForReporting(data), finalEndpoint.replace(/\//g, '_'));
-                throw new Error(`Error ${method} ${finalEndpoint}: ${status} ${statusText}`);
+                const httpError = new Error(`Error ${method} ${finalEndpoint}: ${status} ${statusText}`);
+                httpError.response = error.response;
+                httpError.status = status;
+                httpError.data = data;
+                throw httpError;
             }
             throw error;
         }
@@ -443,10 +534,18 @@ class BaseController {
     }
 
     const start = performance.now();
+    const requestAuthMode = requestMeta?.authMode || this.apiMode;
+    const requestSwaggerSource = requestMeta?.swaggerSource || this.swaggerSource;
     const { fullRoute } = this._registerEndpoint(endpoint, 'POST');
-    const preparedPayload = this._prepareAuthParams(payload, token, { skipPinCode });
-    const { formData, sanitizedPayload } = buildFormDataPayload(preparedPayload);
     const finalEndpoint = this._buildEndpoint(endpoint);
+    const preparedPayload = await this._prepareAuthParams(payload, token, {
+      skipPinCode,
+      endpointPath: finalEndpoint,
+      httpMethod: 'POST',
+      authMode: requestAuthMode,
+      swaggerSource: requestSwaggerSource,
+    });
+    const { formData, sanitizedPayload } = buildFormDataPayload(preparedPayload);
     const headers = { ...formData.getHeaders(), Accept: 'application/json' };
     const axiosOptions = { headers };
     if (requestMeta?.responseType) {
@@ -481,11 +580,11 @@ class BaseController {
         const allureStatus = isLogicalError ? 'failed' : 'passed';
         writeTestResultSync(
           {
-            name: `${this.controllerName}/${endpoint}`,
-            fullName: `${this.controllerName}/${endpoint}`,
+            name: `${this.controllerAlias}/${endpoint}`,
+            fullName: `${this.controllerAlias}/${endpoint}`,
             status: allureStatus,
             labels: [
-              { name: 'controller', value: this.controllerName },
+              { name: 'controller', value: this.controllerAlias },
               ...(isLogicalError ? [{ name: 'type', value: 'logical_error' }] : []),
             ],
             attachments: [reqAtt, respAtt],
@@ -505,7 +604,11 @@ class BaseController {
           sanitizeForReporting(response.data),
           finalEndpoint.replace(/\//g, '_')
         );
-        throw new Error(`API Logical Error at ${finalEndpoint}: ${errorMessage}`);
+        const logicalError = new Error(`API Logical Error at ${finalEndpoint}: ${errorMessage}`);
+        logicalError.response = response;
+        logicalError.status = response?.status;
+        logicalError.data = response?.data;
+        throw logicalError;
       }
 
       this.saveArtifact(
@@ -529,7 +632,7 @@ class BaseController {
       updateStats(fullRoute, duration, true);
       if (error?.response) {
         const { status, statusText, data } = error.response;
-        console.error(`[${this.controllerName}]: POST ${finalEndpoint} - HTTP Error ${status}:`, data);
+        console.error(`[${this.controllerAlias}]: POST ${finalEndpoint} - HTTP Error ${status}:`, data);
         if (!IS_CATALOG_RUN) {
           const respAtt = writeAttachmentSync(
             'Error response',
@@ -538,10 +641,10 @@ class BaseController {
           );
           writeTestResultSync(
             {
-              name: `${this.controllerName}/${endpoint}`,
-              fullName: `${this.controllerName}/${endpoint}`,
+              name: `${this.controllerAlias}/${endpoint}`,
+              fullName: `${this.controllerAlias}/${endpoint}`,
               status: 'failed',
-              labels: [{ name: 'controller', value: this.controllerName }],
+              labels: [{ name: 'controller', value: this.controllerAlias }],
               attachments: [respAtt],
             },
             { error, startedAt: start, durationMs: duration }
@@ -552,7 +655,11 @@ class BaseController {
           sanitizeForReporting(data),
           finalEndpoint.replace(/\//g, '_')
         );
-        throw new Error(`Error POST ${finalEndpoint}: ${status} ${statusText}`);
+        const httpError = new Error(`Error POST ${finalEndpoint}: ${status} ${statusText}`);
+        httpError.response = error.response;
+        httpError.status = status;
+        httpError.data = data;
+        throw httpError;
       }
       throw error;
     }

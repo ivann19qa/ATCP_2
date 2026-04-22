@@ -1,0 +1,113 @@
+scenario: Public API Contract Smoke
+
+auth:
+  mode: public
+
+steps:
+  PublicApi_ValidateInputs:
+    title: Проверяем входные данные PublicApi
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_ValidateInputs
+    expect:
+      matched: true
+      matchedErrorMessage: "Не заданы PUBLIC_API_API_KEY и/или PUBLIC_API_TEST_ADDRESS либо значения оформлены неверно. Не используйте символы < > вокруг ключа и адреса."
+    request:
+      body:
+        ApiKeyProvided: "${env:PUBLIC_API_API_KEY}"
+        AddressProvided: "${env:PUBLIC_API_TEST_ADDRESS}"
+        ApiKeyHasAngleBrackets: "{{ '${env:PUBLIC_API_API_KEY}'.trim().startsWith('<') || '${env:PUBLIC_API_API_KEY}'.trim().endsWith('>') }}"
+        AddressHasAngleBrackets: "{{ '${env:PUBLIC_API_TEST_ADDRESS}'.trim().startsWith('<') || '${env:PUBLIC_API_TEST_ADDRESS}'.trim().endsWith('>') }}"
+        SessionToken: "{{ sessionToken }}"
+        Matched: "{{ typeof '${env:PUBLIC_API_API_KEY}' === 'string' && '${env:PUBLIC_API_API_KEY}'.trim().length > 0 && !'${env:PUBLIC_API_API_KEY}'.trim().startsWith('<') && !'${env:PUBLIC_API_API_KEY}'.trim().endsWith('>') && typeof '${env:PUBLIC_API_TEST_ADDRESS}' === 'string' && '${env:PUBLIC_API_TEST_ADDRESS}'.trim().length > 0 && !'${env:PUBLIC_API_TEST_ADDRESS}'.trim().startsWith('<') && !'${env:PUBLIC_API_TEST_ADDRESS}'.trim().endsWith('>') && sessionToken === '' }}"
+
+  PublicMerchant_Get:
+    title: PublicApi Merchant.Get
+    type: endpoint
+    use: PublicMerchantController.get
+    saveAs: PublicMerchant_Get
+    request:
+      body:
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicApi_ValidateInputs]
+
+  PublicMerchant_Validate:
+    title: Проверяем ответ Merchant.Get
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicMerchant_Validate
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicMerchant_Get?.Status }}"
+        MerchantId: "{{ PublicMerchant_Get?.Merchant?.Id }}"
+        PublicKey: "{{ PublicMerchant_Get?.Merchant?.PublicKey }}"
+        IsArchive: "{{ PublicMerchant_Get?.Merchant?.IsArchive }}"
+        Created: "{{ PublicMerchant_Get?.Merchant?.Created }}"
+        Matched: "{{ PublicMerchant_Get?.Status === 'Success' && PublicMerchant_Get?.ErrorCode === null && PublicMerchant_Get?.ErrorMessage === null && PublicMerchant_Get?.Error === null && typeof PublicMerchant_Get?.Merchant?.Id === 'number' && PublicMerchant_Get?.Merchant?.PublicKey === '${env:PUBLIC_API_API_KEY}' && typeof PublicMerchant_Get?.Merchant?.IsArchive === 'boolean' && typeof PublicMerchant_Get?.Merchant?.Created === 'string' }}"
+    dependencies: [PublicMerchant_Get]
+
+  PublicCurrency_List:
+    title: PublicApi Currency.List
+    type: endpoint
+    use: PublicCurrencyController.list
+    saveAs: PublicCurrency_List
+    request:
+      body:
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicMerchant_Validate]
+
+  PublicCurrency_Validate:
+    title: Проверяем ответ Currency.List
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicCurrency_Validate
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicCurrency_List?.Status }}"
+        CurrencyCount: "{{ Array.isArray(PublicCurrency_List?.Cryptocurrencies) ? PublicCurrency_List.Cryptocurrencies.length : 0 }}"
+        FirstCurrencySymbol: "{{ PublicCurrency_List?.Cryptocurrencies?.[0]?.Symbol }}"
+        FirstCurrencyName: "{{ PublicCurrency_List?.Cryptocurrencies?.[0]?.Name }}"
+        Matched: "{{ PublicCurrency_List?.Status === 'Success' && PublicCurrency_List?.ErrorCode === null && PublicCurrency_List?.ErrorMessage === null && PublicCurrency_List?.Error === null && Array.isArray(PublicCurrency_List?.Cryptocurrencies) && PublicCurrency_List.Cryptocurrencies.length > 0 && typeof PublicCurrency_List?.Cryptocurrencies?.[0]?.Id === 'number' && typeof PublicCurrency_List?.Cryptocurrencies?.[0]?.Symbol === 'string' && PublicCurrency_List.Cryptocurrencies[0].Symbol.length > 0 && typeof PublicCurrency_List?.Cryptocurrencies?.[0]?.Name === 'string' && PublicCurrency_List.Cryptocurrencies[0].Name.length > 0 }}"
+    dependencies: [PublicCurrency_List]
+
+  PublicAddress_Get:
+    title: PublicApi Address.Get
+    type: endpoint
+    use: PublicAddressController.get
+    saveAs: PublicAddress_Get
+    request:
+      body:
+        Address: "${env:PUBLIC_API_TEST_ADDRESS}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicCurrency_Validate]
+
+  PublicAddress_Validate:
+    title: Проверяем ответ Address.Get
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAddress_Validate
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAddress_Get?.Status }}"
+        AddressesCount: "{{ Array.isArray(PublicAddress_Get?.AddressesResponce) ? PublicAddress_Get.AddressesResponce.length : 0 }}"
+        MatchingAddresses: "{{ Array.isArray(PublicAddress_Get?.AddressesResponce) ? PublicAddress_Get.AddressesResponce.filter(function(item){ return item && item.Address === '${env:PUBLIC_API_TEST_ADDRESS}'; }) : [] }}"
+        FirstCurrency: "{{ PublicAddress_Get?.AddressesResponce?.[0]?.Currency }}"
+        FirstMerchantId: "{{ PublicAddress_Get?.AddressesResponce?.[0]?.MerchantId }}"
+        FirstIsActual: "{{ PublicAddress_Get?.AddressesResponce?.[0]?.IsActual }}"
+        Matched: "{{ PublicAddress_Get?.Status === 'Success' && PublicAddress_Get?.ErrorCode === null && PublicAddress_Get?.ErrorMessage === null && PublicAddress_Get?.Error === null && Array.isArray(PublicAddress_Get?.AddressesResponce) && PublicAddress_Get.AddressesResponce.length > 0 && PublicAddress_Get.AddressesResponce.some(function(item){ return item && item.Address === '${env:PUBLIC_API_TEST_ADDRESS}'; }) && typeof PublicAddress_Get?.AddressesResponce?.[0]?.Currency === 'string' && typeof PublicAddress_Get?.AddressesResponce?.[0]?.MerchantId === 'number' && typeof PublicAddress_Get?.AddressesResponce?.[0]?.IsActual === 'boolean' }}"
+    dependencies: [PublicAddress_Get]
+
+execution_order:
+  - PublicApi_ValidateInputs
+  - PublicMerchant_Get
+  - PublicMerchant_Validate
+  - PublicCurrency_List
+  - PublicCurrency_Validate
+  - PublicAddress_Get
+  - PublicAddress_Validate

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /*
  *  runControllerCatalog.js  ->  запускает сценарии ИСКЛЮЧИТЕЛЬНО через контроллеры
  *  npm run controllers:run:catalog -- --catalog scenarios/catalog1.yaml
@@ -20,13 +20,31 @@ const logger = createLogger({});
 
 /* ---------- парсер CLI ---------- */
 function parseArgs(argv) {
-  const args = { catalog: 'scenarios/catalog.yaml', envFile: null, user: null, failFast: false };
+  const args = {
+    catalog: process.env.npm_config_catalog || 'scenarios/catalog.yaml',
+    envFile: process.env.npm_config_env_file || process.env.npm_config_env || null,
+    user: process.env.npm_config_user || null,
+    failFast: String(process.env.npm_config_fail_fast || '').toLowerCase() === 'true',
+  };
+  const positional = [];
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--catalog' || a === '-c')          { args.catalog = argv[++i]; continue; }
     if (a === '--env-file' || a === '--env')      { args.envFile = argv[++i]; continue; }
     if (a === '--user')                            { args.user   = argv[++i]; continue; }
     if (a === '--fail-fast')                       { args.failFast = true; continue; }
+    positional.push(a);
+  }
+
+  // npm on Windows may drop unknown named args and pass only positional values to node.
+  if (positional.length > 0) {
+    const [catalogCandidate, envCandidate] = positional;
+    if (catalogCandidate && /\.ya?ml$/i.test(catalogCandidate)) {
+      args.catalog = catalogCandidate;
+    }
+    if (envCandidate && !args.envFile) {
+      args.envFile = envCandidate;
+    }
   }
   return args;
 }

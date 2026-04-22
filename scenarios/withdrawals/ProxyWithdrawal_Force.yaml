@@ -7,7 +7,8 @@ variables:
     - currencySymbol: TRX
       commissionType: Blockchain
       strategyId: 2
-      amount: 20
+      # Комментарий: на текущем стенде у TRX-источников нет балансов в диапазоне (1;20), поэтому берём сумму выше минимального реального partial-balance.
+      amount: 60
 
   # Риск-уровни как в GUI.
   proxyRiskLevels: [0, 4, 1, 2, 3]
@@ -100,7 +101,7 @@ steps:
         controller: "CurrencyController"
         method: "getPaymentCurrencies"
         baseBody:
-          __skipPinCode: true
+          
           __meta:
             timeoutMs: "{{ proxyCurrencyTimeoutMs }}"
         retryAttempts: "{{ proxyCurrencyRetryAttempts }}"
@@ -113,7 +114,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -132,7 +133,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -165,7 +166,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -193,7 +194,7 @@ steps:
     use: WithdrawalController.getStrategies
     saveAs: Withdrawal_GetStrategies
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Merchant_SelectDestination]
@@ -232,7 +233,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds: "{{ (proxySourceMerchantIds = proxySourceMerchantIds || (function(){ var list = Merchant_ListWallets?.Merchants || []; var ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), proxySourceMerchantIds) }}"
           CurrencyIds:
@@ -291,7 +292,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds:
             - "{{ getByPath(Merchant_SelectDestination, 'MatchedItem.Id') }}"
@@ -350,7 +351,7 @@ steps:
       labelTemplate: "{{ 'Адреса [' + comboItem.currencySymbol + ']' }}"
     request:
       body:
-        Matched: "{{ (function(){ var forced = ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address'), 'No forced address for proxy scenario.'); var baseAmount = Number(comboItem.amount ?? 0); if (!isFinite(baseAmount) || baseAmount <= 0) baseAmount = 0; ensure(baseAmount > 0, 'Invalid amount for proxy scenario.'); var minBal = Number(proxyForceNormalMinBalance ?? 0); if (!isFinite(minBal) || minBal < 0) minBal = 0; if (minBal > baseAmount) minBal = baseAmount; var items = (Address_SelectSource?.[activeIndex]?.Items || []); var pendingRows = getByPath(Db_PendingSourceTransactions[activeIndex], 'Rows') || []; var pending = {}; for (var r = 0; r < pendingRows.length; r += 1) { var sender = String(pendingRows[r]?.SenderAddresses || ''); if (!sender) continue; for (var p = 0; p < items.length; p += 1) { var addr = items[p]?.Address; if (addr && sender.indexOf(addr) !== -1) pending[addr] = true; } } if (pending[forced]) ensure(false, 'Исходный адрес занят активной транзакцией.'); function pickFirst(requireTypeZero, requireActual){ for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it) continue; var addr = it.Address; if (!addr || addr === forced) continue; if (pending[addr]) continue; if (requireActual && (it.IsActual === false || it.IsActualAml === false)) continue; if (requireTypeZero) { var typeVal = it.Type; if (typeVal === undefined || typeVal === null || Number(typeVal) !== 0) continue; } var id = it.Id; if (id === undefined || id === null) continue; /* Берём баланс в валюте, чтобы не попасть на USD-подстановки. */ var balRaw = it.Balance ?? 0; if (typeof balRaw === 'string') balRaw = balRaw.replace(',', '.'); var bal = Number(balRaw); if (!isFinite(bal) || bal <= minBal) continue; /* Нормальный адрес должен быть меньше суммы, чтобы forced участвовал в сборе. */ if (bal >= baseAmount) continue; return { id: id, address: addr, balance: bal }; } return null; } /* Используем только актуальные адреса и первый подходящий по стратегии. */ var normal = pickFirst(true, true) || pickFirst(false, true); ensure(normal && normal.address, 'No normal address with balance between min and amount.'); var effectiveAmount = baseAmount; proxyForceNormalAddresses = proxyForceNormalAddresses || []; proxyForceNormalBalances = proxyForceNormalBalances || []; proxyForceNormalIds = proxyForceNormalIds || []; proxyForceSourceAddresses = proxyForceSourceAddresses || []; proxyForceAmounts = proxyForceAmounts || []; proxyForceNormalAddresses[activeIndex] = normal.address; proxyForceNormalBalances[activeIndex] = Number(normal.balance.toFixed(8)); proxyForceNormalIds[activeIndex] = normal.id; /* Сначала нормальный адрес, чтобы стратегия использовала его первым. */ proxyForceSourceAddresses[activeIndex] = [normal.address, forced]; proxyForceAmounts[activeIndex] = Number(effectiveAmount.toFixed(8)); return true; })() }}"
+        Matched: "{{ (function(){ var forced = ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address'), 'No forced address for proxy scenario.'); var baseAmount = Number(comboItem.amount ?? 0); if (!isFinite(baseAmount) || baseAmount <= 0) baseAmount = 0; ensure(baseAmount > 0, 'Invalid amount for proxy scenario.'); var minBal = Number(proxyForceNormalMinBalance ?? 0); if (!isFinite(minBal) || minBal < 0) minBal = 0; if (minBal > baseAmount) minBal = baseAmount; var items = (Address_SelectSource?.[activeIndex]?.Items || []); var pendingRows = getByPath(Db_PendingSourceTransactions[activeIndex], 'Rows') || []; var pending = {}; for (var r = 0; r < pendingRows.length; r += 1) { var sender = String(pendingRows[r]?.SenderAddresses || ''); if (!sender) continue; for (var p = 0; p < items.length; p += 1) { var addr = items[p]?.Address; if (addr && sender.indexOf(addr) !== -1) pending[addr] = true; } } if (pending[forced]) ensure(false, 'Исходный адрес занят активной транзакцией.'); function pickFirst(requireTypeZero, requireActual){ for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it) continue; var addr = it.Address; if (!addr || addr === forced) continue; if (pending[addr]) continue; if (requireActual && (it.IsActual === false || it.IsActualAml === false)) continue; if (requireTypeZero) { var typeVal = it.Type; if (typeVal === undefined || typeVal === null || Number(typeVal) !== 0) continue; } var id = it.Id; if (id === undefined || id === null) continue; /* Берём баланс в валюте, чтобы не попасть на USD-подстановки. */ var balRaw = it.Balance ?? 0; if (typeof balRaw === 'string') balRaw = balRaw.replace(',', '.'); var bal = Number(balRaw); if (!isFinite(bal) || bal <= minBal) continue; /* Нормальный адрес должен быть меньше суммы, чтобы forced участвовал в сборе. */ if (bal >= baseAmount) continue; return { id: id, address: addr, balance: bal }; } return null; } /* Сначала пробуем строгий actual/type=0, затем ослабляем только для force-flow, если стенд не даёт актуальных partial-адресов. */ var normal = pickFirst(true, true) || pickFirst(false, true) || pickFirst(false, false); ensure(normal && normal.address, 'No normal address with balance between min and amount.'); var effectiveAmount = baseAmount; proxyForceNormalAddresses = proxyForceNormalAddresses || []; proxyForceNormalBalances = proxyForceNormalBalances || []; proxyForceNormalIds = proxyForceNormalIds || []; proxyForceSourceAddresses = proxyForceSourceAddresses || []; proxyForceAmounts = proxyForceAmounts || []; proxyForceNormalAddresses[activeIndex] = normal.address; proxyForceNormalBalances[activeIndex] = Number(normal.balance.toFixed(8)); proxyForceNormalIds[activeIndex] = normal.id; /* Сначала нормальный адрес, чтобы стратегия использовала его первым. */ proxyForceSourceAddresses[activeIndex] = [normal.address, forced]; proxyForceAmounts[activeIndex] = Number(effectiveAmount.toFixed(8)); return true; })() }}"
         ForcedAddress: "{{ getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address') }}"
         NormalAddress: "{{ proxyForceNormalAddresses[activeIndex] }}"
         NormalBalance: "{{ proxyForceNormalBalances[activeIndex] }}"
@@ -390,7 +391,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Используем подготовленный список адресов для частичной отправки.
@@ -605,7 +606,7 @@ steps:
         method: "getProxyWithdrawals"
         listPath: "ProxyWithdrawals"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 50
@@ -651,6 +652,27 @@ steps:
         Targets: "{{ (function(){ var out = []; var list = ProxyWithdrawal_WaitIntervention || []; var combos = proxyCombos || []; var uids = proxyUidTags || []; for (var i = 0; i < combos.length; i += 1) { var item = list[i]?.MatchedItem; if (!item) { var items = list[i]?.Items || []; var uid = uids[i]; for (var j = 0; j < items.length; j += 1) { var it = items[j]; if (!it) continue; if (uid && typeof it.Comment === 'string' && it.Comment.indexOf(uid) !== -1) { item = it; break; } if (!uid && it.CurrencySymbol === combos[i]?.currencySymbol) { item = it; } } } var id = item?.Id ?? item?.ProxyWithdrawalId ?? item?.WithdrawalId; if (!id) { var prep = ProxyWithdrawal_Prepare?.[i]; id = prep?.ProxyWithdrawalPrepareResult?.WithdrawalId || prep?.WithdrawalId; } if (!id) continue; out.push({ index: i, id: id, currencySymbol: combos[i]?.currencySymbol, uid: uids[i] }); } return out; })() }}"
     dependencies: [ProxyWithdrawal_AssertIntervention]
 
+  ProxyWithdrawal_StatusBeforeForce:
+    title: Получаем агрегированные статусы proxy-выводов перед force
+    type: endpoint
+    use: WithdrawalController.getProxyWithdrawalsStatus
+    saveAs: ProxyWithdrawal_StatusBeforeForce
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [ProxyWithdrawal_ForceTargets]
+
+  ProxyWithdrawal_CheckStatusBeforeForce:
+    title: Проверяем наличие InterventionRequired перед force
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: ProxyWithdrawal_CheckStatusBeforeForce
+    request:
+      body:
+        # Комментарий: сервис возвращает агрегированный счётчик, поэтому требуем минимум не меньше числа целей текущего сценария.
+        Verified: "{{ (function(){ var status = String(ProxyWithdrawal_StatusBeforeForce?.Status || '').toLowerCase(); ensure(status === 'success', 'ProxyWithdrawalsStatus не вернул Status=Success.'); var expected = (ProxyWithdrawal_ForceTargets?.Targets || []).length; var actual = Number(ProxyWithdrawal_StatusBeforeForce?.InterventionRequired ?? 0); ensure(actual >= expected, 'InterventionRequired меньше числа proxy-целей текущего сценария.'); return actual; })() }}"
+    dependencies: [ProxyWithdrawal_StatusBeforeForce]
+
   # Восстанавливаем исходный баланс, чтобы не оставлять фейковые данные.
   Db_SourceAddress_RestoreBalance:
     title: "DB: восстанавливаем баланс исходного адреса"
@@ -669,7 +691,7 @@ steps:
         params:
           - "{{ getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Balance') }}"
           - "{{ ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Id'), 'Нет Id исходного адреса для восстановления баланса.') }}"
-    dependencies: [ProxyWithdrawal_AssertIntervention]
+    dependencies: [ProxyWithdrawal_CheckStatusBeforeForce]
 
   # Принудительно запускаем прокси-вывод в текущем состоянии.
   ProxyWithdrawal_Force:
@@ -714,7 +736,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() }}"
           ToDate: "{{ new Date().toISOString() }}"
@@ -748,7 +770,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() }}"
           ToDate: "{{ new Date().toISOString() }}"
@@ -807,7 +829,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() }}"
           ToDate: "{{ new Date().toISOString() }}"
@@ -867,7 +889,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() }}"
           ToDate: "{{ new Date().toISOString() }}"
@@ -901,7 +923,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() }}"
           ToDate: "{{ new Date().toISOString() }}"
@@ -933,7 +955,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() }}"
           ToDate: "{{ new Date().toISOString() }}"
@@ -973,7 +995,7 @@ steps:
       allowEmpty: true
       labelTemplate: "{{ 'Sync [' + (syncTarget.currencySymbol || '') + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         SyncBy: 1
@@ -1005,6 +1027,8 @@ execution_order:
   - ProxyWithdrawal_WaitIntervention
   - ProxyWithdrawal_AssertIntervention
   - ProxyWithdrawal_ForceTargets
+  - ProxyWithdrawal_StatusBeforeForce
+  - ProxyWithdrawal_CheckStatusBeforeForce
   - Db_SourceAddress_RestoreBalance
   - ProxyWithdrawal_Force
   - Db_ProxyWithdrawal_ById

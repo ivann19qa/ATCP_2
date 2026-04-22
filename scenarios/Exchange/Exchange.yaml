@@ -1,3 +1,3 @@
 scenarios/Exchange/ExchangeManual.yaml | true
 scenarios/Exchange/ExchangeManual_SingleAddress.yaml | true
-scenarios/Exchange/ExchangeAuto.yaml | false
+scenarios/Exchange/ExchangeAuto.yaml | true

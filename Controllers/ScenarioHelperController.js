@@ -105,6 +105,24 @@ function deepClone(value) {
   }
 }
 
+function stripInternalScenarioFields(value) {
+  if (!value || typeof value !== 'object') return value;
+
+  if (Array.isArray(value)) {
+    value.forEach(item => stripInternalScenarioFields(item));
+    return value;
+  }
+
+  delete value.__meta;
+  delete value.__skipPinCode;
+
+  for (const nestedValue of Object.values(value)) {
+    stripInternalScenarioFields(nestedValue);
+  }
+
+  return value;
+}
+
 function getByPath(source, targetPath, defaultValue = undefined) {
   if (!targetPath) return source ?? defaultValue;
   return String(targetPath)
@@ -450,6 +468,8 @@ export class ScenarioHelperController {
       retryAttempts = 1,
       retryDelayMs = 1000,
       retryOnStatusError = true,
+      captureErrorResponse = false,
+      wrapResponseField = null,
     } = payload || {};
 
     if (!controller) throw new Error('controller field is required.');
@@ -464,6 +484,12 @@ export class ScenarioHelperController {
     const normalizedAttempts = Math.max(1, Number(retryAttempts) || 1);
     const attemptDelay = Math.max(0, Number(retryDelayMs) || 0);
     const basePayload = baseBody ?? body ?? requestBody ?? {};
+    const wrapResponse = response => {
+      const fieldName =
+        typeof wrapResponseField === 'string' ? wrapResponseField.trim() : '';
+      if (!fieldName) return response;
+      return { [fieldName]: response };
+    };
     let lastError = null;
     let lastResponse = null;
 
@@ -484,7 +510,7 @@ export class ScenarioHelperController {
       try {
         const response = await callable.call(targetController, requestPayload);
         lastResponse = response;
-        if (!retryOnStatusError) return response;
+        if (!retryOnStatusError) return wrapResponse(response);
         const statusValue =
           response?.Status ??
           response?.status ??
@@ -496,10 +522,26 @@ export class ScenarioHelperController {
               response?.response?.ErrorMessage ||
               'Получен Status=Error при вызове контроллера.'
           );
+          if (captureErrorResponse && attempt >= normalizedAttempts) {
+            return wrapResponse(response);
+          }
         } else {
-          return response;
+          return wrapResponse(response);
         }
       } catch (err) {
+        if (captureErrorResponse && attempt >= normalizedAttempts) {
+          if (err?.data !== undefined) return wrapResponse(err.data);
+          if (err?.response?.data !== undefined) return wrapResponse(err.response.data);
+          return wrapResponse({
+            Status: 'Error',
+            ErrorCode: err?.code || null,
+            ErrorMessage: err?.message || 'Unknown controller error.',
+            Error: {
+              Code: err?.code || null,
+              Message: err?.message || 'Unknown controller error.',
+            },
+          });
+        }
         lastError = err;
       }
 
@@ -509,7 +551,7 @@ export class ScenarioHelperController {
     }
 
     if (lastError) throw lastError;
-    return lastResponse ?? {};
+    return wrapResponse(lastResponse ?? {});
   }
 
   async dbQuery(payload = {}) {
@@ -985,8 +1027,9 @@ export class ScenarioHelperController {
   }
 
   async echo(payload = {}) {
-    // Возвращаем входной payload для отчётности/отладки сценария.
-    return deepClone(payload);
+    // Комментарий: в echo-ответах оставляем только пользовательские поля без внутреннего service-meta runner-а.
+    const clonedPayload = deepClone(payload);
+    return stripInternalScenarioFields(clonedPayload);
   }
 
   async readJsonLinesFile(payload = {}) {

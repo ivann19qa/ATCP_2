@@ -35,8 +35,8 @@ variables:
       Merchant: "First"
       DestinationAddress: "TZ6b64GSpqQQSa2zwjsvCRRJ3SGFTq9HGD"
       CryptoCurrency: "TRX"
-      Amount: 80
-      Comment: "SL3_80"
+      Amount: 120
+      Comment: "SL3_120"
     - ExternalId: 2
       Merchant: "First"
       DestinationAddress: "TXRu4j7WktXrEPfQBkZ1aUTDd8zNkRa5sm"
@@ -86,7 +86,7 @@ steps:
     use: FilesController.upload
     saveAs: BulkReview_UploadFile
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         File:
@@ -101,7 +101,7 @@ steps:
     use: FilesController.upload
     saveAs: BulkReview_UploadFile_SL3
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         File:
@@ -121,7 +121,7 @@ steps:
       indexVar: bulkReviewSafetyIndex
       labelTemplate: "{{ 'SafetyLevel ' + bulkReviewSafetyLevel }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         WithdrawalType: 0
@@ -181,7 +181,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -218,7 +218,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -250,7 +250,7 @@ steps:
         method: "getPaymentRequests"
         listPath: "PaymentRequests"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           CurrencyIds: null
           WalletIds: null
@@ -291,7 +291,7 @@ steps:
         method: "getPaymentRequests"
         listPath: "PaymentRequests"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           CurrencyIds: null
           WalletIds: null
@@ -327,7 +327,7 @@ steps:
     saveAs: Review_SetIds
     request:
       body:
-        # Комментарий: используем Id (withdrawalorders.Id) из PaymentRequests.
+        # Комментарий: detail-методы остаются на Id, а новый review-контур использует RequestIds из PaymentRequests.
         OrderIds: "{{ (reviewOrderIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []), ensure(reviewOrderIds.length >= reviewWithdrawalCount, 'Не нашли достаточно Id для ревью.'), reviewOrderIds) }}"
         RequestIds: "{{ (reviewRequestIds = (Review_PaymentRequests_RequestIds?.PluckedItems || []), ensure(reviewRequestIds.length >= reviewWithdrawalCount, 'Не нашли достаточно RequestId для ревью.'), reviewRequestIds) }}"
     dependencies: [Review_PaymentRequests_RequestIds]
@@ -342,7 +342,7 @@ steps:
       errorContains:
         - "Unable to cast object of type"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Комментарий: используем Id (withdrawalorders.Id) из PaymentRequests.
@@ -355,31 +355,71 @@ steps:
     use: WithdrawalController.bulkWithdrawalReviewRequestDetails
     saveAs: Withdrawal_ReviewRequestDetails_Bulk
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Ids: "{{ reviewRequestIds }}"
     dependencies: [Review_SetIds]
 
-  Withdrawal_Review_Reject:
-    title: Отклоняем все созданные выводы
+  Review_Status_Bulk_InProgress:
+    title: Получаем статусы ревью до отклонения
     type: endpoint
-    use: WithdrawalController.bulkWithdrawalReview
-    saveAs: Withdrawal_Review_Reject
-    expect:
-      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
-      errorContains:
-        - "Unable to cast object of type"
+    use: ReviewController.getStatus
+    saveAs: Review_Status_Bulk_InProgress
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Комментарий: новый review-контур работает по WithdrawalRequestIds.
+        WithdrawalRequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Withdrawal_ReviewRequestDetails_Bulk]
+
+  Review_CheckStatus_Bulk_InProgress:
+    title: Проверяем что все заявки находятся в InProgress
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckStatus_Bulk_InProgress
+    request:
+      body:
+        # Комментарий: до bulk-отклонения весь набор должен оставаться в review.
+        Verified: "{{ (function(){ var items = Review_Status_Bulk_InProgress?.Data || []; var expected = reviewRequestIds || []; ensure(items.length === expected.length, 'GetStatus вернул не все элементы до bulk-отклонения.'); for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } ensure(found, 'Не нашли статус для RequestId ' + requestId + '.'); ensure(Number(found.Status) === 1, 'RequestId ' + requestId + ' должен быть в статусе InProgress.'); } return expected.length; })() }}"
+    dependencies: [Review_Status_Bulk_InProgress]
+
+  Review_Reject_Bulk:
+    title: Отклоняем все созданные выводы через ReviewController
+    type: endpoint
+    use: ReviewController.review
+    saveAs: Review_Reject_Bulk
     request:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
-        # Комментарий: передаем и RequestIds, и OrderIds, чтобы корректно отклонить bulk-выводы.
-        RequestIds: "{{ reviewRequestIds }}"
-        Ids: "{{ reviewOrderIds }}"
+        # Комментарий: bulk-отклонение выполняем по RequestIds из PaymentRequests.
+        WithdrawalRequestIds: "{{ reviewRequestIds }}"
         IsApproved: false
         Comment: ""
-    dependencies: [Withdrawal_ReviewRequestDetails_Bulk]
+    dependencies: [Review_CheckStatus_Bulk_InProgress]
+
+  Review_Status_Bulk_Declined:
+    title: Получаем статусы ревью после bulk-отклонения
+    type: endpoint
+    use: ReviewController.getStatus
+    saveAs: Review_Status_Bulk_Declined
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalRequestIds: "{{ reviewRequestIds }}"
+    dependencies: [Review_Reject_Bulk]
+
+  Review_CheckStatus_Bulk_Declined:
+    title: Проверяем что все заявки отклонены
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckStatus_Bulk_Declined
+    request:
+      body:
+        # Комментарий: после ReviewController.review весь набор RequestId должен перейти в Declined.
+        Verified: "{{ (function(){ var items = Review_Status_Bulk_Declined?.Data || []; var expected = reviewRequestIds || []; ensure(items.length === expected.length, 'GetStatus вернул не все элементы после bulk-отклонения.'); for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } ensure(found, 'Не нашли итоговый статус для RequestId ' + requestId + '.'); ensure(Number(found.Status) === 3, 'RequestId ' + requestId + ' должен быть в статусе Declined после bulk-отклонения.'); } return expected.length; })() }}"
+    dependencies: [Review_Status_Bulk_Declined]
 
 execution_order:
   - Review_SetTag
@@ -396,4 +436,8 @@ execution_order:
   - Review_SetIds
   - Withdrawal_ReviewDetails_Bulk
   - Withdrawal_ReviewRequestDetails_Bulk
-  - Withdrawal_Review_Reject
+  - Review_Status_Bulk_InProgress
+  - Review_CheckStatus_Bulk_InProgress
+  - Review_Reject_Bulk
+  - Review_Status_Bulk_Declined
+  - Review_CheckStatus_Bulk_Declined

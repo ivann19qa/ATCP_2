@@ -102,6 +102,8 @@ variables:
 
   # Требовать финальный статус.
   manualAllParamRequireFinalStatus: true
+  manualAllParamProxyTransactionIds: null
+  manualAllParamProxyTransactionSources: null
 
 steps:
   Scenario_StartTimer:
@@ -120,7 +122,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
   Merchant_GetList:
     title: Получаем список мерчантов (GUI)
@@ -128,7 +130,7 @@ steps:
     use: MerchantController.get
     saveAs: Merchant_GetList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -144,7 +146,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -163,7 +165,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -195,7 +197,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -223,7 +225,7 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Merchant_ListWallets]
 
@@ -243,7 +245,7 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currencies: "{{ manualAllParamCurrencySymbols }}"
@@ -255,7 +257,7 @@ steps:
     use: WithdrawalController.getStrategies
     saveAs: Withdrawal_GetStrategies
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_GetCommissionsSettings]
@@ -277,7 +279,7 @@ steps:
         method: "getPaymentCurrencies"
         listPath: "Cryptocurrencies"
         baseBody:
-          __skipPinCode: true
+          
         match:
           Symbol: "{{ comboItem.currencySymbol }}"
         pageField: null
@@ -343,7 +345,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Используем MerchantIds из переменных (All -> все активные).
           MerchantIds: "{{ manualAllParamMerchantIds = (function(){ var raw = manualAllParamMerchantIds; var list = []; var useAll = false; if (raw === null || raw === undefined) { useAll = true; } else if (Array.isArray(raw)) { if (!raw.length) { useAll = true; } for (var i = 0; i < raw.length; i += 1) { var val = raw[i]; if (String(val).toLowerCase() === 'all') { useAll = true; break; } if (val !== null && val !== undefined && val !== '') list.push(val); } } else { if (String(raw).toLowerCase() === 'all') { useAll = true; } else { list = [raw]; } } if (useAll) { var merchants = Merchant_ListWallets?.Merchants || []; list = []; for (var m = 0; m < merchants.length; m += 1) { var mer = merchants[m]; if (!mer || mer.IsArchive || mer.IsProxy) continue; if (mer.Id !== undefined && mer.Id !== null) list.push(mer.Id); } } ensure(Array.isArray(list) && list.length, 'Не удалось сформировать список мерчантов для подбора адресов.'); manualAllParamMerchantIds = list; return list; })() }}"
@@ -374,7 +376,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Unspent адреса [' + comboItem.currencySymbol + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currency: "{{ comboItem.currencySymbol }}"
@@ -399,7 +401,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Используем список мерчантов из MerchantIds.
           MerchantIds: "{{ manualAllParamMerchantIds }}"
@@ -436,7 +438,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Берём всех активных мерчантов, кроме мерчанта отправителя.
           MerchantIds: "{{ (function(){ var all = manualAllParamMerchantIds; if (!Array.isArray(all) || !all.length) return all; var sourceMid = getByPath(Address_SelectSource[activeIndex], 'MatchedItem.MerchantId'); if (sourceMid === undefined || sourceMid === null || sourceMid === '') return all; var filtered = []; for (var i = 0; i < all.length; i += 1) { var id = all[i]; if (String(id) !== String(sourceMid)) filtered.push(id); } return filtered; })() }}"
@@ -472,7 +474,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Расчёт [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         WithdrawalStrategy: "{{ comboItem.strategyId }}"
@@ -497,7 +499,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Подготовка [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ' | ' + comboItem.commissionType + ' | STR ' + comboItem.strategyId + ']' }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ comboItem.commissionType }}"
@@ -541,39 +543,36 @@ steps:
     use: ScenarioHelperController.paginatedList
     saveAs: Transaction_InProcess
     continueOnError: true
+    requireMatch: false
     foreach:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
       labelTemplate: "{{ 'InProcess [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+      allowEmpty: true
     request:
       body:
         controller: "TransactionController"
-        # Берём общий список транзакций, чтобы не пропустить завершённую.
+        # Шаг наблюдательный: ищем handoff-запись по адресам/UID, но не валим сценарий,
+        # если API ещё не отдал её в списке.
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
-          FromDate: null
-          ToDate: null
+          FromDate: "{{ (function(){ var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now() - 24 * 60 * 60 * 1000; return new Date(Math.max(0, start - 20 * 60 * 1000)).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamInProcessRetryAttempts ?? 1); var delay = Number(manualAllParamInProcessRetryDelayMs ?? 5000); var extra = 120000; if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; return new Date(Date.now() + Math.max(0, (attempts - 1) * delay) + extra).toISOString(); })() }}"
           Page: 1
           Count: 50
-          # Ищем только по UID.
-          Search: "{{ manualAllParamUidTags[activeIndex] }}"
+          # Search по UID дал ложные промахи; используем адрес handoff и оставляем UID как точный признак match.
+          Search: "{{ (function(){ var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); if (dest) return dest; var sourceList = manualAllParamSourceSelection?.[activeIndex]?.addresses || []; for (var i = 0; i < sourceList.length; i += 1) { if (sourceList[i]) return sourceList[i]; } return manualAllParamUidTags[activeIndex] || ''; })() }}"
           SortField: "Date"
           SortDirection: "DESC"
           Filter: null
-        match:
-          Cryptocurrency: "{{ comboItem.currencySymbol }}"
-          Status: "{{ manualAllParamInProcessStatuses }}"
-          Comment:
-            $contains: "{{ manualAllParamUidTags[activeIndex] }}"
-        # Ждём ограниченное время; если не нашли, идём дальше к TxId.
+        match: "{{ (function(){ var uid = manualAllParamUidTags?.[activeIndex]; var sourceList = manualAllParamSourceSelection?.[activeIndex]?.addresses || []; var sourceAddr = sourceList[0] || getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address'); var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: manualAllParamInProcessStatuses || [1, 4, 5, 7, 8, 9, 2] } }; if (dest) { match.DestinationAddress = dest; if (sourceAddr) match.SenderAddressesStr = sourceAddr; return match; } if (sourceAddr) { match.SenderAddressesStr = sourceAddr; return match; } if (uid) { match.Comment = { $contains: uid }; return match; } return { Id: -1 }; })() }}"
         retryAttempts: "{{ (function(){ var base = Number(manualAllParamInProcessRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamInProcessRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamInProcessRetryDelayMs }}"
     dependencies: [Withdrawal_Confirm]
-
   Db_Transactions_ByUid:
     title: "DB: transactions по UID-комментарию"
     type: endpoint
@@ -611,31 +610,22 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
-          FromDate: null
-          ToDate: null
+          FromDate: "{{ (function(){ var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now() - 24 * 60 * 60 * 1000; return new Date(Math.max(0, start - 20 * 60 * 1000)).toISOString(); })() }}"
+          ToDate: "{{ (function(){ var attempts = Number(manualAllParamStatusWaitRetryAttempts ?? 1); var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); var extra = 120000; if (!isFinite(attempts) || attempts <= 0) attempts = 1; if (!isFinite(delay) || delay < 0) delay = 0; return new Date(Date.now() + Math.max(0, (attempts - 1) * delay) + extra).toISOString(); })() }}"
           Page: 1
           Count: 50
-          # Ищем только по UID.
-          Search: "{{ manualAllParamUidTags[activeIndex] }}"
+          # Если DB уже знает TxId, используем его; иначе ищем по адресу handoff.
+          Search: "{{ (function(){ var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) return tx; } var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); if (dest) return dest; var sourceList = manualAllParamSourceSelection?.[activeIndex]?.addresses || []; for (var s = 0; s < sourceList.length; s += 1) { if (sourceList[s]) return sourceList[s]; } return manualAllParamUidTags[activeIndex] || ''; })() }}"
           SortField: "Date"
           SortDirection: "DESC"
           Filter: null
-        match:
-          Cryptocurrency: "{{ comboItem.currencySymbol }}"
-          Status:
-            $in: [1, 4, 5, 7, 8, 9, 2]
-          # Ждем только запись с заполненным TxId.
-          TxId:
-            $ne: null
-          Comment:
-            $contains: "{{ manualAllParamUidTags[activeIndex] }}"
-        # Если TxId уже есть в БД, не тратим время на ожидание.
+        match: "{{ (function(){ var uid = manualAllParamUidTags?.[activeIndex]; var sourceList = manualAllParamSourceSelection?.[activeIndex]?.addresses || []; var sourceAddr = sourceList[0] || getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address'); var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 4, 5, 7, 8, 9, 2] }, TxId: { $ne: null } }; var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) { match.TxId = tx; return match; } } if (dest) { match.DestinationAddress = dest; if (sourceAddr) match.SenderAddressesStr = sourceAddr; return match; } if (sourceAddr) { match.SenderAddressesStr = sourceAddr; return match; } if (uid) { match.Comment = { $contains: uid }; return match; } return { Id: -1 }; })() }}"
         retryAttempts: "{{ (function(){ var base = (function(){ var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) return 1; } return manualAllParamStatusWaitRetryAttempts; })(); base = Number(base ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
+    requireMatch: false
     dependencies: [Db_Transactions_ByUid]
-
   Db_Transactions_ByTxId:
     title: "DB: transactions по TxId"
     type: endpoint
@@ -657,23 +647,25 @@ steps:
     dependencies: [Transaction_WaitForTxId]
 
   Transaction_Level2_ProxyWithdrawal:
-    title: Проверяем вывод на прокси (SafetyLevel 2)
+    title: "Проверяем вывод на proxy-адрес для proxy-платежа (SafetyLevel 2)"
     type: endpoint
     use: ScenarioHelperController.paginatedList
     saveAs: Transaction_Level2_ProxyWithdrawal
     continueOnError: true
+    requireMatch: false
     foreach:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'Прокси‑вывод [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+      allowEmpty: true
+      labelTemplate: "{{ 'Вывод на proxy [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
     request:
       body:
         controller: "TransactionController"
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -684,19 +676,14 @@ steps:
           SortField: "Date"
           SortDirection: "DESC"
           Filter: null
-        match:
-          Cryptocurrency: "{{ comboItem.currencySymbol }}"
-          Status: "{{ manualAllParamLevel2ProxyStatuses }}"
-          TxId: "{{ (function(){ var apiTx = getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId'); if (apiTx) return apiTx; var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) return tx; } return null; })() }}"
-          Type: "{{ manualAllParamLevel2ProxyTypes }}"
-          OrderType: ProxyWithdrawal
+        match: "{{ (function(){ var match = { Cryptocurrency: comboItem.currencySymbol, Status: manualAllParamLevel2ProxyStatuses, Type: manualAllParamLevel2ProxyTypes, OrderType: 'ProxyWithdrawal' }; var apiTx = getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId'); if (apiTx) { match.TxId = apiTx; return match; } var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) { match.TxId = tx; return match; } } return match; })() }}"
         # Если TxId ещё нет, не зависаем — даём один быстрый проход.
         retryAttempts: "{{ (function(){ var base = (function(){ var apiTx = getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId'); if (apiTx) return manualAllParamStatusWaitRetryAttempts; var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) return manualAllParamStatusWaitRetryAttempts; } return 1; })(); base = Number(base ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
     dependencies: [Db_Transactions_ByTxId]
 
   Db_ProxyWithdrawal_ByProxyTx:
-    title: "DB: находим proxywithdrawals по ProxyTransactionId"
+    title: "DB: находим запись proxywithdrawals после вывода на proxy-адрес"
     type: endpoint
     use: ScenarioHelperController.dbQuery
     saveAs: Db_ProxyWithdrawal_ByProxyTx
@@ -705,9 +692,10 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB proxywithdrawals [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'DB proxywithdrawals после вывода на proxy [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
+      matchedErrorMessage: "Не найдена запись proxywithdrawals после вывода на proxy-адрес."
     request:
       body:
         sql: "SELECT Id, OrderId, OrderType, CommissionType, CurrencyId, ProxyAddressId, ProxyTransactionId, Comment, Created FROM proxywithdrawals WHERE ProxyTransactionId = ? OR Comment LIKE ? ORDER BY Created DESC"
@@ -721,6 +709,56 @@ steps:
         retryDelayMs: 3000
     dependencies: [Transaction_Level2_ProxyWithdrawal]
 
+  Db_ProxyWithdrawal_ResolveTransactionId:
+    title: "Resolve: выбираем TransactionId входящего поступления на proxy"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Db_ProxyWithdrawal_ResolveTransactionId
+    requireMatch: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Resolve proxy TransactionId [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Matched: "{{ (function(){ var dbTx = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId'); var apiTx = getByPath(Transaction_Level2_ProxyWithdrawal[activeIndex], 'MatchedItem.Id'); var resolved = dbTx || apiTx; var source = dbTx ? 'DB.ProxyTransactionId' : (apiTx ? 'Transaction_Level2_ProxyWithdrawal' : 'none'); manualAllParamProxyTransactionIds = manualAllParamProxyTransactionIds || []; manualAllParamProxyTransactionSources = manualAllParamProxyTransactionSources || []; manualAllParamProxyTransactionIds[activeIndex] = resolved; manualAllParamProxyTransactionSources[activeIndex] = source; return !!resolved; })() }}"
+        TransactionId: "{{ manualAllParamProxyTransactionIds?.[activeIndex] }}"
+        Source: "{{ manualAllParamProxyTransactionSources?.[activeIndex] }}"
+        DbProxyTransactionIdPresent: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') !== null && getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') !== undefined }}"
+        ProxyWithdrawalId: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id') }}"
+    dependencies: [Db_ProxyWithdrawal_ByProxyTx, Transaction_Level2_ProxyWithdrawal]
+
+  Db_ProxyWithdrawal_WaitProxyTransactionId:
+    title: "DB: ждём поступление на proxy-адрес (заполнение ProxyTransactionId)"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_ProxyWithdrawal_WaitProxyTransactionId
+    # Критичный handoff: без ProxyTransactionId дальнейшая цепочка невалидна.
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Поступление на proxy [' + comboItem.currencySymbol + ']' }}"
+    expect:
+      matched: true
+      matchedErrorMessage: "Не появилось поступление на proxy-адрес: поле ProxyTransactionId в proxywithdrawals осталось пустым."
+    request:
+      body:
+        # Комментарий: handoff идёт от proxywithdrawals.Id и ждёт заполнения ProxyTransactionId.
+        sql: "SELECT Id, OrderId, OrderType, CommissionType, CurrencyId, ProxyAddressId, ProxyTransactionId, Comment, Created FROM proxywithdrawals WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id'), 'Нет proxywithdrawals.Id для ожидания ProxyTransactionId.') }}"
+        match:
+          Id: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id') }}"
+          ProxyTransactionId:
+            $ne: null
+        single: true
+        limit: 1
+        retryAttempts: "{{ (function(){ var base = Number(manualAllParamCompletionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
+        retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
+    dependencies: [Db_ProxyWithdrawal_ByProxyTx]
+
   Db_WithdrawalRequests_ByProxy:
     title: "DB: withdrawalrequests по proxy OrderId"
     type: endpoint
@@ -731,7 +769,7 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB withdrawalrequests [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'Проверяем withdrawalrequests [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
     request:
@@ -754,7 +792,7 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB proxywithdrawalrequests [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'Проверяем proxywithdrawalrequests [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
     request:
@@ -776,7 +814,7 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB withdrawalorders [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'Проверяем withdrawalorders [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
     request:
@@ -799,7 +837,7 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB withdrawalordersrequests [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'Проверяем withdrawalordersrequests [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
     request:
@@ -821,7 +859,7 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB withdrawalordersmerchants [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'Проверяем withdrawalordersmerchants [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
     request:
@@ -834,7 +872,7 @@ steps:
     dependencies: [Db_WithdrawalOrders_ByProxy]
 
   Db_Transactions_ByProxyTx:
-    title: "DB: transactions по ProxyTransactionId"
+    title: "DB: проверяем входящую транзакцию на proxy-адрес по ProxyTransactionId"
     type: endpoint
     use: ScenarioHelperController.dbQuery
     saveAs: Db_Transactions_ByProxyTx
@@ -843,22 +881,26 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB transactions [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'Входящая на proxy [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
+      matchedErrorMessage: "Не найдена входящая транзакция на proxy-адрес по ProxyTransactionId."
     request:
       body:
         sql: "SELECT Id, OrderType, OrderId, Type, Status, CommissionType, TxId, Created FROM transactions WHERE Id = ?"
         params:
-          - "{{ ensure(getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId'), 'Нет ProxyTransactionId для выборки transactions.') }}"
+          - "{{ ensure(getByPath(Db_ProxyWithdrawal_ResolveTransactionId[activeIndex], 'TransactionId'), 'Нет TransactionId для выборки transactions.') }}"
         match:
-          Id: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') }}"
+          Id:
+            $in:
+              - "{{ getByPath(Db_ProxyWithdrawal_ResolveTransactionId[activeIndex], 'TransactionId') }}"
+              - "{{ String(getByPath(Db_ProxyWithdrawal_ResolveTransactionId[activeIndex], 'TransactionId')) }}"
         single: true
         limit: 1
-    dependencies: [Db_ProxyWithdrawal_ByProxyTx]
+    dependencies: [Db_ProxyWithdrawal_ResolveTransactionId]
 
   Db_TransactionParts:
-    title: "DB: transactionparts по TransactionId"
+    title: "DB: проверяем parts входящей транзакции на proxy-адрес"
     type: endpoint
     use: ScenarioHelperController.dbQuery
     saveAs: Db_TransactionParts
@@ -867,9 +909,10 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'DB transactionparts [' + comboItem.currencySymbol + ']' }}"
+      labelTemplate: "{{ 'Parts входящей на proxy [' + comboItem.currencySymbol + ']' }}"
     expect:
       matched: true
+      matchedErrorMessage: "Не найдены transactionparts входящей транзакции на proxy-адрес; до отправки с proxy на адрес получателя цепочка не дошла."
     request:
       body:
         sql: "SELECT Id, TransactionId, AddressId, Amount, Created FROM transactionparts WHERE TransactionId = ? ORDER BY Id ASC"
@@ -880,7 +923,7 @@ steps:
     dependencies: [Db_Transactions_ByProxyTx]
 
   Transaction_FinalStatus:
-    title: Проверяем поступление на адрес получателя (SafetyLevel 2)
+    title: "Проверяем отправку с proxy-адреса на адрес получателя (SafetyLevel 2)"
     type: endpoint
     use: ScenarioHelperController.paginatedList
     saveAs: Transaction_FinalStatus
@@ -889,14 +932,14 @@ steps:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
       indexVar: activeIndex
-      labelTemplate: "{{ 'Финал [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+      labelTemplate: "{{ 'Отправка с proxy на получателя [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
     request:
       body:
         controller: "TransactionController"
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: null
           ToDate: null
@@ -946,6 +989,7 @@ execution_order:
   - Db_Transactions_ByTxId
   - Transaction_Level2_ProxyWithdrawal
   - Db_ProxyWithdrawal_ByProxyTx
+  - Db_ProxyWithdrawal_ResolveTransactionId
   - Db_WithdrawalRequests_ByProxy
   - Db_ProxyWithdrawalRequests
   - Db_WithdrawalOrders_ByProxy

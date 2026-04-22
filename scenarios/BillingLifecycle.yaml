@@ -26,7 +26,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
   Merchant_ListWallets:
     title: Загружаем список активных мерчантов
@@ -34,7 +34,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -46,7 +46,7 @@ steps:
     use: MerchantController.getBalanceByMerchants
     saveAs: Merchant_GetBalanceByMerchants
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Search: ""
@@ -68,7 +68,7 @@ steps:
         method: "getAddresses"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 50
@@ -104,7 +104,7 @@ steps:
     use: BillingController.getTariff
     saveAs: Billing_GetTariff
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Billing_SelectFundingDetails]
@@ -115,7 +115,7 @@ steps:
     use: BillingController.getBalance
     saveAs: Billing_GetBalance
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Billing_GetTariff]
@@ -126,7 +126,7 @@ steps:
     use: BillingController.getInvoices
     saveAs: Billing_GetInvoices
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         FromDate: "{{ billingInvoicePeriodStart = billingInvoicePeriodStart || (new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()) }}"
@@ -143,7 +143,7 @@ steps:
     use: BillingController.getOrderOverview
     saveAs: Billing_GetOrderOverview
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Комментарий: используем тот же период, что и для инвойсов.
@@ -161,7 +161,7 @@ steps:
     use: BillingController.getOrderOverviewExport
     saveAs: Billing_GetOrderOverviewExport
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         # Комментарий: тот же период, формат xlsx.
@@ -183,7 +183,7 @@ steps:
     use: BillingController.getBillingTransactionsExport
     saveAs: Billing_GetBillingTransactionsExport
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         FromDate: "{{ billingInvoicePeriodStart }}"
@@ -200,7 +200,7 @@ steps:
     use: BillingController.getAmlTariffPackages
     saveAs: Billing_GetAmlPackagesBefore
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Billing_GetBillingTransactionsExport]
@@ -211,7 +211,7 @@ steps:
     use: BillingController.listAmlPackages
     saveAs: Billing_ListAmlPackages
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Billing_GetAmlPackagesBefore]
@@ -222,7 +222,7 @@ steps:
     use: BillingController.getPaymentAddress
     saveAs: Billing_GetPaymentAddress
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currency: "{{ billingCurrencySymbol }}"
@@ -234,7 +234,7 @@ steps:
     use: BillingController.getTopUpInvoice
     saveAs: Billing_GetTopUpInvoice
     request:
-      skipPinCode: true
+      
       body:
         CurrencyId: "{{ ensure(billingCurrencyId, 'Currency id is required for invoice.') }}"
         Address: "{{ (ensure(billingSourceAddress = billingSourceAddress || (() => { const entries = Address_SelectFundingAddress?.Items || []; return entries.find(addr => Number(addr?.BalanceUSD || 0) > 0 && !addr?.IsGasStation && !addr?.IsHidden && addr?.CurrencySymbol === billingCurrencySymbol && addr?.isActivated === true && !addr?.IsOnQuarantine); })(), 'No funding address with positive balance was found.'), billingSourceAddressId = billingSourceAddress.Id, billingCurrencyId = billingSourceAddress.CurrencyId || billingCurrencyId, billingSourceAddress.Address) }}"
@@ -265,7 +265,7 @@ steps:
         method: "getAmlTariffPackages"
         listPath: "Data"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
         match:
           Name: "{{ billingPurchasedPackageName }}"

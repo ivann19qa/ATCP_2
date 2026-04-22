@@ -1,15 +1,28 @@
 scenario: UpdateEndpoints
 UserType: user1  # Zapusk ot user1
+
 steps:
   Update_UpdateWalletNow:
     title: Update.UpdateWalletNow
     type: endpoint
     use: UpdateController.updateWalletNow
+    saveAs: Update_UpdateWalletNow
     request:
       endpoint: /UpdateWalletNow
       body:
         PinCode: "${env:PINCODE}"
-    expect:
-      matched: true
+
+  Update_CheckWalletNowResponse:
+    title: Check Update.UpdateWalletNow response
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Update_CheckWalletNowResponse
+    request:
+      body:
+        Status: "{{ (ensure(String(Update_UpdateWalletNow?.Status || '').toLowerCase() === 'success', 'UpdateWalletNow did not return Status=Success.'), Update_UpdateWalletNow?.Status) }}"
+        ErrorCode: "{{ (ensure(Update_UpdateWalletNow?.ErrorCode === null || Update_UpdateWalletNow?.ErrorCode === undefined, 'UpdateWalletNow returned unexpected ErrorCode.'), Update_UpdateWalletNow?.ErrorCode ?? null) }}"
+    dependencies: [Update_UpdateWalletNow]
+
 execution_order:
   - Update_UpdateWalletNow
+  - Update_CheckWalletNowResponse

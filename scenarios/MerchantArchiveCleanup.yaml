@@ -19,7 +19,7 @@ steps:
         method: list
         listPath: Merchants
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: true
         startPage: 1
@@ -57,7 +57,7 @@ steps:
         method: list
         listPath: Merchants
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: true
         match:

@@ -12,9 +12,11 @@ variables:
 
   # Ручные пары обмена (без BTC).
   exchangePairs:
+    # Комментарий: по ручной проверке пара TRX -> TRX валидна;
+    # в этом сценарии оставляем её для воспроизведения кейса с одним адресом отправителя.
     - sourceCurrency: TRX
       destinationCurrency: TRX
-      amount: 99
+      amount: 134.974545
       withdrawalStrategy: 1
    # - sourceCurrency: TRX
    #   destinationCurrency: ETH
@@ -330,7 +332,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         ProviderName: "{{ getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName') }}"
@@ -388,7 +390,7 @@ steps:
     request:
       body:
         # Комментарий: подбираем адрес и сумму с учетом MinExchangeAmount и доступного баланса.
-        Selection: "{{ (() => { const minRaw = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates.0.MinExchangeAmount'); const min = Number(minRaw || 0); const fallbackAmount = Number(pair?.amount ?? 0); const minAmount = Number.isFinite(min) && min > 0 ? min : (Number.isFinite(fallbackAmount) ? fallbackAmount : 0); const itemsAfter = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'Items') || []; const itemsBefore = getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'Items') || []; const amlMatched = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'Matched') === true; /* Комментарий: если AML-матч не получен, берём исходный список. */ const items = amlMatched && itemsAfter.length ? itemsAfter : itemsBefore; const dest = getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address'); const rateItems = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates') || []; const providerFromPreview = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates.0.ProviderName'); const providerFallback = getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName'); const providerName = providerFromPreview || providerFallback || null; const rateItem = providerName ? rateItems.find(item => item?.ProviderName === providerName) : rateItems[0]; const availableRaw = Number(rateItem?.AvailableAmount); /* Note: cap amount by provider availability. */ const amlList = getByPath(Exchanger_GetFeesAndTerms, 'AmlCriterias') || []; const aml = providerName ? amlList.find(item => item?.ProviderName === providerName) : null; const maxRiskRaw = aml?.MaxAddressRiskPercents; const maxRisk = Number(maxRiskRaw); const useRiskFilter = Number.isFinite(maxRisk); const withBalance = items.filter(item => Number(item?.UnspentBalance ?? item?.Balance ?? 0) > minAmount); const actualWithBalance = withBalance.filter(item => item?.IsActualAml === true); const filterStrict = (list) => { const base = dest ? list.filter(item => item?.Address !== dest) : list; return base.filter(item => { if (Number(item?.HighRisk ?? 0) > 0) return false; if (!useRiskFilter) return true; const risk = Number(item?.RiskScore); return Number.isFinite(risk) && risk <= maxRisk; }); }; const filterHighRisk = (list) => { const base = dest ? list.filter(item => item?.Address !== dest) : list; return base.filter(item => Number(item?.HighRisk ?? 0) <= 0); }; const filterAny = (list) => dest ? list.filter(item => item?.Address !== dest) : list; let candidates = filterStrict(actualWithBalance); if (!candidates.length) { candidates = filterStrict(withBalance); } if (!candidates.length) { candidates = filterHighRisk(actualWithBalance); } if (!candidates.length) { candidates = filterHighRisk(withBalance); } if (!candidates.length) { candidates = filterAny(actualWithBalance); } if (!candidates.length) { candidates = filterAny(withBalance); } candidates.sort((a, b) => { const left = Number(a?.UnspentBalance ?? a?.Balance ?? 0); const right = Number(b?.UnspentBalance ?? b?.Balance ?? 0); if (right !== left) return right - left; const leftHighRisk = Number(a?.HighRisk ?? 0); const rightHighRisk = Number(b?.HighRisk ?? 0); if (leftHighRisk !== rightHighRisk) return leftHighRisk - rightHighRisk; const leftRiskScore = Number(a?.RiskScore ?? 0); const rightRiskScore = Number(b?.RiskScore ?? 0); return leftRiskScore - rightRiskScore; }); ensure(candidates.length, `Не найден адрес источника с балансом больше MinExchangeAmount и подходящим AML (Min=${minAmount}, MaxRisk=${useRiskFilter ? maxRisk : 'n/a'}).`); const selected = candidates[0]; const selectedMerchantId = selected?.MerchantId; const addressPool = candidates.filter(entry => entry?.item?.MerchantId === selectedMerchantId); const balanceRaw = Number(selected?.UnspentBalance ?? selected?.Balance ?? 0); const list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; let decimals = 8; for (let i = 0; i < list.length; i += 1) { const c = list[i]; if (c && c.Symbol === pair?.sourceCurrency) { decimals = Number(c.Decimal ?? 8); break; } } if (!Number.isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; let amount = minAmount > 0 ? minAmount : 0; const buffer = minAmount > 0 ? Math.max(minAmount * 0.02, 0) : 0; amount = minAmount + buffer; if (Number.isFinite(availableRaw) && availableRaw > 0) amount = Math.min(amount, availableRaw); if (Number.isFinite(balanceRaw) && balanceRaw > 0) amount = Math.min(amount, balanceRaw); if (!(amount > 0)) amount = minAmount > 0 ? minAmount : 0; amount = Number(amount.toFixed(decimals)); return { MinExchangeAmount: minAmount, MaxAddressRiskPercents: useRiskFilter ? maxRisk : null, ProviderName: providerName, SelectedAddress: selected?.Address || null, SelectedMerchantId: selected?.MerchantId || null, SelectedBalance: Number.isFinite(balanceRaw) ? balanceRaw : null, Amount: amount, Addresses: addressPool.map(entry => entry.item.Address), CandidatesCount: candidates.length }; })() }}"
+        Selection: "{{ (() => { const minRaw = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates.0.MinExchangeAmount'); const min = Number(minRaw || 0); const fallbackAmount = Number(pair?.amount ?? 0); const minAmount = Number.isFinite(min) && min > 0 ? min : (Number.isFinite(fallbackAmount) ? fallbackAmount : 0); const itemsAfter = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'Items') || []; const itemsBefore = getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'Items') || []; const amlMatched = getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'Matched') === true; /* Комментарий: если AML-матч не получен, берём исходный список. */ const items = amlMatched && itemsAfter.length ? itemsAfter : itemsBefore; const dest = getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address'); const rateItems = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates') || []; const providerFromPreview = getByPath(Exchanger_ExchangeCalcLite_Preview[activeIndex], 'Rates.0.ProviderName'); const providerFallback = getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName'); const providerName = providerFromPreview || providerFallback || null; const rateItem = providerName ? rateItems.find(item => item?.ProviderName === providerName) : rateItems[0]; const availableRaw = Number(rateItem?.AvailableAmount); /* Note: cap amount by provider availability. */ const amlList = getByPath(Exchanger_GetFeesAndTerms, 'AmlCriterias') || []; const aml = providerName ? amlList.find(item => item?.ProviderName === providerName) : null; const maxRiskRaw = aml?.MaxAddressRiskPercents; const maxRisk = Number(maxRiskRaw); const useRiskFilter = Number.isFinite(maxRisk); const withBalance = items.filter(item => Number(item?.UnspentBalance ?? item?.Balance ?? 0) > minAmount); const actualWithBalance = withBalance.filter(item => item?.IsActualAml === true); const filterStrict = (list) => { const base = dest ? list.filter(item => item?.Address !== dest) : list; return base.filter(item => { if (Number(item?.HighRisk ?? 0) > 0) return false; if (!useRiskFilter) return true; const risk = Number(item?.RiskScore); return Number.isFinite(risk) && risk <= maxRisk; }); }; const filterHighRisk = (list) => { const base = dest ? list.filter(item => item?.Address !== dest) : list; return base.filter(item => Number(item?.HighRisk ?? 0) <= 0); }; const filterAny = (list) => dest ? list.filter(item => item?.Address !== dest) : list; let candidates = filterStrict(actualWithBalance); if (!candidates.length) { candidates = filterStrict(withBalance); } if (!candidates.length) { candidates = filterHighRisk(actualWithBalance); } if (!candidates.length) { candidates = filterHighRisk(withBalance); } if (!candidates.length) { candidates = filterAny(actualWithBalance); } if (!candidates.length) { candidates = filterAny(withBalance); } candidates.sort((a, b) => { const left = Number(a?.UnspentBalance ?? a?.Balance ?? 0); const right = Number(b?.UnspentBalance ?? b?.Balance ?? 0); if (right !== left) return right - left; const leftHighRisk = Number(a?.HighRisk ?? 0); const rightHighRisk = Number(b?.HighRisk ?? 0); if (leftHighRisk !== rightHighRisk) return leftHighRisk - rightHighRisk; const leftRiskScore = Number(a?.RiskScore ?? 0); const rightRiskScore = Number(b?.RiskScore ?? 0); return leftRiskScore - rightRiskScore; }); ensure(candidates.length, `Не найден адрес источника с балансом больше MinExchangeAmount и подходящим AML (Min=${minAmount}, MaxRisk=${useRiskFilter ? maxRisk : 'n/a'}).`); const selected = candidates[0]; const selectedMerchantId = selected?.MerchantId; /* Комментарий: пул адресов выбранного мерчанта оставляем для диагностики, но в prepare используем один адрес. */ const addressPool = candidates.filter(entry => entry?.MerchantId === selectedMerchantId); const balanceRaw = Number(selected?.UnspentBalance ?? selected?.Balance ?? 0); const list = Currency_GetPaymentCurrencies?.Cryptocurrencies || []; let decimals = 8; for (let i = 0; i < list.length; i += 1) { const c = list[i]; if (c && c.Symbol === pair?.sourceCurrency) { decimals = Number(c.Decimal ?? 8); break; } } if (!Number.isFinite(decimals) || decimals < 0) decimals = 8; if (decimals > 18) decimals = 18; const requestedAmount = Number(pair?.amount ?? 0); const buffer = minAmount > 0 ? Math.max(minAmount * 0.02, 0) : 0; const minWithBuffer = minAmount > 0 ? minAmount + buffer : 0; let amount = requestedAmount > 0 ? Math.max(requestedAmount, minWithBuffer) : minWithBuffer; if (Number.isFinite(availableRaw) && availableRaw > 0) amount = Math.min(amount, availableRaw); if (Number.isFinite(balanceRaw) && balanceRaw > 0) amount = Math.min(amount, balanceRaw); if (!(amount > 0)) amount = minAmount > 0 ? minAmount : 0; amount = Number(amount.toFixed(decimals)); return { MinExchangeAmount: minAmount, MaxAddressRiskPercents: useRiskFilter ? maxRisk : null, ProviderName: providerName, SelectedAddress: selected?.Address || null, SelectedMerchantId: selected?.MerchantId || null, SelectedBalance: Number.isFinite(balanceRaw) ? balanceRaw : null, Amount: amount, Addresses: addressPool.map(entry => entry?.Address).filter(Boolean), CandidatesCount: candidates.length }; })() }}"
     dependencies: [Exchanger_ExchangeCalcLite_Preview, Address_GetUnspentAddresses_Source_AfterAml, Address_GetUnspentAddresses_Destination]
 
   # Шаг: рассчитываем ExchangeCalc (deprecated эндпоинт).
@@ -422,7 +424,7 @@ steps:
   Exchanger_ExchangePrepare_Cancel:
     title: GUI подготавливаем обмен для отмены
     type: endpoint
-    use: ExchangerController.exchangePrepare
+    use: ScenarioHelperController.callWithRetry
     saveAs: Exchanger_ExchangePrepare_Cancel
     continueOnError: true
     foreach:
@@ -437,6 +439,7 @@ steps:
         AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
         FilesId: "{{ exchangePrepareFilesId }}"
         CommissionType: "{{ exchangeCommissionTypeMap[pair.sourceCurrency] }}"
+        # Передаём того же мерчанта, который участвовал в успешном ExchangeCalcLite, чтобы prepare не пересчитывал баланс на другом кошельке.
         MerchantIds:
           - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
         # Комментарий: используем один адрес отправителя для подготовки отмены.
@@ -448,8 +451,106 @@ steps:
         # Сумма обмена в валюте источника.
         Amount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount }}"
         WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
-        Comment: "{{ 'Exchange cancel ' + pair.sourceCurrency + '->' + pair.destinationCurrency }}"
+        Comment: ""
     dependencies: [Exchanger_ExchangeCalcLite]
+
+  Exchanger_ExchangePrepare_Cancel_Request:
+    title: Build cancel prepare request
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Exchanger_ExchangePrepare_Cancel_Request
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Request [' + pair.sourceCurrency + ' -> ' + pair.destinationCurrency + ']' }}"
+    request:
+      body:
+        RequestPayload:
+          Token: "{{sessionToken}}"
+          ProviderName: "{{ getByPath(Exchanger_ExchangeCalcLite[activeIndex], 'Rates.0.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName') }}"
+          AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
+          FilesId: "{{ exchangePrepareFilesId }}"
+          CommissionType: "{{ exchangeCommissionTypeMap[pair.sourceCurrency] }}"
+          MerchantIds:
+            - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
+          Addresses:
+            - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedAddress') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.Address') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.Address') }}"
+          DestinationAddress: "{{ getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address') }}"
+          SourceCurrency: "{{ pair.sourceCurrency }}"
+          DestinationCurrency: "{{ pair.destinationCurrency }}"
+          Amount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount }}"
+          WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
+          Comment: ""
+    dependencies: [Exchanger_ExchangeCalcLite]
+
+  Exchanger_ExchangePrepare_Cancel_Safe:
+    title: Call cancel prepare with captured error payload
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    saveAs: Exchanger_ExchangePrepare_Cancel_Safe
+    continueOnError: true
+    statusCheckIgnorePaths:
+      - Response
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Safe cancel prepare [' + pair.sourceCurrency + ' -> ' + pair.destinationCurrency + ']' }}"
+    request:
+      body:
+        controller: "ExchangerController"
+        method: "exchangePrepare"
+        baseBody: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Request[activeIndex], 'RequestPayload') }}"
+        retryAttempts: 1
+        retryDelayMs: 0
+        retryOnStatusError: false
+        captureErrorResponse: true
+        wrapResponseField: "Response"
+    dependencies: [Exchanger_ExchangePrepare_Cancel_Request]
+
+  Exchanger_ExchangePrepare_Cancel_Handoff:
+    title: Проверяем результат подготовки обмена для отмены
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Exchanger_ExchangePrepare_Cancel_Handoff
+    requireMatch: false
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Подготовка отмены [' + pair.sourceCurrency + ' -> ' + pair.destinationCurrency + ']' }}"
+    request:
+      body:
+        Matched: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.Status') === 'Success' && !!getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.WithdrawalId') }}"
+        PreparedId: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.WithdrawalId') }}"
+        ApiStatus: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.Status') || null }}"
+        ApiErrorCode: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.ErrorCode') || null }}"
+        ApiErrorMessage: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.ErrorMessage') || getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.Error.Message') || getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.Message') || null }}"
+        SourceMerchantId: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || null }}"
+        RequestedAmount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount || null }}"
+        MinExchangeAmount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.MinExchangeAmount') || null }}"
+        DiagnosticMessage: "{{ (function(){ var status = getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.Status') || 'Unknown'; var preparedId = getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.WithdrawalId'); if (status === 'Success' && preparedId) return 'ok'; var code = getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.ErrorCode') || 'UnknownError'; var message = getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.ErrorMessage') || getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.Error.Message') || getByPath(Exchanger_ExchangePrepare_Cancel_Safe[activeIndex], 'Response.Message') || 'empty'; var amount = getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount || 'n/a'; var minAmount = getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.MinExchangeAmount') || 'n/a'; return 'ExchangePrepare cancel flow returned Status=' + status + ', ErrorCode=' + code + ', RequestedAmount=' + amount + ', MinExchangeAmount=' + minAmount + ', Message=' + message; })() }}"
+    dependencies: [Exchanger_ExchangePrepare_Cancel_Safe]
+
+  Exchanger_ExchangePrepare_Cancel_Assert:
+    title: Assert cancel prepare
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Exchanger_ExchangePrepare_Cancel_Assert
+    requireMatch: true
+    foreach:
+      items: "{{ exchangePairs }}"
+      itemVar: pair
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Assert cancel prepare [' + pair.sourceCurrency + ' -> ' + pair.destinationCurrency + ']' }}"
+    request:
+      body:
+        Matched: "{{ (function(){ var handoff = Exchanger_ExchangePrepare_Cancel_Handoff?.[activeIndex] || {}; if (handoff.Matched === true) return true; ensure(false, handoff.DiagnosticMessage || ('ExchangePrepare cancel flow failed for [' + pair.sourceCurrency + ' -> ' + pair.destinationCurrency + '].')); return false; })() }}"
+        PreparedId: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'PreparedId') }}"
+        ApiStatus: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'ApiStatus') }}"
+        ApiErrorCode: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'ApiErrorCode') }}"
+    dependencies: [Exchanger_ExchangePrepare_Cancel_Handoff]
 
   # Отменяем подготовленный обмен.
   Exchanger_CancelExchangePrepare:
@@ -467,8 +568,8 @@ steps:
       body:
         Token: "{{sessionToken}}"
         ExchangePreparedIds:
-          - "{{ getByPath(Exchanger_ExchangePrepare_Cancel[activeIndex], 'WithdrawalId') }}"
-    dependencies: [Exchanger_ExchangePrepare_Cancel]
+          - "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'PreparedId') }}"
+    dependencies: [Exchanger_ExchangePrepare_Cancel_Assert]
 
   Exchanger_ExchangePrepare:
     title: GUI подготавливаем ExchangePrepare
@@ -488,6 +589,7 @@ steps:
         AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
         FilesId: "{{ exchangePrepareFilesId }}"
         CommissionType: "{{ exchangeCommissionTypeMap[pair.sourceCurrency] }}"
+        # Повторяем handoff по мерчанту из calc-lite и выбора адреса, чтобы избежать расхождения с предварительным расчётом.
         MerchantIds:
           - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
         # Комментарий: явно передаем единственный адрес отправителя.
@@ -499,7 +601,7 @@ steps:
         # Сумма обмена в валюте источника.
         Amount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount }}"
         WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
-        Comment: "{{ 'Exchange manual ' + pair.sourceCurrency + '->' + pair.destinationCurrency }}"
+        Comment: ""
     dependencies: [Exchanger_CancelExchangePrepare]
 
   Exchanger_GetProviders_BeforeConfirm:
@@ -562,7 +664,10 @@ execution_order:
   - Exchanger_ExchangeCalcLite_Preview
   - Exchange_SelectSource_ByMin
   - Exchanger_ExchangeCalcLite
-  - Exchanger_ExchangePrepare_Cancel
+  - Exchanger_ExchangePrepare_Cancel_Request
+  - Exchanger_ExchangePrepare_Cancel_Safe
+  - Exchanger_ExchangePrepare_Cancel_Handoff
+  - Exchanger_ExchangePrepare_Cancel_Assert
   - Exchanger_CancelExchangePrepare
   - Exchanger_ExchangePrepare
   - Exchanger_GetProviders_BeforeConfirm

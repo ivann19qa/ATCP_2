@@ -1,0 +1,7 @@
+# Negative scenarios catalog
+MerchantList_InvalidIsArchive.yaml | true
+MerchantList_InvalidIsArchive_Object.yaml | true
+MerchantList_Token_EmptyString.yaml | true
+MerchantList_Token_InvalidType_Number.yaml | true
+MerchantList_InvalidToken.yaml | true
+MerchantList_ExtraField.yaml | true

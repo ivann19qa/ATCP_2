@@ -32,7 +32,7 @@ steps:
     use: MerchantController.getMerchant
     saveAs: Merchant_GetDetails
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -49,7 +49,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
         match:
@@ -70,7 +70,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsArchive: false
@@ -86,7 +86,7 @@ steps:
     type: endpoint
     use: MerchantController.setFavoriteMerchant
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -104,7 +104,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsFavoriteOnTop: true
@@ -151,7 +151,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsArchive: false
@@ -168,7 +168,7 @@ steps:
     type: endpoint
     use: MerchantController.setFavoriteMerchant
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -185,7 +185,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           IsArchive: false
@@ -203,7 +203,7 @@ steps:
     use: AddressController.create
     saveAs: Address_CreateForMerchant
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -218,7 +218,7 @@ steps:
     saveAs: Merchant_GetAddressCount
     continueOnError: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
@@ -231,7 +231,7 @@ steps:
     use: MerchantController.getBalance
     saveAs: Merchant_GetBalance
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantchIds: "{{ [Merchant_Create?.Merchant?.Id] }}"
@@ -245,7 +245,7 @@ steps:
     use: MerchantController.getBalanceGroupByCurrency
     saveAs: Merchant_GetBalanceGroupByCurrency
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_Create?.Merchant?.Id }}"
@@ -263,7 +263,7 @@ steps:
         method: "getBalanceByMerchants"
         listPath: "Items"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Search: "{{ merchantName }}"
           SortField: "MerchantId"
@@ -299,7 +299,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: true
         match:
@@ -333,7 +333,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
         match:
@@ -376,7 +376,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
         match:

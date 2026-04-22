@@ -15,6 +15,7 @@ import { createLogger } from './logger.js';
 import { loadControllers } from './controllerLoader.js';
 
 import { resolveFromRepo, loadEnv, resolveUserKey } from '../lib/common/env.js';
+import { getRequestFieldContract } from '../lib/common/swaggerContract.js';
 
 import { writeJson } from './artifacts.js';
 
@@ -184,6 +185,25 @@ const STEP_TIMEOUT_LIMIT_MS =
   typeof configuredStepTimeout === 'number' && isFinite(configuredStepTimeout) && configuredStepTimeout > 0
     ? configuredStepTimeout
     : DEFAULT_STEP_TIMEOUT_MS;
+
+const infraErrorsConfig =
+  settings?.scenario?.infraErrors && typeof settings.scenario.infraErrors === 'object'
+    ? settings.scenario.infraErrors
+    : {};
+const infraErrorCodes = Array.isArray(infraErrorsConfig.codes) ? infraErrorsConfig.codes : [];
+const infraErrorCodeSet = new Set(
+  infraErrorCodes.map(value => String(value || '').toUpperCase()).filter(Boolean)
+);
+const infraErrorMessageContains = Array.isArray(infraErrorsConfig.messageContains)
+  ? infraErrorsConfig.messageContains
+      .map(value => String(value || '').toLowerCase())
+      .filter(Boolean)
+  : [];
+const treatHttp5xxAsInfra =
+  infraErrorsConfig.treatHttp5xxAsInfra === undefined ||
+  infraErrorsConfig.treatHttp5xxAsInfra === true ||
+  infraErrorsConfig.treatHttp5xxAsInfra === 1 ||
+  String(infraErrorsConfig.treatHttp5xxAsInfra).toLowerCase() === 'true';
 
 const LARGE_RESPONSE_THRESHOLD_BYTES = 1024 * 1024; // 1 MB
 const repoRoot = resolveFromRepo('.');
@@ -449,6 +469,95 @@ function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+function normalizeIgnorePaths(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map(item => String(item)).filter(Boolean);
+  return [String(value)];
+}
+
+function shouldIgnorePath(pathValue, ignorePaths = []) {
+  if (!pathValue || !ignorePaths.length) return false;
+  for (const raw of ignorePaths) {
+    if (!raw) continue;
+    const needle = String(raw);
+    if (!needle) continue;
+    if (pathValue === needle) return true;
+    if (pathValue.startsWith(`${needle}.`) || pathValue.startsWith(`${needle}[`)) return true;
+  }
+  return false;
+}
+
+function summarizeErrorValue(value, visited = new Set()) {
+  if (isNonEmptyString(value)) return value.trim();
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const message = summarizeErrorValue(entry, visited);
+      if (message) return message;
+    }
+    return null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  if (visited.has(value)) return null;
+  visited.add(value);
+
+  const fields = [
+    'Message',
+    'message',
+    'ErrorMessage',
+    'errorMessage',
+    'Error',
+    'error',
+    'ErrorDetails',
+    'errorDetails',
+    'ErrorDescription',
+    'error_description',
+    'Code',
+    'code',
+  ];
+  for (const field of fields) {
+    const message = summarizeErrorValue(value[field], visited);
+    if (message) {
+      if ((field === 'Code' || field === 'code') && !message.startsWith('Code:')) {
+        return `Code: ${message}`;
+      }
+      return message;
+    }
+  }
+
+  return null;
+}
+
+function extractErrorMessage(node) {
+  if (!node || typeof node !== 'object') return null;
+  const values = [
+    node.ErrorMessage,
+    node.errorMessage,
+    node.Message,
+    node.message,
+    node.ErrorDescription,
+    node.error_description,
+    node.Error,
+    node.error,
+    node.ErrorDetails,
+    node.errorDetails,
+    node.Errors,
+    node.errors,
+  ];
+  for (const value of values) {
+    const message = summarizeErrorValue(value);
+    if (message) return message;
+  }
+  return null;
+}
+
+const ERROR_STATUS_VALUES = new Set(['error', 'failed', 'failure']);
+
+function isErrorStatusValue(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return ERROR_STATUS_VALUES.has(normalized);
+}
+
 function findNestedErrorDetails(node, path = '', visited = new Set()) {
   if (!node || typeof node !== 'object') return null;
   if (visited.has(node)) return null;
@@ -488,9 +597,49 @@ function findNestedErrorDetails(node, path = '', visited = new Set()) {
   return null;
 }
 
-function detectStatusError(response) {
+function findNestedStatusError(node, path = '', visited = new Set(), options = {}) {
+  if (!node || typeof node !== 'object') return null;
+  if (visited.has(node)) return null;
+  visited.add(node);
+
+  const ignorePaths = options?.ignorePaths || [];
+  if (shouldIgnorePath(path, ignorePaths)) return null;
+
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      const childPath = `${path}[${i}]`;
+      const found = findNestedStatusError(node[i], childPath, visited, options);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  const keys = Object.keys(node);
+  const statusKey = keys.find(key => key.toLowerCase() === 'status');
+  if (statusKey && isErrorStatusValue(node[statusKey])) {
+    return {
+      status: node[statusKey],
+      message: extractErrorMessage(node),
+      path: path || 'root',
+    };
+  }
+
+  for (const key of keys) {
+    const childPath = path ? `${path}.${key}` : key;
+    const found = findNestedStatusError(node[key], childPath, visited, options);
+    if (found) return found;
+  }
+
+  return null;
+}
+
+function detectStatusError(response, options = {}) {
 
   if (!response || typeof response !== 'object') return null;
+  const resolvedOptions = {
+    ...options,
+    ignorePaths: normalizeIgnorePaths(options?.ignorePaths || options?.statusCheckIgnorePaths),
+  };
 
   const hasProp = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
@@ -546,14 +695,170 @@ function detectStatusError(response) {
     };
   }
 
+  const nestedStatusError = findNestedStatusError(response, '', new Set(), resolvedOptions);
+  if (nestedStatusError) {
+    const statusLabel = isNonEmptyString(nestedStatusError.status)
+      ? nestedStatusError.status.trim()
+      : 'Error';
+    const detail = isNonEmptyString(nestedStatusError.message)
+      ? `: ${nestedStatusError.message.trim()}`
+      : '';
+    return {
+      message: `Nested item has Status=${statusLabel} at ${nestedStatusError.path}${detail}`,
+    };
+  }
+
   if (response.response && response.response !== response && typeof response.response === 'object') {
 
-    return detectStatusError(response.response);
+    return detectStatusError(response.response, resolvedOptions);
 
   }
 
   return null;
 
+}
+
+function getValueTypeLabel(value) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+function matchesTypeSpec(value, expectedSpec) {
+  if (!expectedSpec) return true;
+  const expectedList = Array.isArray(expectedSpec) ? expectedSpec : [expectedSpec];
+  const actualType = getValueTypeLabel(value);
+  return expectedList.some(item => String(item || '').toLowerCase() === actualType);
+}
+
+function validateErrorShape(shape, payload) {
+  if (!shape || typeof shape !== 'object') return { ok: true };
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, message: 'Ошибка не содержит объекта для проверки errorShape.' };
+  }
+
+  if (Array.isArray(shape.required)) {
+    for (const path of shape.required) {
+      const value = getByPath(payload, path);
+      if (value === undefined) {
+        return { ok: false, message: `Отсутствует обязательное поле: ${path}` };
+      }
+    }
+  }
+
+  if (shape.type && typeof shape.type === 'object') {
+    for (const [path, expectedType] of Object.entries(shape.type)) {
+      const value = getByPath(payload, path);
+      if (value === undefined) {
+        return { ok: false, message: `Отсутствует поле для проверки типа: ${path}` };
+      }
+      if (!matchesTypeSpec(value, expectedType)) {
+        const actualType = getValueTypeLabel(value);
+        return {
+          ok: false,
+          message: `Некорректный тип поля ${path}. Ожидался ${expectedType}, получен ${actualType}`,
+        };
+      }
+    }
+  }
+
+  if (shape.match && typeof shape.match === 'object') {
+    const matchOk = matchesCriteria(payload, shape.match);
+    if (!matchOk) {
+      return { ok: false, message: 'Ошибка не соответствует ожидаемым значениям.' };
+    }
+  }
+
+  if (shape.arrayItems && typeof shape.arrayItems === 'object') {
+    for (const [path, expectedType] of Object.entries(shape.arrayItems)) {
+      const isWildcard = path.endsWith('.*');
+      const targetPath = isWildcard ? path.slice(0, -2) : path;
+      const targetValue = getByPath(payload, targetPath);
+      if (targetValue === undefined) {
+        return { ok: false, message: `Отсутствует поле для проверки массива: ${targetPath}` };
+      }
+
+      const validateArray = (list, label) => {
+        if (!Array.isArray(list)) {
+          return { ok: false, message: `Ожидался массив по пути ${label}` };
+        }
+        for (const item of list) {
+          if (!matchesTypeSpec(item, expectedType)) {
+            const actualType = getValueTypeLabel(item);
+            return {
+              ok: false,
+              message: `Некорректный тип элемента в ${label}. Ожидался ${expectedType}, получен ${actualType}`,
+            };
+          }
+        }
+        return { ok: true };
+      };
+
+      if (isWildcard) {
+        if (!targetValue || typeof targetValue !== 'object' || Array.isArray(targetValue)) {
+          return { ok: false, message: `Ожидался объект для проверки ${targetPath}` };
+        }
+        for (const [key, value] of Object.entries(targetValue)) {
+          const check = validateArray(value, `${targetPath}.${key}`);
+          if (!check.ok) return check;
+        }
+      } else {
+        const check = validateArray(targetValue, targetPath);
+        if (!check.ok) return check;
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
+function getErrorContext(error) {
+  if (!error || typeof error !== 'object') {
+    return { httpStatus: null, errorBody: null, errorCode: null, message: '' };
+  }
+  const response = error.response;
+  return {
+    httpStatus: response?.status ?? error.status ?? null,
+    errorBody: response?.data ?? error.data ?? null,
+    errorCode: error.code ?? null,
+    message: error.message ? String(error.message) : '',
+  };
+}
+
+function extractTokenErrorFromPayload(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const directCode = payload.ErrorCode ?? payload.errorCode ?? payload.Error?.Code ?? payload.error?.code;
+  if (String(directCode || '').toLowerCase() !== 'tokeninvaliderror') return null;
+  return {
+    code: String(directCode),
+    message:
+      payload.ErrorMessage ??
+      payload.errorMessage ??
+      payload.Error?.Description ??
+      payload.error?.message ??
+      '',
+  };
+}
+
+function extractTokenErrorFromResult(result) {
+  if (!result || typeof result !== 'object') return null;
+  return extractTokenErrorFromPayload(result.response ?? result);
+}
+
+function detectInfraFailure({ httpStatus, errorCode, message }) {
+  const statusValue = Number(httpStatus);
+  if (treatHttp5xxAsInfra && Number.isFinite(statusValue) && statusValue >= 500) {
+    return { isInfra: true, reason: `HTTP ${statusValue}` };
+  }
+  const normalizedCode = String(errorCode || '').toUpperCase();
+  if (normalizedCode && infraErrorCodeSet.has(normalizedCode)) {
+    return { isInfra: true, reason: normalizedCode };
+  }
+  const normalizedMessage = String(message || '').toLowerCase();
+  if (normalizedMessage && infraErrorMessageContains.some(item => normalizedMessage.includes(item))) {
+    return { isInfra: true, reason: message || normalizedMessage };
+  }
+  return { isInfra: false, reason: null };
 }
 
 function summarizeScenarioEntries(entries = []) {
@@ -745,6 +1050,11 @@ function normalizeScenario(obj) {
   return {
 
     scenario: obj.scenario || obj.name || stepName,
+    auth: obj.auth,
+    UserType: obj.UserType,
+    userType: obj.userType,
+    user_type: obj.user_type,
+    variables: obj.variables,
 
     steps: { [stepName]: obj },
 
@@ -814,6 +1124,28 @@ function resolveUserTypeFromObject(obj) {
   if (!obj || typeof obj !== 'object') return null;
   const raw = obj.UserType ?? obj.userType ?? obj.user_type ?? null;
   return normalizeUserTypeValue(raw);
+}
+
+function normalizeAuthModeValue(value) {
+  if (value === undefined || value === null) return null;
+  const normalized = String(value).trim().toLowerCase();
+  if (!normalized) return null;
+  if (['public', 'publicapi', 'anonymous', 'anon', 'noauth'].includes(normalized)) {
+    return 'public';
+  }
+  return 'session';
+}
+
+function resolveAuthModeFromObject(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const raw =
+    obj.auth?.mode ??
+    (typeof obj.auth === 'string' ? obj.auth : null) ??
+    obj.AuthMode ??
+    obj.authMode ??
+    obj.auth_mode ??
+    null;
+  return normalizeAuthModeValue(raw);
 }
 
 function stripInternalMetaFields(value) {
@@ -990,7 +1322,9 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
   }
 
   const raw = YAML.parse(fs.readFileSync(scenFile, 'utf8'));
-  const scenarioUserTypeRaw = resolveUserTypeFromObject(raw);
+  const scen = normalizeScenario(raw);
+  const scenarioUserTypeRaw = resolveUserTypeFromObject(scen);
+  const scenarioAuthMode = resolveAuthModeFromObject(scen) || 'session';
   const cliUserRaw = normalizeUserTypeValue(args.user);
   const envUserRaw = normalizeUserTypeValue(process.env.AUTO_USER_TYPE);
   const scenarioUserType = scenarioUserTypeRaw || cliUserRaw || envUserRaw || null;
@@ -1007,11 +1341,15 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
   const sessionCache = new Map();
 
   // Основная сессия сценария (по UserType сценария) создаётся один раз.
-  const login = await runnerLogin({ forceRefresh: !catalogRunFromEnv });
-  sessionCache.set(userKey || 'common', { ...login, userKey, userType: scenarioUserType });
-  let sessionToken = login.sessionToken;
+  let login = null;
+  let sessionToken = '';
+  if (scenarioAuthMode !== 'public') {
+    login = await runnerLogin({ forceRefresh: !catalogRunFromEnv });
+    sessionCache.set(userKey || 'common', { ...login, userKey, userType: scenarioUserType });
+    sessionToken = login.sessionToken;
+  }
 
-  const resolveStepSession = async (stepUserType) => {
+  const resolveStepSession = async (stepUserType, stepAuthMode = scenarioAuthMode) => {
     const normalizedStepUserType = normalizeUserTypeValue(stepUserType);
     if (normalizedStepUserType) {
       process.env.AUTO_USER_TYPE = String(normalizedStepUserType).trim();
@@ -1024,6 +1362,15 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       loadEnv(undefined, { useCache: true, userType: normalizedStepUserType || undefined }) || {};
     applyEnvToProcess(stepEnvVars);
     const stepUserKey = resolveUserKey(stepEnvVars, { userType: normalizedStepUserType || undefined });
+    if (stepAuthMode === 'public') {
+      return {
+        session: { sessionToken: '', loginResponse: null },
+        env: stepEnvVars,
+        userKey: stepUserKey,
+        userType: normalizedStepUserType,
+        authMode: 'public',
+      };
+    }
     const cacheKey = stepUserKey || 'common';
     let stepSession = sessionCache.get(cacheKey);
     if (!stepSession) {
@@ -1032,12 +1379,17 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       stepSession = { ...newLogin, userKey: stepUserKey, userType: normalizedStepUserType };
       sessionCache.set(cacheKey, stepSession);
     }
-    return { session: stepSession, env: stepEnvVars, userKey: stepUserKey, userType: normalizedStepUserType };
+    return {
+      session: stepSession,
+      env: stepEnvVars,
+      userKey: stepUserKey,
+      userType: normalizedStepUserType,
+      authMode: 'session',
+    };
   };
 
   await loadControllers();
 
-  const scen = normalizeScenario(raw);
   const scenName = scen.scenario || path.basename(scenFile, '.yaml');
   const scenarioNameSafe =
     sanitizeSegment(scen.scenario || scenName || 'scenario', 'scenario');
@@ -1058,16 +1410,18 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       : {};
   const ctx = { sessionToken, vars: { ...initialVars } };
   ctx.vars.sessionToken = sessionToken;
+  ctx.vars.authMode = scenarioAuthMode;
 
   const envLoginEmail = envVars.LOGIN_EMAIL || envVars.login_email;
-  // ??? ??????? ?????????? email ?? env, ????? ????? ????????? ? USER_*.
   const userScopeForReports =
-    envLoginEmail ||
-    login.loginResponse?.User?.Email ||
-    login.loginResponse?.Email ||
-    login.loginResponse?.UserName ||
-    userKey ||
-    'session';
+    scenarioAuthMode === 'public'
+      ? 'public_api'
+      : envLoginEmail ||
+        login?.loginResponse?.User?.Email ||
+        login?.loginResponse?.Email ||
+        login?.loginResponse?.UserName ||
+        userKey ||
+        'session';
 
   setAllureUserScope(userScopeForReports);
   const sanitizedUserScopeValue = sanitizeUserScopeValue(userScopeForReports);
@@ -1139,11 +1493,13 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
 
     const stepUserTypeRaw = resolveUserTypeFromObject(step);
     const stepUserType = stepUserTypeRaw || scenarioUserType || null;
+    const stepAuthMode = resolveAuthModeFromObject(step) || scenarioAuthMode;
     // Переключаем пользователя для шага (если указан), сессия берётся из кэша.
-    const stepContext = await resolveStepSession(stepUserType);
-    sessionToken = stepContext.session.sessionToken;
+    const stepContext = await resolveStepSession(stepUserType, stepAuthMode);
+    sessionToken = stepContext.session.sessionToken || '';
     ctx.sessionToken = sessionToken;
     ctx.vars.sessionToken = sessionToken;
+    ctx.vars.authMode = stepAuthMode;
 
     const ep = await getEndpointById(step.use);
     if (!ep) throw new Error(`Endpoint ?? ??????: ${step.use}`);
@@ -1245,22 +1601,42 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       payload = substitute(payload, { sessionToken });
       const injectedFields = new Set();
       const skipPinSetting = step.request?.skipPinCode;
+      const swaggerSource = stepAuthMode === 'public' ? 'public' : 'front';
+      const pinContract = await getRequestFieldContract(ep.meta?.path, 'PinCode', {
+        method: ep.meta?.method || 'POST',
+        swaggerSource,
+      });
+      const pinContractLabel = `${String(ep.meta?.method || 'POST').toUpperCase()} ${
+        pinContract.normalizedPath || ep.meta?.path || step.use
+      }`;
       const hasMeaningfulValue = value =>
         !(value === undefined || value === null || value === '');
 
       const tokenProvided =
         Object.prototype.hasOwnProperty.call(payload, 'Token') && hasMeaningfulValue(payload.Token);
-      if (!tokenProvided) {
+      if (stepAuthMode !== 'public' && !tokenProvided) {
         payload.Token = sessionToken;
         injectedFields.add('Token');
       }
 
       payload = resolveTemplateVars(payload, ctx.vars, templateHelpers);
+      const tokenManagedByRunner =
+        stepAuthMode !== 'public' &&
+        (injectedFields.has('Token') ||
+          (Object.prototype.hasOwnProperty.call(payload, 'Token') && payload.Token === sessionToken));
 
       const shouldSkipPin = skipPinSetting === true;
-      const pinResolved =
-        Object.prototype.hasOwnProperty.call(payload, 'PinCode') && hasMeaningfulValue(payload.PinCode);
-      if (!shouldSkipPin && !pinResolved) {
+      const pinProvided = Object.prototype.hasOwnProperty.call(payload, 'PinCode');
+      if (shouldSkipPin && pinContract.knownPath && !pinContract.fieldAllowed) {
+        throw new Error(`skipPinCode нельзя использовать для ${pinContractLabel}: PinCode отсутствует в Swagger contract.`);
+      }
+      if (shouldSkipPin && pinProvided) {
+        throw new Error(`PinCode нельзя передавать вместе с skipPinCode для ${pinContractLabel}.`);
+      }
+      if (pinProvided && pinContract.knownPath && !pinContract.fieldAllowed) {
+        throw new Error(`PinCode отсутствует в Swagger contract для ${pinContractLabel}.`);
+      }
+      if (stepAuthMode !== 'public' && !shouldSkipPin && !pinProvided && pinContract.fieldAllowed) {
         const pinFromEnv = getPinCodeFromEnv(stepUserType) ?? '';
         if (pinFromEnv !== '') {
           payload.PinCode = pinFromEnv;
@@ -1330,6 +1706,10 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         metaApplied = true;
       };
       const attachMeta = () => {
+        applyMeta(meta => {
+          meta.authMode = stepAuthMode;
+          meta.swaggerSource = swaggerSource;
+        });
         if (canAttachMeta && step.responseFile) {
           const rfCfg =
             typeof step.responseFile === 'object' && step.responseFile !== null
@@ -1361,8 +1741,29 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         const message = String(err?.message || '').toLowerCase();
         return message.includes('tokeninvaliderror');
       };
-      if (error && injectedFields.has('Token') && isTokenInvalidError(error)) {
-        // Refresh session once on TokenInvalidError to keep long steps running.
+      const isUnauthorizedError = err => {
+        const status = Number(
+          err?.response?.status ??
+            err?.status ??
+            err?.statusCode ??
+            err?.response?.data?.statusCode ??
+            NaN
+        );
+        if (status === 401) return true;
+        const message = String(err?.message || '').toLowerCase();
+        return message.includes('401') && message.includes('unauthorized');
+      };
+      const tokenErrorFromResult = extractTokenErrorFromResult(result);
+      if (tokenErrorFromResult && !error) {
+        error = new Error(tokenErrorFromResult.message || tokenErrorFromResult.code || 'TokenInvalidError');
+      }
+      if (
+        error &&
+        stepAuthMode !== 'public' &&
+        tokenManagedByRunner &&
+        (isTokenInvalidError(error) || isUnauthorizedError(error))
+      ) {
+        // Retry once when the session token expired in body-level errors or direct HTTP 401 responses.
         try {
           logger.warn(`[auth-refresh] ${iterationStepName}: refreshing session token`);
           const refreshed = await runnerLogin({ forceRefresh: true });
@@ -1371,10 +1772,14 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
           sessionToken = refreshed.sessionToken;
           ctx.sessionToken = sessionToken;
           ctx.vars.sessionToken = sessionToken;
+          ctx.vars.authMode = stepAuthMode;
           payload.Token = sessionToken;
           attachMeta();
           result = await ep.execute(payload);
-          error = null;
+          error = extractTokenErrorFromResult(result);
+          if (error) {
+            error = new Error(error.message || error.code || 'TokenInvalidError');
+          }
         } catch (refreshErr) {
           error = refreshErr;
         }
@@ -1388,7 +1793,6 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       }
 
       const durationMs = Date.now() - started;
-      const cleanRes = result?.response ?? result;
       const axiosTimedOut = Boolean(error && error.code === 'ECONNABORTED');
       if (timeoutLimit && skipTimeoutEnabled && axiosTimedOut) {
         forcedStepStatus = 'skipped';
@@ -1405,6 +1809,11 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         forcedSkipReason = formatTimeoutReason(durationMs);
         logger.warn(`[timeout-skip] ${iterationStepName}: ${forcedSkipReason}`);
       }
+      const errorContext = getErrorContext(error);
+      const httpStatus = errorContext.httpStatus;
+      const errorBody = errorContext.errorBody;
+      const errorCode = errorContext.errorCode;
+      const cleanRes = result?.response ?? result ?? errorBody;
       const responseSizeBytes = measureSizeInBytes(cleanRes, { pretty: true });
       const responseTooLarge = responseSizeBytes > LARGE_RESPONSE_THRESHOLD_BYTES;
       const sanitizedResponse =
@@ -1427,25 +1836,92 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       }
       const responseLinkInfo = responseTooLarge ? responseArtifactInfo : null;
       const rawErrorMessage =
-        (error && (error.message || error?.response?.data?.ErrorMessage || error?.response?.data?.error)) ||
-        '';
+        (error && (errorContext.message || errorBody?.ErrorMessage || errorBody?.error)) || '';
       let expectedErrorNote = null;
-      if (error && step.expect?.errorContains) {
-        const expectedPatterns = Array.isArray(step.expect.errorContains)
-          ? step.expect.errorContains
-          : [step.expect.errorContains];
-        const normalizedMessage = String(rawErrorMessage || '').toLowerCase();
-        const matched = expectedPatterns.some(pattern => {
-          if (!pattern) return false;
-          if (pattern instanceof RegExp) {
-            return pattern.test(rawErrorMessage || '');
+      let expectedErrorMatched = false;
+      let infraFailureNote = null;
+
+      if (error) {
+        const infraCheck = detectInfraFailure({ httpStatus, errorCode, message: rawErrorMessage });
+        if (infraCheck.isInfra) {
+          forcedStepStatus = 'broken';
+          infraFailureNote = infraCheck.reason || 'Infrastructure error';
+        }
+      }
+
+      const expectConfig = step.expect && typeof step.expect === 'object' ? step.expect : null;
+      const hasExpectations =
+        expectConfig &&
+        (expectConfig.errorContains ||
+          expectConfig.httpStatus !== undefined ||
+          expectConfig.errorShape);
+      const expectModeRaw = expectConfig ? (expectConfig.mode || expectConfig.expectMode) : null;
+      const expectMode = expectModeRaw ? String(expectModeRaw).toLowerCase() : null;
+      const requireError =
+        Boolean(expectConfig && expectConfig.requireError === true) || expectMode === 'strict';
+      if (!forcedStepStatus && hasExpectations) {
+        if (!error) {
+          if (requireError) {
+            error = new Error('Ожидалась ошибка, но запрос выполнился успешно.');
           }
-          return normalizedMessage.includes(String(pattern).toLowerCase());
-        });
-        if (matched) {
-          expectedErrorNote = rawErrorMessage || 'Ожидаемая ошибка';
-          logger.warn(`[expected-error] ${iterationStepName}: ${expectedErrorNote}`);
-          error = null;
+        } else {
+          const failures = [];
+
+          if (expectConfig.httpStatus !== undefined) {
+            const expectedList = Array.isArray(expectConfig.httpStatus)
+              ? expectConfig.httpStatus
+              : [expectConfig.httpStatus];
+            const normalizedExpected = expectedList
+              .map(value => Number(value))
+              .filter(value => Number.isFinite(value));
+            const actualStatus = Number(httpStatus);
+            if (normalizedExpected.length === 0) {
+              failures.push('Некорректно задан expect.httpStatus.');
+            } else if (!Number.isFinite(actualStatus)) {
+              failures.push(`Ожидался HTTP статус ${normalizedExpected.join(', ')}, но статус отсутствует.`);
+            } else if (!normalizedExpected.includes(actualStatus)) {
+              failures.push(
+                `Ожидался HTTP статус ${normalizedExpected.join(', ')}, получен ${actualStatus}.`
+              );
+            }
+          }
+
+          if (expectConfig.errorShape) {
+            const shapeCheck = validateErrorShape(expectConfig.errorShape, errorBody);
+            if (!shapeCheck.ok) {
+              failures.push(shapeCheck.message || 'Ошибка не соответствует errorShape.');
+            }
+          }
+
+          if (expectConfig.errorContains) {
+            const expectedPatterns = Array.isArray(expectConfig.errorContains)
+              ? expectConfig.errorContains
+              : [expectConfig.errorContains];
+            const normalizedMessage = String(rawErrorMessage || '').toLowerCase();
+            const matched = expectedPatterns.some(pattern => {
+              if (!pattern) return false;
+              if (pattern instanceof RegExp) {
+                return pattern.test(rawErrorMessage || '');
+              }
+              return normalizedMessage.includes(String(pattern).toLowerCase());
+            });
+            if (!matched) {
+              failures.push('Сообщение ошибки не содержит ожидаемый текст.');
+            } else {
+              expectedErrorNote = rawErrorMessage || 'Ожидаемая ошибка';
+            }
+          }
+
+          if (failures.length === 0) {
+            expectedErrorMatched = true;
+            if (!expectedErrorNote) {
+              expectedErrorNote = rawErrorMessage || 'Ожидаемая ошибка';
+            }
+            logger.warn(`[expected-error] ${iterationStepName}: ${expectedErrorNote}`);
+            error = null;
+          } else {
+            error = new Error(failures.join(' '));
+          }
         }
       }
 
@@ -1463,7 +1939,13 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
       }
       const executedAtIso = new Date(started).toISOString();
 
-      if (!error && forcedStepStatus !== 'skipped' && cleanRes && typeof cleanRes === 'object') {
+      if (
+        !error &&
+        forcedStepStatus !== 'skipped' &&
+        !expectedErrorMatched &&
+        cleanRes &&
+        typeof cleanRes === 'object'
+      ) {
         const hasMatchFlag =
           Object.prototype.hasOwnProperty.call(cleanRes, 'Matched') ||
           Object.prototype.hasOwnProperty.call(cleanRes, 'matched');
@@ -1501,21 +1983,33 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         logger.info(`[download] ${iterationStepName}: ${downloadFilePath}`);
       }
 
-      if (!error && forcedStepStatus !== 'skipped') {
-        const logicalStatus = detectStatusError(cleanRes);
+      if (!error && forcedStepStatus !== 'skipped' && !expectedErrorMatched) {
+        const logicalStatus = detectStatusError(cleanRes, {
+          ignorePaths: step?.statusCheckIgnorePaths,
+        });
         if (logicalStatus) {
           forcedStepStatus = 'broken';
-          expectedErrorNote = null;
           error = new Error(logicalStatus.message);
         }
       }
       if (forcedStepStatus === 'skipped' && forcedSkipReason) {
-        expectedErrorNote = forcedSkipReason;
         error = null;
       }
 
-      const stepStatus =
-        forcedStepStatus || (expectedErrorNote ? 'skipped' : error ? 'failed' : 'passed');
+      const stepStatus = forcedStepStatus || (error ? 'failed' : 'passed');
+      const reportErrorMessage =
+        forcedStepStatus === 'skipped'
+          ? forcedSkipReason
+          : forcedStepStatus === 'broken'
+          ? infraFailureNote || error?.message
+          : error?.message || null;
+      const reportSkipReason = forcedStepStatus === 'skipped' ? forcedSkipReason : null;
+      const reportError =
+        forcedStepStatus === 'skipped' && forcedSkipReason
+          ? new Error(forcedSkipReason)
+          : forcedStepStatus === 'broken' && infraFailureNote
+          ? new Error(infraFailureNote)
+          : error;
       const controllerLabel = targetControllerLabel || ep.meta?.domain || 'Unknown';
 
       const displayTitleSource = iterationTitle || iterationStepName;
@@ -1537,9 +2031,9 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
         request: requestForReports,
         response: responseTooLarge ? null : responseForReports,
         responseLink: responseLinkInfo,
-        errorMessage: expectedErrorNote || error?.message || null,
+        errorMessage: reportErrorMessage,
         downloadFile: downloadFilePath ? downloadFilePath.replace(/\\/g, '/') : null,
-        skipReason: expectedErrorNote || null,
+        skipReason: reportSkipReason,
       });
 
       if (step.title) {
@@ -1593,7 +2087,7 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
             parameters: allureParameters,
             attachments: [reqAtt, respAtt],
           },
-          { startedAt: started, durationMs, error: expectedErrorNote ? new Error(expectedErrorNote) : error }
+          { startedAt: started, durationMs, error: reportError }
         );
       }
 

@@ -1,0 +1,2 @@
+# Отдельный каталог PublicApi не подключается в общий FrontApi catalog.
+scenarios/publicApi/PublicApi_ContractSmoke.yaml | true

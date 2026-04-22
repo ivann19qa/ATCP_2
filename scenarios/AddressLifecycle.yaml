@@ -45,7 +45,7 @@ steps:
     use: MerchantController.getMerchant
     saveAs: Merchant_GetAddressOwner
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
@@ -57,7 +57,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Merchant_GetAddressOwner]
 
@@ -69,7 +69,7 @@ steps:
     saveAs: Address_GetAddressPublic
     continueOnError: true
     request:
-      skipPinCode: true
+      
       body:
         # Комментарий: берем PublicKey созданного мерчанта и валюту из списка платежных (при отсутствии возможна ошибка, шаг продолжит сценарий).
         PublicKey: "{{ (addressPublicKey = addressPublicKey || (Merchant_GetAddressOwner?.Merchant?.PublicKey || Merchant_CreateAddressOwner?.Merchant?.PublicKey || '')) }}"
@@ -89,7 +89,7 @@ steps:
       indexVar: addressCurrencyIndex
       label: "{{ addressCurrency.Symbol }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CurrencyIds: "{{ [addressCurrency.Id] }}"
@@ -107,7 +107,7 @@ steps:
       indexVar: addressCurrencyIndex
       label: "{{ addressCurrency.Symbol }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
@@ -125,7 +125,7 @@ steps:
       indexVar: addressCurrencyIndex
       label: "{{ addressCurrency.Symbol }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
@@ -138,7 +138,7 @@ steps:
     use: AddressController.addressesView
     saveAs: Address_ViewAddresses
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchiveMerchant: false
@@ -164,7 +164,7 @@ steps:
       label: "{{ addressToActivate?.CurrencySymbol || addressToActivate?.Id || 'address' }}"
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         # Комментарий: берем Id из списка AddressesView.
         Id: "{{ (addressActivationTargetId = addressToActivate?.Id, ensure(addressActivationTargetId, 'Не удалось определить Id адреса для ActivateAddress.')) }}"
@@ -181,7 +181,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchiveMerchant: false
           MerchantIds: "{{ [Merchant_CreateAddressOwner?.Merchant?.Id] }}"
@@ -208,7 +208,7 @@ steps:
     use: AddressController.getAddresses
     saveAs: Address_GetAddressesList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -233,7 +233,7 @@ steps:
     use: AddressController.merchantView
     saveAs: Address_MerchantView
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ Merchant_CreateAddressOwner?.Merchant?.Id }}"
@@ -245,7 +245,7 @@ steps:
     use: AddressController.getAddressesOnQuarantine
     saveAs: Address_GetAddressesOnQuarantine
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -259,7 +259,7 @@ steps:
     use: AddressController.getUnspentAddresses
     saveAs: Address_GetUnspent
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currency: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_Select?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для запроса GetUnspent (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstCurrencyId = addressFirstCurrencyId || addressActivatableEntry?.CurrencyId, addressFirstCurrencySymbol = addressFirstCurrencySymbol || addressActivatableEntry?.CurrencySymbol, addressFirstCurrencySymbol) }}"
@@ -272,7 +272,7 @@ steps:
     type: endpoint
     use: AddressController.updateDescription
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_Select?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для обновления описания (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
@@ -284,7 +284,7 @@ steps:
     type: endpoint
     use: AddressController.updateVisibility
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_Select?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для скрытия (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
@@ -296,7 +296,7 @@ steps:
     type: endpoint
     use: AddressController.updateVisibility
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ (ensure(addressActivatableEntry = addressActivatableEntry || (() => { const allowed = addressActivatableSymbols || ['TRX','USDT-TRC20']; const helper = Address_Select?.MatchedItem; if (helper && allowed.includes(helper.CurrencySymbol)) return helper; return (Address_ViewAddresses?.Addresses || []).find(addr => !addr?.IsGasStation && addr?.Type === 1 && allowed.includes(addr?.CurrencySymbol)); })(), 'Нет подходящего адреса для отображения (допустимы: ' + (addressActivatableSymbols || []).join(', ') + ')'), addressFirstAddressId = addressFirstAddressId || addressActivatableEntry?.Id, addressFirstAddressId) }}"
@@ -309,7 +309,7 @@ steps:
     use: AddressController.getAddresses
     saveAs: Address_GetByIdFilter
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -336,7 +336,7 @@ steps:
       encoding: binary
       responseType: arraybuffer
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantIds: "{{ [Merchant_CreateAddressOwner?.Merchant?.Id] }}"
@@ -351,7 +351,7 @@ steps:
     use: AddressController.bulkNewAddressesPrepare
     saveAs: Address_BulkPrepare
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Addresses: "{{ (Currency_GetPaymentCurrencies?.Cryptocurrencies || []).filter(c => c?.Symbol).map((currency, idx) => ({ RowId: idx + 1, MerchantName: Merchant_CreateAddressOwner?.Merchant?.Name, Currency: currency.Symbol, Label: 'Bulk_' + currency.Symbol + '_' + idx })).slice(0, 5) }}"
@@ -375,7 +375,7 @@ steps:
     use: AddressController.bulkNewAddressesRecentList
     saveAs: Address_BulkRecentList
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Address_BulkNew]
@@ -395,7 +395,7 @@ steps:
       encoding: binary
       responseType: arraybuffer
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         RecentName: "{{ ensure(bulkRecentName = bulkRecentItem?.Name, 'Не нашли подходящее имя bulk операции для скачивания лога'), bulkRecentName }}"
@@ -434,7 +434,7 @@ steps:
         method: "list"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
         match:

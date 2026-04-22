@@ -1,6 +1,10 @@
 scenario: Blockchain smoke
 UserType: user1  # Запуск от user1
 
+variables:
+  blockchainUnexpectedRootKeys: null
+  blockchainInvalidItems: null
+
 steps:
   Blockchain_GetBlockchains:
     title: Получаем список доступных блокчейнов
@@ -8,9 +12,31 @@ steps:
     use: BlockchainController.getBlockchains
     saveAs: Blockchain_GetBlockchains
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
+  Blockchain_ValidateGetBlockchains:
+    title: Проверяем контракт ответа списка блокчейнов
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Blockchain_ValidateGetBlockchains
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ Blockchain_GetBlockchains?.Status }}"
+        ErrorCode: "{{ Blockchain_GetBlockchains?.ErrorCode }}"
+        ErrorMessage: "{{ Blockchain_GetBlockchains?.ErrorMessage }}"
+        Error: "{{ Blockchain_GetBlockchains?.Error }}"
+        Blockchains: "{{ Blockchain_GetBlockchains?.Blockchains }}"
+        # Комментарий: helper используется только как транспорт диагностики, а проверка идет по фактическому ответу Blockchain_GetBlockchains.
+        UnexpectedRootKeys: "{{ (function(){ var response = Blockchain_GetBlockchains || {}; var allowedKeys = ['Status', 'ErrorCode', 'ErrorMessage', 'Error', 'Blockchains']; blockchainUnexpectedRootKeys = Object.keys(response).filter(function(key){ return allowedKeys.indexOf(key) === -1; }); return blockchainUnexpectedRootKeys; })() }}"
+        # Комментарий: проверяем типы и запрещаем лишние поля в элементах Blockchains согласно Wallet.BlockchainVM.
+        InvalidBlockchainItems: "{{ (function(){ var items = Array.isArray(Blockchain_GetBlockchains?.Blockchains) ? Blockchain_GetBlockchains.Blockchains : []; var allowedItemKeys = ['Id', 'Name', 'IsActive']; blockchainInvalidItems = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; var itemKeys = item && typeof item === 'object' ? Object.keys(item) : []; var extraKeys = itemKeys.filter(function(key){ return allowedItemKeys.indexOf(key) === -1; }); var idOk = item && typeof item.Id === 'number' && isFinite(item.Id) && Math.floor(item.Id) === item.Id; var nameOk = item && (item.Name === null || typeof item.Name === 'string'); var isActiveOk = item && typeof item.IsActive === 'boolean'; if (!item || typeof item !== 'object' || extraKeys.length > 0 || !idOk || !nameOk || !isActiveOk) { blockchainInvalidItems.push({ Index: i, ExtraKeys: extraKeys, Id: item && item.Id !== undefined ? item.Id : null, Name: item && Object.prototype.hasOwnProperty.call(item, 'Name') ? item.Name : null, IsActive: item && Object.prototype.hasOwnProperty.call(item, 'IsActive') ? item.IsActive : null }); } } return blockchainInvalidItems; })() }}"
+        # Контракт 200-ответа: Status=Success, ошибки пустые, Blockchains — непустой массив без лишних полей на корне и в элементах.
+        Matched: "{{ Blockchain_GetBlockchains?.Status === 'Success' && Blockchain_GetBlockchains?.ErrorCode === null && Blockchain_GetBlockchains?.ErrorMessage === null && Blockchain_GetBlockchains?.Error === null && Array.isArray(Blockchain_GetBlockchains?.Blockchains) && Blockchain_GetBlockchains.Blockchains.length > 0 && Array.isArray(blockchainUnexpectedRootKeys) && blockchainUnexpectedRootKeys.length === 0 && Array.isArray(blockchainInvalidItems) && blockchainInvalidItems.length === 0 }}"
+    dependencies: [Blockchain_GetBlockchains]
+
 execution_order:
   - Blockchain_GetBlockchains
+  - Blockchain_ValidateGetBlockchains

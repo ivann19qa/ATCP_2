@@ -5,6 +5,7 @@ variables:
   bulkMerchantName: null
   bulkMerchantLabel: null
   bulkMerchantId: null
+  bulkRecentName: null
 
 steps:
   Merchant_BulkPrepare:
@@ -13,7 +14,7 @@ steps:
     use: MerchantController.bulkCreateMerchantPrepare
     saveAs: Merchant_BulkPrepare
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Merchants:
@@ -36,7 +37,7 @@ steps:
     request:
       body:
         Token: "{{sessionToken}}"
-        PinCode: ""
+        PinCode: "${env:PINCODE}"
         Id: "{{ Merchant_BulkPrepare?.Id }}"
     dependencies: [Merchant_BulkPrepare]
 
@@ -51,7 +52,6 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
           Search: "{{ bulkMerchantName }}"
@@ -73,7 +73,7 @@ steps:
     use: MerchantController.bulkCreateMerchantRecentList
     saveAs: Merchant_BulkRecentListDirect
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Merchant_BulkCreate]
@@ -89,13 +89,11 @@ steps:
         method: "bulkCreateMerchantRecentList"
         listPath: "Data"
         baseBody:
-          __skipPinCode: true
           Token: "{{sessionToken}}"
         # Keep raw response for Allure so Name is visible.
         includeRawResponses: true
         match:
-          Name:
-            $contains: "{{ Merchant_BulkPrepare?.Id }}"
+          Name: "{{ bulkRecentName = bulkRecentName || (() => { const items = Merchant_BulkRecentListDirect?.Data || Merchant_BulkRecentListDirect?.Items || []; if (!items.length) return ''; const sorted = items.slice().sort((a, b) => { const left = Date.parse(a?.Created || ''); const right = Date.parse(b?.Created || ''); return (isNaN(right) ? 0 : right) - (isNaN(left) ? 0 : left); }); return sorted[0]?.Name || ''; })() }}"
         startPage: 1
         pageSize: 50
         maxPages: 1
@@ -104,7 +102,7 @@ steps:
         stopWhenFound: true
         retryAttempts: 12
         retryDelayMs: 5000
-    dependencies: [Merchant_BulkCreate]
+    dependencies: [Merchant_BulkCreate, Merchant_BulkRecentListDirect]
 
   Merchant_BulkRecentLog:
     title: Скачиваем лог выбранной bulk-операции
@@ -112,7 +110,7 @@ steps:
     use: MerchantController.bulkCreateMerchantRecentLog
     saveAs: Merchant_BulkRecentLog
     foreach:
-      items: "{{ (() => { const items = Merchant_BulkRecentList?.Items || Merchant_BulkRecentList?.Data || []; const match = items.filter(item => (item?.Name || '').includes(String(Merchant_BulkPrepare?.Id))); return (match.length ? match : items).slice(0, 1); })() }}"
+      items: "{{ (() => { const items = Merchant_BulkRecentList?.Items || Merchant_BulkRecentList?.Data || []; const matchName = String(bulkRecentName || ''); const match = matchName ? items.filter(item => (item?.Name || '') === matchName) : []; return (match.length ? match : items).slice(0, 1); })() }}"
       itemVar: bulkRecentItem
       allowEmpty: true
       label: "{{ bulkRecentItem?.Name || 'нет записей' }}"
@@ -121,7 +119,7 @@ steps:
       encoding: binary
       responseType: arraybuffer
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         RecentName: "{{ ensure(bulkRecentItem?.Name, 'Не нашли подходящее имя bulk операции для скачивания лога') }}"
@@ -136,7 +134,7 @@ steps:
       name: "{order}_merchant_report_{datetime}.xlsx"
       encoding: binary
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Format: 1
@@ -151,7 +149,7 @@ steps:
     request:
       body:
         Token: "{{sessionToken}}"
-        PinCode: ""
+        PinCode: "${env:PINCODE}"
         Id: "{{ ensure(bulkMerchantId = bulkMerchantId || Merchant_BulkFetchCreated?.MatchedItem?.Id, 'Не удалось получить Id созданного мерчанта из шага Merchant_BulkFetchCreated') }}"
         IsArchive: true
     dependencies: [Merchant_BulkFetchCreated]
@@ -163,7 +161,7 @@ steps:
     request:
       body:
         Token: "{{sessionToken}}"
-        PinCode: ""
+        PinCode: "${env:PINCODE}"
         Id: "{{ ensure(bulkMerchantId || Merchant_BulkFetchCreated?.MatchedItem?.Id, 'Не удалось получить Id мерчанта для удаления') }}"
     dependencies: [Merchant_BulkArchive]
 
@@ -178,7 +176,6 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
           Token: "{{sessionToken}}"
           IsArchive: false
           Search: "{{ bulkMerchantName }}"

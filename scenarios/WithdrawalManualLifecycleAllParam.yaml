@@ -86,7 +86,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
   Merchant_ListWallets:
     title: Получаем список активных мерчантов
@@ -94,7 +94,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListWallets
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -106,7 +106,7 @@ steps:
     use: CurrencyController.getQuotes
     saveAs: Currency_GetQuotes
     request:
-      skipPinCode: true
+      
       body:
     dependencies: [Merchant_ListWallets]
 
@@ -126,7 +126,7 @@ steps:
     use: CurrencyController.getCommissionsSettings
     saveAs: Currency_GetCommissionsSettings
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Currencies: "{{ manualAllParamCurrencySymbols }}"
@@ -138,7 +138,7 @@ steps:
     use: WithdrawalController.getStrategies
     saveAs: Withdrawal_GetStrategies
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_GetCommissionsSettings]
@@ -161,7 +161,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Список мерчантов формируется один раз и используется дальше.
           MerchantIds: "{{ (manualAllParamMerchantIds = manualAllParamMerchantIds || (function(){ var list = Merchant_ListWallets?.Merchants || []; var ids = []; var i = 0; for (; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } return ids; })(), manualAllParamMerchantIds) }}"
@@ -196,7 +196,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds:
             - "{{ gasTarget.merchantId }}"
@@ -232,7 +232,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Используем ранее рассчитанный список мерчантов.
           MerchantIds: "{{ manualAllParamMerchantIds }}"
@@ -272,7 +272,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds: "{{ manualAllParamMerchantIds }}"
           CurrencyIds:
@@ -307,7 +307,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         WithdrawalStrategy: "{{ comboItem.combo.strategyId }}"
@@ -333,7 +333,7 @@ steps:
       indexVar: activeIndex
       labelTemplate: "{{ 'Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ comboItem.combo.commissionType }}"
@@ -388,7 +388,7 @@ steps:
         method: "getTransactionsInProcess"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Берем окно от момента подтверждения, чтобы не цеплять старые транзакции.
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
@@ -426,7 +426,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Окно поиска от момента подтверждения, чтобы не подцепить старые транзакции.
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
@@ -478,7 +478,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
           # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
@@ -516,7 +516,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
           # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
@@ -561,7 +561,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
           # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
@@ -600,7 +600,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
           # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
@@ -639,7 +639,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
           # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
@@ -676,7 +676,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[chainItem.activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"
           # ToDate с запасом, чтобы ретраи не "отрезали" транзакции, появившиеся позже старта шага.
@@ -715,7 +715,7 @@ steps:
         method: "getTransactions"
         listPath: "Transactions"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Фильтруем по окну от момента подтверждения, чтобы не схватить старые успешные транзакции.
           FromDate: "{{ (function(){ var ts = (manualAllParamConfirmTimes || [])[activeIndex]; var windowMin = Number(manualAllParamFinalStatusWindowMinutes ?? 10); if (!isFinite(windowMin) || windowMin < 0) windowMin = 10; var base = ts ? new Date(ts).getTime() : Date.now() - 24 * 60 * 60 * 1000; if (!isFinite(base)) base = Date.now() - 24 * 60 * 60 * 1000; return new Date(base - windowMin * 60 * 1000).toISOString(); })() }}"

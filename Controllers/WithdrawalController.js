@@ -278,30 +278,6 @@ class WithdrawalController extends BaseController {
     // --- Methods for Review ---
 
     /**
-     * Creates a withdrawal review (single) (POST /Withdrawal/WithdrawalReview).
-     * @param {object} payload - Object with Id, IsApproved, Comment, PinCode, and Token.
-     * @returns {object} API response.
-     */
-    async withdrawalReview(payload) {
-        if (!payload?.Id) throw new Error('Withdrawal Id is required.');
-        const result = await this.post('WithdrawalReview', payload);
-        this.saveArtifact('withdrawalReview', result, payload.Id);
-        return result;
-    }
-
-    /**
-     * Creates a withdrawal review (bulk) (POST /Withdrawal/BulkWithdrawalReview).
-     * @param {object} payload - Object with Ids, IsApproved, Comment, PinCode, and Token.
-     * @returns {object} API response.
-     */
-    async bulkWithdrawalReview(payload) {
-        if (!payload?.Ids || payload.Ids.length === 0) throw new Error('Withdrawal Ids are required.');
-        const result = await this.post('BulkWithdrawalReview', payload);
-        this.saveArtifact('bulkWithdrawalReview', result, 'bulk');
-        return result;
-    }
-
-    /**
      * Retrieves withdrawal review details (POST /Withdrawal/WithdrawalReviewDetails).
      * @param {object} payload - Object with withdrawal Id and Token.
      * @returns {object} API response with WithdrawalReviewDetails.
@@ -481,16 +457,6 @@ Limited to 200 items
         return result;
     }
 
-    /**
-     * Method of aproving orders (POST /Withdrawal/WithdrawalApproveOrder)
-     * @param {object} payload - Request payload (optional or bodyless)
-     * @returns {object} API response
-     */
-    async withdrawalApproveOrder(payload) {
-        const result = await this.post('WithdrawalApproveOrder', payload);
-        this.saveArtifact('withdrawalApproveOrder', result, 'auto');
-        return result;
-    }
 }
 
 export default new WithdrawalController();

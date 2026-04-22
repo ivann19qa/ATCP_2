@@ -1,0 +1,29 @@
+scenario: MerchantList_InvalidIsArchive_Object
+UserType: user1
+
+steps:
+  P0_MerchantList_IsArchive_Object_Expect400:
+    title: P0 | Merchant/List | IsArchive={} | expect 400 (RFC9110)
+    type: endpoint
+    use: MerchantController.list
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        # Invalid type to trigger validation error.
+        IsArchive: {}
+    expect:
+      requireError: true
+      httpStatus: 400
+      errorShape:
+        required: ["errors", "title", "status"]
+        type:
+          errors: object
+          title: string
+          status: number
+        match:
+          status: 400
+        arrayItems:
+          "errors.*": string
+
+execution_order:
+  - P0_MerchantList_IsArchive_Object_Expect400

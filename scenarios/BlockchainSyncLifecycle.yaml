@@ -21,7 +21,7 @@ steps:
         method: "getAddresses"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 50
@@ -40,7 +40,7 @@ steps:
     use: BlockchainSyncController.start
     saveAs: BlockchainSync_StartPrimary
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         SyncBy: 1
@@ -65,7 +65,7 @@ steps:
     use: BlockchainSyncController.stop
     saveAs: BlockchainSync_StopPrimary
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         SyncId: "{{ ensure(blockchainSyncPrimaryId, 'SyncId для остановки не определён.') }}"
@@ -77,7 +77,7 @@ steps:
     use: BlockchainSyncController.start
     saveAs: BlockchainSync_StartSecondary
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         SyncBy: 1
@@ -95,7 +95,7 @@ steps:
     use: BlockchainSyncController.stopList
     saveAs: BlockchainSync_StopListSecondary
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         SyncIds: "{{ [ (ensure(blockchainSyncSecondaryId = blockchainSyncSecondaryId || BlockchainSync_StartSecondary.SyncId, 'Не удалось получить SyncId для пакетной остановки.'), blockchainSyncSecondaryId) ] }}"
@@ -107,7 +107,7 @@ steps:
     use: BlockchainSyncController.history
     saveAs: BlockchainSync_History
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: 1

@@ -14,7 +14,7 @@ steps:
     use: FilesController.upload
     saveAs: Files_UploadTemp
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         File:
@@ -29,7 +29,7 @@ steps:
     use: FilesController.list
     saveAs: Files_ListUploaded
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         RequestedIds:
@@ -46,7 +46,7 @@ steps:
       encoding: binary
       responseType: arraybuffer
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ (() => { const fileId = ensure(uploadedFileId = uploadedFileId || Files_UploadTemp?.Id, 'Не удалось определить Id файла для скачивания.'); const entry = (Files_ListUploaded?.Files || []).find(item => item?.Id === fileId); if (!entry) throw new Error('Файл не найден в ответе Files/List.'); return fileId; })() }}"
@@ -58,7 +58,7 @@ steps:
     use: FilesController.delete
     saveAs: Files_DeleteUploaded
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Id: "{{ (() => { const fileId = ensure(uploadedFileId = uploadedFileId || Files_UploadTemp?.Id, 'Не удалось определить Id файла для удаления.'); const raw = Files_DownloadUploaded; if (!raw) throw new Error('Нет данных скачанного файла, сравнение невозможно.'); let buffer; if (Buffer.isBuffer(raw)) buffer = raw; else if (raw instanceof ArrayBuffer) buffer = Buffer.from(new Uint8Array(raw)); else if (ArrayBuffer.isView(raw)) buffer = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength); else if (typeof raw === 'string') buffer = Buffer.from(raw, 'base64'); else buffer = Buffer.from(String(raw)); const downloadedText = buffer.toString('utf8'); if (downloadedText !== filesPlainText) { throw new Error('Содержимое скачанного файла отличается от загруженного.'); } return fileId; })() }}"
@@ -81,7 +81,7 @@ steps:
         maxPages: 1
         stopWhenFound: true
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           RequestedIds:
             - "{{ ensure(uploadedFileId, 'Не удалось определить Id файла для финальной проверки.') }}"

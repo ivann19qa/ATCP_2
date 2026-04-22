@@ -61,7 +61,7 @@ steps:
     use: BillingController.getBalance
     saveAs: Billing_GetBalance
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
 
@@ -71,7 +71,7 @@ steps:
     use: GasStationController.getGasStationsByMerchant
     saveAs: GasStation_GetByMerchant
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Page: "{{ manualGasStationMerchantPage }}"
@@ -88,7 +88,7 @@ steps:
     use: MerchantController.list
     saveAs: Merchant_ListActive
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         IsArchive: false
@@ -111,7 +111,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Merchant_SelectForGasStation]
@@ -133,7 +133,7 @@ steps:
     use: SettingsController.getBillingSettings
     saveAs: Settings_GetBillingSettings
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Currency_SelectForGasStation]
@@ -144,7 +144,7 @@ steps:
     use: GasStationController.create
     saveAs: GasStation_Create
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         Name: "{{ manualGasStationName = manualGasStationName || ('GS_Auto_' + Date.now()) }}"
@@ -163,7 +163,7 @@ steps:
     use: GasStationController.getGasStationsByCurrency
     saveAs: GasStation_GetByCurrency
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CurrencyId: "{{ manualGasStationCurrencyId }}"
@@ -175,7 +175,7 @@ steps:
     use: GasStationController.getGasStationAddresses
     saveAs: GasStation_GetAddresses
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         MerchantId: "{{ manualGasStationMerchantId }}"
@@ -204,7 +204,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           # Комментарий: используем список активных мерчантов, чтобы найти доступный адрес.
           MerchantIds: "{{ (function(){ var list = Merchant_ListActive?.Merchants || []; var ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } if (!ids.length && manualGasStationMerchantId) ids = [manualGasStationMerchantId]; ensure(ids.length > 0, 'Не удалось сформировать список мерчантов для подбора адреса.'); return ids; })() }}"
@@ -262,7 +262,7 @@ steps:
   TopUp_ManualConfirm:
     title: Подтверждаем пополнение газовой станции
     type: endpoint
-    use: WithdrawalController.manualWithdrawal
+    use: WithdrawalController.manualWithdrawalConfirm
     saveAs: TopUp_ManualConfirm
     request:
       body:
@@ -282,7 +282,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds:
             - "{{ manualGasStationMerchantId }}"
@@ -356,7 +356,7 @@ steps:
     use: TransactionController.getTransactionsInProcess
     saveAs: Transaction_InProcess
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         FromDate: "{{ manualGasStationInProcessFromDate }}"

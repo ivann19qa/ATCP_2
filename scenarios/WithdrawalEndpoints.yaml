@@ -12,6 +12,10 @@ variables:
   withdrawalEndpointDestinationAddress: null
   withdrawalEndpointSourceMerchantId: null
   withdrawalEndpointDestinationMerchantId: null
+  withdrawalCancelFlowComment: null
+  withdrawalCancelFlowUidTag: null
+  withdrawalCancelFlowRetryAttempts: 20
+  withdrawalCancelFlowRetryDelayMs: 3000
   # Параметры для расчета gross amount (SafetyLevel 2/3).
   withdrawalGrossSafetyLevels: [2, 3]
   withdrawalGrossCommissionType: 0
@@ -51,7 +55,7 @@ steps:
     use: CurrencyController.getPaymentCurrencies
     saveAs: Currency_GetPaymentCurrencies
     request:
-      skipPinCode: true
+      
       body:
 
   # Выбираем исходного мерчанта без proxy, чтобы получить адрес отправителя.
@@ -67,7 +71,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -100,7 +104,7 @@ steps:
         method: "get"
         listPath: "Merchants"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           IsArchive: false
           Page: 1
@@ -134,7 +138,7 @@ steps:
         method: "getPaymentCurrencies"
         listPath: "Cryptocurrencies"
         baseBody:
-          __skipPinCode: true
+          
         match:
           Symbol: "{{ withdrawalEndpointCurrency }}"
         pageField: null
@@ -159,7 +163,7 @@ steps:
         method: "getPaymentCurrencies"
         listPath: "Cryptocurrencies"
         baseBody:
-          __skipPinCode: true
+          
         match:
           Symbol: "{{ withdrawalCommissionCurrency }}"
         pageField: null
@@ -184,7 +188,7 @@ steps:
         method: "getUnspentAddresses"
         listPath: "UnspentAddresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Currency: "{{ withdrawalEndpointCurrency }}"
           MerchantIds:
@@ -219,7 +223,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds:
             - "{{ (function(){ var dest = getByPath(Merchant_SelectDestination, 'MatchedItem.Id'); return dest || getByPath(Merchant_SelectSource, 'MatchedItem.Id'); })() }}"
@@ -256,7 +260,7 @@ steps:
         method: "getUnspentAddresses"
         listPath: "UnspentAddresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           Currency: "{{ withdrawalCommissionCurrency }}"
           MerchantIds:
@@ -296,7 +300,7 @@ steps:
         method: "addressesView"
         listPath: "Addresses"
         baseBody:
-          __skipPinCode: true
+          
           Token: "{{sessionToken}}"
           MerchantIds:
             - "{{ (function(){ var dest = getByPath(Merchant_SelectDestination, 'MatchedItem.Id'); return dest || getByPath(Merchant_SelectSource, 'MatchedItem.Id'); })() }}"
@@ -348,7 +352,7 @@ steps:
     type: endpoint
     use: WithdrawalController.getPaymentRequests
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Withdrawal_PrepareContext]
@@ -358,7 +362,7 @@ steps:
     type: endpoint
     use: WithdrawalController.getAmlPendingAddresses
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
     dependencies: [Withdrawal_GetPaymentRequests]
@@ -375,7 +379,7 @@ steps:
       labelTemplate: "{{ 'Комиссия BTC, тип ' + commissionType }}"
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CryptoCurrency: "{{ withdrawalCommissionCurrency }}"
@@ -397,7 +401,7 @@ steps:
       itemVar: safetyLevel
       labelTemplate: "{{ 'SafetyLevel ' + safetyLevel }}"
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ withdrawalEndpointCommissionType }}"
@@ -428,7 +432,7 @@ steps:
     saveAs: Withdrawal_Prepare
     continueOnError: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ withdrawalEndpointCommissionType }}"
@@ -455,61 +459,115 @@ steps:
       itemVar: preparedId
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         WithdrawalPreparedIds:
           - "{{ preparedId }}"
     dependencies: [Withdrawal_Prepare]
 
-  Transaction_InProcess:
-    title: Получаем транзакции в обработке
+  Withdrawal_CancelTransactions_PrepareContext:
+    title: Готовим контекст для CancelTransactions
     type: endpoint
-    use: TransactionController.getTransactionsInProcess
-    saveAs: Transaction_InProcess
-    continueOnError: true
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_CancelTransactions_PrepareContext
     request:
-      skipPinCode: true
       body:
-        Token: "{{sessionToken}}"
-        Page: 1
-        Count: 20
+        # Комментарий: создаем уникальный UID-комментарий, чтобы связать cancelTransactions только с транзакцией текущего прогона.
+        Context: "{{ (function(){ var now = new Date(); var stamp = now.toISOString(); var raw = stamp + '|CancelTransactions|' + withdrawalEndpointCurrency + '|' + withdrawalEndpointSourceMerchantId + '|' + withdrawalEndpointAmount; var hash = 0; for (var i = 0; i < raw.length; i += 1) { hash = ((hash << 5) - hash) + raw.charCodeAt(i); hash |= 0; } var uid = Math.abs(hash).toString(36) + '-' + now.getTime(); var uidTag = 'UID ' + uid; var comment = '[CancelTransactions | ' + withdrawalEndpointCurrency + '] | ' + uidTag + ' | TS ' + stamp; withdrawalCancelFlowUidTag = uidTag; withdrawalCancelFlowComment = comment; return { Comment: comment, UidTag: uidTag, SourceAddress: withdrawalEndpointSourceAddress, DestinationAddress: withdrawalEndpointDestinationAddress, Amount: withdrawalEndpointAmount, MerchantId: withdrawalEndpointSourceMerchantId }; })() }}"
     dependencies: [Withdrawal_CancelPrepare]
 
-  Transaction_ListRecent:
-    title: Получаем последние транзакции (fallback)
+  Withdrawal_CancelTransactions_Prepare:
+    title: Готовим вывод для CancelTransactions
     type: endpoint
-    use: TransactionController.getTransactions
-    saveAs: Transaction_ListRecent
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_CancelTransactions_Prepare
     continueOnError: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
-        Page: 1
-        Count: 20
-        SortField: "Date"
-        SortDirection: "DESC"
-    dependencies: [Transaction_InProcess]
+        CommissionType: "{{ withdrawalEndpointCommissionType }}"
+        SafetyLevel: "{{ withdrawalEndpointSafetyLevel }}"
+        WithdrawalStrategy: "{{ withdrawalEndpointStrategy }}"
+        CurrencySymbol: "{{ withdrawalEndpointCurrency }}"
+        MerchantIds:
+          - "{{ withdrawalEndpointSourceMerchantId }}"
+        Addresses:
+          - "{{ withdrawalEndpointSourceAddress }}"
+        DestinationAddress: "{{ withdrawalEndpointDestinationAddress }}"
+        RiskLevels: "{{ withdrawalEndpointRiskLevels }}"
+        Amount: "{{ withdrawalEndpointAmount }}"
+        # Комментарий: передаем уникальный Comment, чтобы потом искать ровно текущую транзакцию, а не broad-список.
+        Comment: "{{ withdrawalCancelFlowComment }}"
+    dependencies: [Withdrawal_CancelTransactions_PrepareContext]
 
-  # Отменяем только одну транзакцию, если она найдена, чтобы не нарушать тестовый стенд.
+  Withdrawal_CancelTransactions_Confirm:
+    title: Подтверждаем вывод для CancelTransactions
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_CancelTransactions_Confirm
+    continueOnError: true
+    foreach:
+      items: "{{ Withdrawal_CancelTransactions_Prepare?.WithdrawalId ? [Withdrawal_CancelTransactions_Prepare.WithdrawalId] : [] }}"
+      itemVar: preparedId
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ preparedId }}"
+        SafetyLevel: "{{ withdrawalEndpointSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Withdrawal_CancelTransactions_Prepare]
+
+  Db_CancelTransactions_Current:
+    title: Находим текущую транзакцию CancelTransactions в БД
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_CancelTransactions_Current
+    request:
+      body:
+        # Комментарий: берем только транзакцию текущего прогона по точному Comment/UID и фактическим полям цепочки.
+        sql: "SELECT Id, OrderId, Type, Status, TxId, Comment, SenderAddresses, DestinationAddress, MerchantId, Created, Modified FROM transactions WHERE Comment = ? AND Type = 2 AND MerchantId = ? AND DestinationAddress = ? AND SenderAddresses LIKE CONCAT('%', ?, '%') AND Created >= NOW() - INTERVAL 2 HOUR ORDER BY Id DESC LIMIT 5"
+        params:
+          - "{{ withdrawalCancelFlowComment }}"
+          - "{{ withdrawalEndpointSourceMerchantId }}"
+          - "{{ withdrawalEndpointDestinationAddress }}"
+          - "{{ withdrawalEndpointSourceAddress }}"
+        single: true
+        retryAttempts: "{{ withdrawalCancelFlowRetryAttempts }}"
+        retryDelayMs: "{{ withdrawalCancelFlowRetryDelayMs }}"
+    dependencies: [Withdrawal_CancelTransactions_Confirm]
+
+  Withdrawal_CancelTransactions_RequestData:
+    title: Формируем запрос для CancelTransactions
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_CancelTransactions_RequestData
+    request:
+      body:
+        # Комментарий: endpoint получает Id только из точной записи БД текущей цепочки, без broad-поиска по спискам.
+        RequestItems: "{{ (function(){ var tx = Db_CancelTransactions_Current?.Single || null; if (!tx) return []; return [{ TransactionId: Number(tx.Id), TxId: String(tx.TxId || ''), Status: Number(tx.Status), Comment: String(tx.Comment || '') }]; })() }}"
+        Reason: "{{ (function(){ var tx = Db_CancelTransactions_Current?.Single || null; if (!tx) return 'Не найдена текущая TRX-транзакция CancelTransactions по точному Comment/UID в БД.'; return 'ready'; })() }}"
+    dependencies: [Db_CancelTransactions_Current]
+
   Withdrawal_CancelTransactions:
-    title: Пытаемся отменить транзакцию в обработке
+    title: Отменяем транзакцию текущей цепочки
     type: endpoint
     use: WithdrawalController.cancelTransactions
     continueOnError: true
     foreach:
-      # Комментарий: если in-process пуст, берем последнюю транзакцию из общего списка.
-      items: "{{ (function(){ var inProcess = Transaction_InProcess?.Transactions || []; if (inProcess.length) return inProcess.slice(0, 1); var fallback = Transaction_ListRecent?.Transactions || []; return fallback.slice(0, 1); })() }}"
-      itemVar: txItem
+      # Комментарий: endpoint работает только по точному TransactionId из БД текущего прогона.
+      items: "{{ Withdrawal_CancelTransactions_RequestData?.RequestItems || [] }}"
+      itemVar: cancelItem
       allowEmpty: true
     request:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
         TransactionIds:
-          - "{{ txItem.Id }}"
-    dependencies: [Transaction_ListRecent]
+          - "{{ cancelItem.TransactionId }}"
+    dependencies: [Withdrawal_CancelTransactions_RequestData]
 
   # Подготовка контекста для ReplaceByFee: BTC, комиссия ниже Slow, UID-комментарий.
   Withdrawal_ReplaceByFee_PrepareContext:
@@ -536,7 +594,7 @@ steps:
       itemVar: rbfItem
       allowEmpty: true
     request:
-      skipPinCode: true
+      
       body:
         Token: "{{sessionToken}}"
         CommissionType: "{{ withdrawalReplaceByFeeCommissionTypePrepare }}"
@@ -576,42 +634,36 @@ steps:
         SendMode: 0
     dependencies: [Withdrawal_ReplaceByFee_Prepare]
 
-  # Ожидаем TxId по UID-комментарию для BTC ReplaceByFee.
-  Transaction_ReplaceByFee_WaitForTxId:
-    title: Ожидаем TxId для ReplaceByFee (BTC)
+  Db_ReplaceByFee_Current:
+    title: Находим текущую транзакцию ReplaceByFee в БД
     type: endpoint
-    use: ScenarioHelperController.paginatedList
-    saveAs: Transaction_ReplaceByFee_WaitForTxId
-    continueOnError: true
-    foreach:
-      items: "{{ withdrawalReplaceByFeeUidTag ? [withdrawalReplaceByFeeUidTag] : [] }}"
-      itemVar: uidTag
-      allowEmpty: true
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_ReplaceByFee_Current
     request:
       body:
-        controller: "TransactionController"
-        method: "getTransactions"
-        listPath: "Transactions"
-        baseBody:
-          __skipPinCode: true
-          Token: "{{sessionToken}}"
-          FromDate: null
-          ToDate: null
-          Page: 1
-          Count: 50
-          Search: "{{ uidTag }}"
-          SortField: "Date"
-          SortDirection: "DESC"
-          Filter: null
-        match:
-          Cryptocurrency: "{{ withdrawalReplaceByFeeCurrency }}"
-          TxId:
-            $ne: null
-          Comment:
-            $contains: "{{ uidTag }}"
+        # Комментарий: берем только точную BTC-транзакцию текущего прогона по уникальному Comment/UID и фактическим адресам.
+        sql: "SELECT Id, OrderId, Type, Status, TxId, Comment, SenderAddresses, DestinationAddress, MerchantId, Created, Modified FROM transactions WHERE Comment = ? AND Type = 2 AND MerchantId = ? AND DestinationAddress = ? AND SenderAddresses LIKE CONCAT('%', ?, '%') AND Created >= NOW() - INTERVAL 2 HOUR ORDER BY Id DESC LIMIT 5"
+        params:
+          - "{{ withdrawalReplaceByFeeComment }}"
+          - "{{ withdrawalReplaceByFeeMerchantId }}"
+          - "{{ withdrawalReplaceByFeeDestinationAddress }}"
+          - "{{ withdrawalReplaceByFeeSourceAddress }}"
+        single: true
         retryAttempts: "{{ withdrawalReplaceByFeeWaitRetryAttempts }}"
         retryDelayMs: "{{ withdrawalReplaceByFeeWaitRetryDelayMs }}"
     dependencies: [Withdrawal_ReplaceByFee_Confirm]
+
+  Withdrawal_ReplaceByFee_RequestData:
+    title: Формируем запрос для ReplaceByFee
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_ReplaceByFee_RequestData
+    request:
+      body:
+        # Комментарий: если у точной транзакции в БД еще нет TxId, пропускаем endpoint без ложного broad-fail.
+        RequestItems: "{{ (function(){ var tx = Db_ReplaceByFee_Current?.Single || null; var fee = Number(withdrawalReplaceByFeeCommissionFast ?? 0); if (!tx || !tx.TxId || !isFinite(fee) || fee <= 0) return []; return [{ TxId: String(tx.TxId), Commission: fee, TransactionId: Number(tx.Id), Status: Number(tx.Status), Comment: String(tx.Comment || '') }]; })() }}"
+        Reason: "{{ (function(){ var tx = Db_ReplaceByFee_Current?.Single || null; var fee = Number(withdrawalReplaceByFeeCommissionFast ?? 0); if (!tx) return 'Не найдена текущая BTC-транзакция ReplaceByFee по точному Comment/UID в БД.'; if (!tx.TxId) return 'У текущей BTC-транзакции ReplaceByFee в БД отсутствует TxId; вызов endpoint пропускается как неподготовленный.'; if (!isFinite(fee) || fee <= 0) return 'Не удалось определить корректную комиссию Fast для ReplaceByFee.'; return 'ready'; })() }}"
+    dependencies: [Db_ReplaceByFee_Current]
 
   # ReplaceByFee выполняем только при наличии TxId, чтобы не получать ошибку валидации.
   Withdrawal_ReplaceByFee:
@@ -620,8 +672,8 @@ steps:
     use: WithdrawalController.replaceByFee
     continueOnError: true
     foreach:
-      # Комментарий: используем подготовленный BTC-тx и комиссию Fast.
-      items: "{{ (function(){ var tx = getByPath(Transaction_ReplaceByFee_WaitForTxId, '0.MatchedItem') || Transaction_ReplaceByFee_WaitForTxId?.MatchedItem; var fee = Number(withdrawalReplaceByFeeCommissionFast ?? 0); if (!tx || !tx.TxId || !isFinite(fee) || fee <= 0) return []; return [{ TxId: tx.TxId, Commission: fee }]; })() }}"
+      # Комментарий: вызываем endpoint только когда у текущей транзакции сценария уже появился реальный TxId.
+      items: "{{ Withdrawal_ReplaceByFee_RequestData?.RequestItems || [] }}"
       itemVar: rbfItem
       allowEmpty: true
     request:
@@ -631,7 +683,7 @@ steps:
         TxId: "{{ rbfItem.TxId }}"
         Commission: "{{ rbfItem.Commission }}"
         Comment: "RBF coverage"
-    dependencies: [Transaction_ReplaceByFee_WaitForTxId]
+    dependencies: [Withdrawal_ReplaceByFee_RequestData]
 
 execution_order:
   - Currency_GetPaymentCurrencies
@@ -648,14 +700,18 @@ execution_order:
   - Withdrawal_CalculateCommission
   - Withdrawal_ReplaceByFee_PrepareContext
   - Withdrawal_ReplaceByFee_Prepare
+  - Withdrawal_ReplaceByFee_Confirm
+  - Db_ReplaceByFee_Current
+  - Withdrawal_ReplaceByFee_RequestData
+  - Withdrawal_ReplaceByFee
   - Withdrawal_GetPaymentRequests
   - Withdrawal_GetAmlPendingAddresses
   - Withdrawal_CalculateSafetyLevelGrossAmount
   - Withdrawal_Prepare
   - Withdrawal_CancelPrepare
-  - Transaction_InProcess
-  - Transaction_ListRecent
+  - Withdrawal_CancelTransactions_PrepareContext
+  - Withdrawal_CancelTransactions_Prepare
+  - Withdrawal_CancelTransactions_Confirm
+  - Db_CancelTransactions_Current
+  - Withdrawal_CancelTransactions_RequestData
   - Withdrawal_CancelTransactions
-  - Withdrawal_ReplaceByFee_Confirm
-  - Transaction_ReplaceByFee_WaitForTxId
-  - Withdrawal_ReplaceByFee

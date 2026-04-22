@@ -53,7 +53,6 @@ steps:
     use: AdminController.getSelf
     saveAs: Admin_GetSelf
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -76,7 +75,6 @@ steps:
     use: AdminController.getUserProfile
     saveAs: Admin_UserProfile
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -87,7 +85,6 @@ steps:
     use: AdminController.getGuiSettings
     saveAs: Admin_GetGuiSettings
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
 
@@ -97,7 +94,6 @@ steps:
     type: endpoint
     use: AdminController.setGuiSettings
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         # Комментарий: сохраняем исходные настройки и добавляем маркер, чтобы изменить строку.
@@ -111,7 +107,6 @@ steps:
     use: AdminController.getGuiSettings
     saveAs: Admin_GetGuiSettings_AfterModify
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Admin_SetGuiSettings_Modify]
@@ -122,7 +117,6 @@ steps:
     type: endpoint
     use: AdminController.setGuiSettings
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         # Комментарий: проверяем, что изменения применились, и возвращаем исходные настройки.
@@ -136,7 +130,6 @@ steps:
     use: AdminController.getGuiSettings
     saveAs: Admin_GetGuiSettings_AfterRestore
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
     dependencies: [Admin_SetGuiSettings_Restore]
@@ -201,7 +194,6 @@ steps:
     use: AdminController.listAvailableMerchants
     saveAs: Admin_ListAvailableMerchants
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
@@ -216,7 +208,6 @@ steps:
     use: AdminController.listUserDevices
     saveAs: Admin_ListUserDevices
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
@@ -247,7 +238,6 @@ steps:
       label: "device-authorize"
       allowEmpty: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Id: "{{ Admin_SelectUserDevice?.SelectedDevice?.Id }}"
@@ -265,7 +255,6 @@ steps:
       label: "device-remove"
       allowEmpty: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Id: "{{ Admin_SelectUserDevice?.SelectedDevice?.Id }}"
@@ -278,7 +267,6 @@ steps:
     use: AdminController.listLoginHistory
     saveAs: Admin_ListLoginHistory
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
@@ -292,7 +280,6 @@ steps:
     type: endpoint
     use: AdminController.listLoginHistoryReport
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
@@ -312,7 +299,6 @@ steps:
     use: AdminController.listNotifications
     saveAs: Admin_ListNotifications
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
@@ -343,7 +329,6 @@ steps:
       label: "notification-add"
       allowEmpty: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
@@ -367,7 +352,6 @@ steps:
       label: "notification-list-after-add"
       allowEmpty: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         UserId: "{{ adminUserId = adminUserId || ensure(Admin_GetSelf?.Data?.Id, 'Не удалось получить UserId из Admin.GetSelf') }}"
@@ -406,7 +390,6 @@ steps:
       label: "notification-test"
       allowEmpty: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         ChatId: "{{ notificationSeed?.ChatId }}"
@@ -424,7 +407,6 @@ steps:
       label: "notification-edit"
       allowEmpty: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Id: "{{ createdNotificationId }}"
@@ -447,7 +429,6 @@ steps:
       label: "notification-delete"
       allowEmpty: true
     request:
-      skipPinCode: true
       body:
         Token: "{{sessionToken}}"
         Id: "{{ createdNotificationId }}"
