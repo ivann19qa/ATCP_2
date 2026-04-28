@@ -1,0 +1,688 @@
+scenario: WithdrawalManual_SL1_CallbackMock
+UserType: user1
+
+variables:
+  firstMockUrl: "https://065e8d22-4630-4b1f-960e-d08c867d926b.mock.pstmn.io"
+  failMockUrl: "https://d7611348-fec0-49d9-98e9-4b9341446f32.mock.pstmn.io"
+  callbackCurrencySymbol: TRX
+  callbackSafetyLevel: 1
+  callbackWithdrawalStrategy: 1
+  callbackCommissionType: Blockchain
+  callbackAmount: 4
+  callbackRiskLevels: [0, 4, 1, 2, 3]
+  callbackStatusWaitRetryAttempts: 180
+  callbackStatusWaitRetryDelayMs: 5000
+  callbackFinalRetryAttempts: 120
+  callbackFinalRetryDelayMs: 5000
+  callbackFailStatusRetryAttempts: 90
+  callbackFailStatusRetryDelayMs: 3000
+  callbackConfirmRetryAttempts: 30
+  callbackConfirmRetryDelayMs: 2000
+  callbackPostmanLogRetryAttempts: 15
+  callbackPostmanLogRetryDelayMs: 3000
+  callbackExpectedFailAttempts: null
+  callbackExpectedFailStatus: 3
+  callbackMerchantIds: null
+  callbackDestinationMerchantId: null
+  callbackSourceSelection: null
+  callbackUidTag: null
+  callbackComment: null
+
+steps:
+  Currency_GetPaymentCurrencies:
+    title: Получаем список валют
+    type: endpoint
+    use: CurrencyController.getPaymentCurrencies
+    saveAs: Currency_GetPaymentCurrencies
+    request:
+      body:
+
+  Merchant_ListWallets:
+    title: Получаем активные merchant
+    type: endpoint
+    use: MerchantController.list
+    saveAs: Merchant_ListWallets
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        IsArchive: false
+    dependencies: [Currency_GetPaymentCurrencies]
+
+  Db_ReadIntegrationCallbackSettings:
+    title: "DB: читаем settings.IntegrationCallback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_ReadIntegrationCallbackSettings
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найдена запись settings.IntegrationCallback."
+    request:
+      body:
+        sql: "SELECT Id, Name, Value FROM settings WHERE Name = 'IntegrationCallback' LIMIT 1"
+        single: true
+    dependencies: [Merchant_ListWallets]
+
+  Callback_Settings:
+    title: Разбираем настройки callback retry
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Callback_Settings
+    expect:
+      matched: true
+      matchedErrorMessage: "settings.IntegrationCallback не содержит положительный CountSending."
+    request:
+      body:
+        # Комментарий: CountSending используем как ожидаемое количество auto retry на fail mock.
+        Matched: "{{ (function(){ var raw = Db_ReadIntegrationCallbackSettings?.Single?.Value || '{}'; var parsed = {}; try { parsed = JSON.parse(String(raw)); } catch (e) {} var count = Number(parsed.CountSending); callbackExpectedFailAttempts = count; return Number.isFinite(count) && count > 0; })() }}"
+        IntegrationCallback: "{{ JSON.parse(Db_ReadIntegrationCallbackSettings?.Single?.Value || '{}') }}"
+        ExpectedFailAttempts: "{{ (function(){ var raw = Db_ReadIntegrationCallbackSettings?.Single?.Value || '{}'; var parsed = {}; try { parsed = JSON.parse(String(raw)); } catch (e) {} callbackExpectedFailAttempts = Number(parsed.CountSending); return callbackExpectedFailAttempts; })() }}"
+        ExpectedFailStatus: "{{ callbackExpectedFailStatus }}"
+    dependencies: [Db_ReadIntegrationCallbackSettings]
+
+  Db_SelectCallbackMerchant:
+    title: "DB: выбираем merchant-получатель с mock callback URL"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectCallbackMerchant
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден активный не-proxy merchant с CallBackLink = firstMockUrl."
+    request:
+      body:
+        sql: "SELECT Id, Name, Label, CallBackLink, CallBackToken, IsArchive, IsProxy FROM merchants WHERE CallBackLink = ? AND IsArchive = 0 AND IsProxy = 0 ORDER BY Id ASC LIMIT 1"
+        params:
+          - "{{ firstMockUrl }}"
+        single: true
+    dependencies: [Callback_Settings]
+
+  Currency_SelectBySymbol:
+    title: Выбираем валюту для withdrawal
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Currency_SelectBySymbol
+    requireMatch: true
+    request:
+      body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        listPath: "Cryptocurrencies"
+        baseBody:
+        match:
+          Symbol: "{{ callbackCurrencySymbol }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+    dependencies: [Db_SelectCallbackMerchant]
+
+  Address_ListSources:
+    title: Получаем адреса-источники по валюте
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_ListSources
+    requireMatch: false
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          # Комментарий: источник выбираем только у других активных merchant, чтобы destination transaction создалась на merchant с callback URL.
+          MerchantIds: "{{ callbackMerchantIds = (function(){ var destinationId = Number(ensure(Db_SelectCallbackMerchant?.Single?.Id, 'Не найден destination merchant с mock callback URL.')); callbackDestinationMerchantId = destinationId; var merchants = Merchant_ListWallets?.Merchants || []; var hasDestination = false; var ids = []; for (var i = 0; i < merchants.length; i += 1) { var item = merchants[i]; if (!item || item.IsArchive || item.IsProxy) continue; if (Number(item.Id) === destinationId) { hasDestination = true; continue; } if (item.Id !== undefined && item.Id !== null) ids.push(item.Id); } ensure(hasDestination, 'Destination merchant с mock callback URL не доступен текущему user1.'); ensure(ids.length, 'Не найдены активные не-proxy merchant для source address.'); return ids; })() }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        startPage: 1
+        pageSize: 50
+        maxPages: 30
+        stopOnShortPage: true
+        stopWhenFound: false
+    dependencies: [Currency_SelectBySymbol, Merchant_ListWallets, Db_SelectCallbackMerchant]
+
+  Address_GetUnspentAddresses:
+    title: Получаем unspent адреса source
+    type: endpoint
+    use: AddressController.getUnspentAddresses
+    saveAs: Address_GetUnspentAddresses
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currency: "{{ callbackCurrencySymbol }}"
+        MerchantIds: "{{ callbackMerchantIds }}"
+    dependencies: [Address_ListSources]
+
+  Address_SelectSource:
+    title: Выбираем один адрес отправителя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectSource
+    requireMatch: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          MerchantIds: "{{ callbackMerchantIds }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "BalanceUSD"
+          SortDirection: "DESC"
+        match:
+          # Комментарий: берем spendable source address с unspent/balance не меньше суммы вывода.
+          Id: "{{ (function(){ var items = Address_ListSources?.Items || []; var unspentList = Address_GetUnspentAddresses?.UnspentAddresses || Address_GetUnspentAddresses?.Data?.UnspentAddresses || Address_GetUnspentAddresses?.Addresses || []; var unspentMap = {}; for (var u = 0; u < unspentList.length; u += 1) { var us = unspentList[u]; if (!us || !us.Address) continue; var bal = Number(us.UnspentBalance ?? us.Balance ?? 0); if (!isFinite(bal)) bal = 0; unspentMap[String(us.Address).toLowerCase()] = bal; } var amount = Number(callbackAmount); ensure(isFinite(amount) && amount > 0, 'Некорректная сумма withdrawal.'); var selected = null; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item || !item.Address) continue; if (item.CurrencySymbol && item.CurrencySymbol !== callbackCurrencySymbol) continue; if (item.IsGasStation === true || item.IsOnQuarantine === true || item.isActivated === false) continue; var key = String(item.Address).toLowerCase(); var hasUnspent = Object.prototype.hasOwnProperty.call(unspentMap, key); var balance = hasUnspent ? Number(unspentMap[key]) : Number(item.Balance ?? 0); if (!isFinite(balance) || balance < amount) continue; selected = { id: item.Id, address: item.Address, merchantId: item.MerchantId, balance: balance }; break; } ensure(selected, 'Не найден source address с достаточным spendable balance.'); callbackSourceSelection = { primaryId: selected.id, merchantId: selected.merchantId, merchantIds: [selected.merchantId], addresses: [selected.address], totalBalance: Number(selected.balance.toFixed(8)) }; return selected.id; })() }}"
+        startPage: 1
+        pageSize: 50
+        maxPages: 30
+        stopWhenFound: true
+    dependencies: [Address_GetUnspentAddresses, Address_ListSources]
+
+  Address_SelectDestination:
+    title: Выбираем адрес merchant-получателя
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Address_SelectDestination
+    requireMatch: true
+    request:
+      body:
+        controller: "AddressController"
+        method: "addressesView"
+        listPath: "Addresses"
+        baseBody:
+          Token: "{{sessionToken}}"
+          MerchantIds:
+            - "{{ ensure(callbackDestinationMerchantId, 'Не определен destination merchant с mock callback URL.') }}"
+          CurrencyIds:
+            - "{{ getByPath(Currency_SelectBySymbol, 'MatchedItem.Id') }}"
+          IsArchiveMerchant: false
+          Page: 1
+          Count: 50
+          SortField: "Created"
+          SortDirection: "DESC"
+        match:
+          CurrencySymbol: "{{ callbackCurrencySymbol }}"
+          IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
+        startPage: 1
+        pageSize: 50
+        maxPages: 30
+        stopWhenFound: true
+    dependencies: [Address_SelectSource]
+
+  Withdrawal_Calculate:
+    title: Рассчитываем withdrawal
+    type: endpoint
+    use: WithdrawalController.calculate
+    saveAs: Withdrawal_Calculate
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        WithdrawalStrategy: "{{ callbackWithdrawalStrategy }}"
+        CurrencySymbol: "{{ callbackCurrencySymbol }}"
+        MerchantIds: "{{ callbackSourceSelection?.merchantIds }}"
+        Addresses: "{{ callbackSourceSelection?.addresses }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
+        RiskLevels: "{{ callbackRiskLevels }}"
+        Amount: "{{ callbackAmount }}"
+    dependencies: [Address_SelectDestination]
+
+  Withdrawal_CheckAvailableBalance:
+    title: Проверяем доступный баланс из calculate
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_CheckAvailableBalance
+    expect:
+      matched: true
+      matchedErrorMessage: "AvailableBalance из calculate меньше суммы withdrawal."
+    request:
+      body:
+        Matched: "{{ (function(){ var required = Number(callbackAmount); var levels = Withdrawal_Calculate?.SafetyLevels || []; for (var i = 0; i < levels.length; i += 1) { var item = levels[i]; if (Number(item?.SafetyLevel) === Number(callbackSafetyLevel)) return Number(item?.AvailableBalance ?? 0) >= required; } return false; })() }}"
+        RequiredAmount: "{{ callbackAmount }}"
+        SafetyLevel: "{{ callbackSafetyLevel }}"
+        SourceSelection: "{{ callbackSourceSelection }}"
+    dependencies: [Withdrawal_Calculate]
+
+  Withdrawal_Prepare:
+    title: Подготавливаем withdrawal
+    type: endpoint
+    use: WithdrawalController.prepare
+    saveAs: Withdrawal_Prepare
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        CommissionType: "{{ callbackCommissionType }}"
+        SafetyLevel: "{{ callbackSafetyLevel }}"
+        WithdrawalStrategy: "{{ callbackWithdrawalStrategy }}"
+        CurrencySymbol: "{{ callbackCurrencySymbol }}"
+        MerchantIds: "{{ callbackSourceSelection?.merchantIds }}"
+        Addresses: "{{ callbackSourceSelection?.addresses }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
+        # Комментарий: UID нужен для точного поиска исходной withdrawal transaction.
+        Comment: "{{ (function(){ if (callbackComment) return callbackComment; var stamp = new Date().toISOString(); callbackUidTag = 'UID cb-' + Date.now(); callbackComment = '[CallbackMock ' + callbackCurrencySymbol + ' SL' + callbackSafetyLevel + '] | ' + callbackUidTag + ' | TS ' + stamp; return callbackComment; })() }}"
+        RiskLevels: "{{ callbackRiskLevels }}"
+        Amount: "{{ callbackAmount }}"
+    dependencies: [Withdrawal_CheckAvailableBalance]
+
+  Db_SetDestinationMerchant_FailMock:
+    title: "DB: ставим fail mock URL merchant-получателю"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SetDestinationMerchant_FailMock
+    request:
+      body:
+        sql: "UPDATE merchants SET CallBackLink = ?, Modified = NOW(6) WHERE Id = ?"
+        params:
+          - "{{ failMockUrl }}"
+          - "{{ ensure(callbackDestinationMerchantId, 'Не определен destination merchant для подмены CallBackLink.') }}"
+    dependencies: [Withdrawal_Prepare]
+
+  Db_CheckDestinationMerchant_FailMock:
+    title: "DB: проверяем fail mock URL merchant-получателя"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_CheckDestinationMerchant_FailMock
+    expect:
+      matched: true
+      matchedErrorMessage: "CallBackLink merchant-получателя не переключился на failMockUrl."
+    request:
+      body:
+        sql: "SELECT Id, Name, CallBackLink FROM merchants WHERE Id = ? AND CallBackLink = ? LIMIT 1"
+        params:
+          - "{{ callbackDestinationMerchantId }}"
+          - "{{ failMockUrl }}"
+        single: true
+    dependencies: [Db_SetDestinationMerchant_FailMock]
+
+  Withdrawal_Confirm:
+    title: Подтверждаем withdrawal
+    type: endpoint
+    use: WithdrawalController.confirm
+    saveAs: Withdrawal_Confirm
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ ensure(Withdrawal_Prepare?.WithdrawalId, 'Withdrawal_Prepare не вернул WithdrawalId.') }}"
+        SafetyLevel: "{{ callbackSafetyLevel }}"
+        SendMode: 0
+    dependencies: [Db_CheckDestinationMerchant_FailMock]
+
+  Transaction_FindSourceByUid:
+    title: Находим исходную withdrawal transaction по UID
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_FindSourceByUid
+    requireMatch: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ callbackUidTag }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Cryptocurrency: "{{ callbackCurrencySymbol }}"
+          Status:
+            $in: [1, 4, 5, 7, 8, 9, 2]
+          Comment:
+            $contains: "{{ callbackUidTag }}"
+        retryAttempts: "{{ callbackStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ callbackStatusWaitRetryDelayMs }}"
+    dependencies: [Withdrawal_Confirm]
+
+  Transaction_WaitSourceTxId:
+    title: Ожидаем TxId исходной transaction
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_WaitSourceTxId
+    requireMatch: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ callbackUidTag }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          Id: "{{ getByPath(Transaction_FindSourceByUid, 'MatchedItem.Id') }}"
+          Cryptocurrency: "{{ callbackCurrencySymbol }}"
+          TxId:
+            $ne: null
+          Comment:
+            $contains: "{{ callbackUidTag }}"
+        retryAttempts: "{{ callbackStatusWaitRetryAttempts }}"
+        retryDelayMs: "{{ callbackStatusWaitRetryDelayMs }}"
+    dependencies: [Transaction_FindSourceByUid]
+
+  Transaction_WaitDestinationDeposit:
+    title: Ожидаем входящую transaction на merchant-получателе
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Transaction_WaitDestinationDeposit
+    requireMatch: true
+    request:
+      body:
+        controller: "TransactionController"
+        method: "getTransactions"
+        listPath: "Transactions"
+        baseBody:
+          Token: "{{sessionToken}}"
+          FromDate: null
+          ToDate: null
+          Page: 1
+          Count: 50
+          Search: "{{ getByPath(Transaction_WaitSourceTxId, 'MatchedItem.TxId') }}"
+          SortField: "Date"
+          SortDirection: "DESC"
+          Filter: null
+        match:
+          TxId: "{{ getByPath(Transaction_WaitSourceTxId, 'MatchedItem.TxId') }}"
+          Cryptocurrency: "{{ callbackCurrencySymbol }}"
+          MerchantId: "{{ callbackDestinationMerchantId }}"
+          Type: 1
+          Status: 2
+          DestinationAddress: "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
+        retryAttempts: "{{ callbackFinalRetryAttempts }}"
+        retryDelayMs: "{{ callbackFinalRetryDelayMs }}"
+    dependencies: [Transaction_WaitSourceTxId]
+
+  Db_DestinationTransaction_ById:
+    title: "DB: читаем входящую transaction получателя"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_DestinationTransaction_ById
+    expect:
+      matched: true
+      matchedErrorMessage: "Входящая transaction получателя не найдена в БД."
+    request:
+      body:
+        sql: "SELECT t.Id, t.Type, t.Status, t.Amount, t.Commission, t.Rate, t.TxId, t.DestinationAddress, t.SenderAddresses, t.Comment, t.CurrencyId, c.Symbol AS CurrencySymbol, t.MerchantId, t.OrderType, t.OrderId, t.ExternalId, t.CallbackConfirmationStatus, t.Created, t.Modified FROM transactions t JOIN cryptocurrencies c ON c.Id = t.CurrencyId WHERE t.Id = ? AND t.MerchantId = ? LIMIT 1"
+        params:
+          - "{{ ensure(getByPath(Transaction_WaitDestinationDeposit, 'MatchedItem.Id'), 'Не найден Id входящей destination transaction.') }}"
+          - "{{ callbackDestinationMerchantId }}"
+        single: true
+        match:
+          Status: 2
+          Type: 1
+        retryAttempts: "{{ callbackConfirmRetryAttempts }}"
+        retryDelayMs: "{{ callbackConfirmRetryDelayMs }}"
+    dependencies: [Transaction_WaitDestinationDeposit]
+
+  Callback_ExpectedBody:
+    title: Готовим ожидаемое тело transaction callback
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Callback_ExpectedBody
+    request:
+      body:
+        # Комментарий: эталон строим по destination transaction и адресу получателя, затем сверяем с Request body Postman mock.
+        ExpectedComparableBody: "{{ (function(){ var api = Transaction_WaitDestinationDeposit?.MatchedItem || {}; var db = Db_DestinationTransaction_ById?.Single || {}; var addr = Address_SelectDestination?.MatchedItem || {}; var toNum = function(value, fallback){ var n = Number(value); return Number.isFinite(n) ? n : fallback; }; var sender = db.SenderAddresses || api.SenderAddressesStr || ''; if (!sender && Array.isArray(api.SenderAddresses)) sender = api.SenderAddresses.map(function(x){ return x?.Address || x?.address || x; }).filter(Boolean).join(','); var amount = toNum(db.Amount ?? api.Amount, null); var commission = toNum(db.Commission ?? api.Commission ?? 0, 0); var amountWithoutFee = toNum(api.AmountMinusCommission ?? (amount !== null ? amount - commission : null), null); return { RequestId: api.RequestId ?? null, Id: toNum(db.Id || api.Id, null), ExternalId: addr.AdditionalInfo ?? addr.ExternalId ?? addr.Label ?? null, AdditionalInfo: addr.AdditionalInfo ?? addr.ExternalId ?? addr.Label ?? null, Label: addr.Label ?? null, AddressComment: addr.Comment ?? null, Address: addr.Address || db.DestinationAddress || api.DestinationAddress, SenderAddresses: sender || null, Amount: amount, AmountWithoutFee: amountWithoutFee, Currency: db.CurrencySymbol || api.Cryptocurrency, Rate: toNum(api.Rate ?? db.Rate, null), TxId: db.TxId || api.TxId, Comment: db.Comment ?? api.Comment ?? null, Initiator: api.Initiator || 'ExternalDeposit', Type: toNum(db.Type ?? api.Type, null), Status: toNum(db.Status ?? api.Status ?? api.TransactionStatus, null), SafetyLevel: toNum(api.SafetyLevel ?? db.SafetyLevel, 0), NotificationType: 'Transaction' }; })() }}"
+        FailMockUrl: "{{ failMockUrl }}"
+        ValidMockUrl: "{{ firstMockUrl }}"
+        DestinationTransaction: "{{ Db_DestinationTransaction_ById?.Single || null }}"
+        DestinationAddress: "{{ Address_SelectDestination?.MatchedItem || null }}"
+    dependencies: [Db_DestinationTransaction_ById]
+
+  Db_WaitAutoCallbackFailed:
+    title: "DB: ждем fail status после auto callback retry"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_WaitAutoCallbackFailed
+    requireMatch: false
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = ? LIMIT 1"
+        params:
+          - "{{ Db_DestinationTransaction_ById?.Single?.Id }}"
+          - "{{ callbackExpectedFailStatus }}"
+        single: true
+        retryAttempts: "{{ callbackFailStatusRetryAttempts }}"
+        retryDelayMs: "{{ callbackFailStatusRetryDelayMs }}"
+    dependencies: [Callback_ExpectedBody]
+
+  Db_RestoreDestinationMerchant_ValidMock:
+    title: "DB: возвращаем valid mock URL merchant-получателю"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_RestoreDestinationMerchant_ValidMock
+    request:
+      body:
+        sql: "UPDATE merchants SET CallBackLink = ?, Modified = NOW(6) WHERE Id = ?"
+        params:
+          - "{{ firstMockUrl }}"
+          - "{{ callbackDestinationMerchantId }}"
+    dependencies: [Db_WaitAutoCallbackFailed]
+
+  Db_CheckDestinationMerchant_ValidMock:
+    title: "DB: проверяем valid mock URL merchant-получателя"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_CheckDestinationMerchant_ValidMock
+    expect:
+      matched: true
+      matchedErrorMessage: "CallBackLink merchant-получателя не вернулся на firstMockUrl."
+    request:
+      body:
+        sql: "SELECT Id, Name, CallBackLink FROM merchants WHERE Id = ? AND CallBackLink = ? LIMIT 1"
+        params:
+          - "{{ callbackDestinationMerchantId }}"
+          - "{{ firstMockUrl }}"
+        single: true
+    dependencies: [Db_RestoreDestinationMerchant_ValidMock]
+
+  Postman_ReadFailedAutoCallbackAttempts:
+    title: "Postman: читаем auto callback retry на fail mock"
+    type: endpoint
+    use: ScenarioHelperController.postmanMockCallLogs
+    saveAs: Postman_ReadFailedAutoCallbackAttempts
+    requireMatch: false
+    request:
+      body:
+        mockUrl: "{{ failMockUrl }}"
+        limit: 100
+        requestMethod: POST
+        requestPath: "/"
+        responseStatusCode: 404
+        responseType: error
+        since: "{{ (function(){ var created = Db_DestinationTransaction_ById?.Single?.Created || Transaction_WaitDestinationDeposit?.MatchedItem?.Date; var ts = created ? new Date(created).getTime() : Date.now() - 600000; if (!isFinite(ts)) ts = Date.now() - 600000; return new Date(ts - 60000).toISOString(); })() }}"
+        retryAttempts: "{{ callbackPostmanLogRetryAttempts }}"
+        retryDelayMs: "{{ callbackPostmanLogRetryDelayMs }}"
+        expectedBody: "{{ Callback_ExpectedBody?.ExpectedComparableBody }}"
+        numberTolerance: 0.000000000001
+        compareFields:
+          - RequestId
+          - Id
+          - ExternalId
+          - AdditionalInfo
+          - Label
+          - AddressComment
+          - Address
+          - SenderAddresses
+          - Amount
+          - AmountWithoutFee
+          - Currency
+          - Rate
+          - TxId
+          - Comment
+          - Initiator
+          - Type
+          - Status
+          - SafetyLevel
+          - NotificationType
+    dependencies: [Db_CheckDestinationMerchant_ValidMock]
+
+  Callback_CheckFailedAutoState:
+    title: Проверяем fail auto callback
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Callback_CheckFailedAutoState
+    expect:
+      matched: true
+      matchedErrorMessage: "Auto callback не дал ожидаемый fail status или количество retry не совпало с settings.IntegrationCallback.CountSending."
+    request:
+      body:
+        Matched: "{{ Number(Db_WaitAutoCallbackFailed?.Single?.CallbackConfirmationStatus) === Number(callbackExpectedFailStatus) && Number(Postman_ReadFailedAutoCallbackAttempts?.MatchedLogsCount) === Number(callbackExpectedFailAttempts) }}"
+        ExpectedFailStatus: "{{ callbackExpectedFailStatus }}"
+        ActualFailStatus: "{{ Db_WaitAutoCallbackFailed?.Single?.CallbackConfirmationStatus ?? null }}"
+        ExpectedFailAttempts: "{{ callbackExpectedFailAttempts }}"
+        ActualFailAttempts: "{{ Postman_ReadFailedAutoCallbackAttempts?.MatchedLogsCount ?? 0 }}"
+        FailMockUrl: "{{ failMockUrl }}"
+        FailRequestBodyDifferences: "{{ Postman_ReadFailedAutoCallbackAttempts?.Comparison?.Differences || [] }}"
+    dependencies: [Postman_ReadFailedAutoCallbackAttempts]
+
+  Callback_SendNotificationManually:
+    title: "Callback: отправляем notification вручную после fail"
+    type: endpoint
+    use: TransactionController.sendNotificationManually
+    saveAs: Callback_SendNotificationManually
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Db_DestinationTransaction_ById?.Single?.Id, 'Нет destination transaction Id для SendNotificationManually.') }}"
+        PinCode: "${env:PINCODE}"
+    dependencies: [Callback_CheckFailedAutoState]
+
+  Db_CheckCallbackConfirmedFinal:
+    title: "DB: проверяем callback confirmed после manual resend"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_CheckCallbackConfirmedFinal
+    expect:
+      matched: true
+      matchedErrorMessage: "Callback не подтвердился после manual SendNotificationManually."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = 1 LIMIT 1"
+        params:
+          - "{{ Db_DestinationTransaction_ById?.Single?.Id }}"
+        single: true
+        retryAttempts: "{{ callbackConfirmRetryAttempts }}"
+        retryDelayMs: "{{ callbackConfirmRetryDelayMs }}"
+    dependencies: [Callback_SendNotificationManually]
+
+  Postman_ReadFinalCallbackRequest:
+    title: "Postman: читаем Request body manual callback на valid mock"
+    type: endpoint
+    use: ScenarioHelperController.postmanMockCallLogs
+    saveAs: Postman_ReadFinalCallbackRequest
+    expect:
+      matched: true
+      matchedErrorMessage: "В valid Postman mock call logs не найден callback с телом destination transaction."
+    request:
+      body:
+        mockUrl: "{{ firstMockUrl }}"
+        limit: 100
+        requestMethod: POST
+        requestPath: "/"
+        responseStatusCode: 200
+        responseType: success
+        since: "{{ (function(){ var created = Db_DestinationTransaction_ById?.Single?.Created || Transaction_WaitDestinationDeposit?.MatchedItem?.Date; var ts = created ? new Date(created).getTime() : Date.now() - 600000; if (!isFinite(ts)) ts = Date.now() - 600000; return new Date(ts - 60000).toISOString(); })() }}"
+        retryAttempts: "{{ callbackPostmanLogRetryAttempts }}"
+        retryDelayMs: "{{ callbackPostmanLogRetryDelayMs }}"
+        expectedBody: "{{ Callback_ExpectedBody?.ExpectedComparableBody }}"
+        numberTolerance: 0.000000000001
+        compareFields:
+          - RequestId
+          - Id
+          - ExternalId
+          - AdditionalInfo
+          - Label
+          - AddressComment
+          - Address
+          - SenderAddresses
+          - Amount
+          - AmountWithoutFee
+          - Currency
+          - Rate
+          - TxId
+          - Comment
+          - Initiator
+          - Type
+          - Status
+          - SafetyLevel
+          - NotificationType
+    dependencies: [Db_CheckCallbackConfirmedFinal]
+
+  Callback_CheckResult:
+    title: Проверяем итог callback
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Callback_CheckResult
+    expect:
+      matched: true
+      matchedErrorMessage: "Manual callback не подтвердился или Request body не совпал с destination transaction."
+    request:
+      body:
+        Matched: "{{ (String(Callback_SendNotificationManually?.Status || Callback_SendNotificationManually?.response?.Status || '').toLowerCase() === 'success') && Number(Db_CheckCallbackConfirmedFinal?.Single?.CallbackConfirmationStatus) === 1 && Postman_ReadFinalCallbackRequest?.Matched === true && Number(Postman_ReadFinalCallbackRequest?.MatchedRequestBody?.Id) === Number(Db_DestinationTransaction_ById?.Single?.Id) }}"
+        ValidMockUrl: "{{ firstMockUrl }}"
+        FailMockUrl: "{{ failMockUrl }}"
+        ManualSendStatus: "{{ Callback_SendNotificationManually?.Status || Callback_SendNotificationManually?.response?.Status || null }}"
+        DestinationTransactionId: "{{ Db_DestinationTransaction_ById?.Single?.Id ?? null }}"
+        CallbackConfirmationStatusAfter: "{{ Db_CheckCallbackConfirmedFinal?.Single?.CallbackConfirmationStatus ?? null }}"
+        ExpectedComparableBody: "{{ Callback_ExpectedBody?.ExpectedComparableBody || null }}"
+        ActualRequestBody: "{{ Postman_ReadFinalCallbackRequest?.MatchedRequestBody || null }}"
+        RequestBodyDifferences: "{{ Postman_ReadFinalCallbackRequest?.Comparison?.Differences || [] }}"
+        FailAttempts: "{{ Postman_ReadFailedAutoCallbackAttempts?.MatchedLogsCount ?? 0 }}"
+    dependencies: [Postman_ReadFinalCallbackRequest]
+
+execution_order:
+  - Currency_GetPaymentCurrencies
+  - Merchant_ListWallets
+  - Db_ReadIntegrationCallbackSettings
+  - Callback_Settings
+  - Db_SelectCallbackMerchant
+  - Currency_SelectBySymbol
+  - Address_ListSources
+  - Address_GetUnspentAddresses
+  - Address_SelectSource
+  - Address_SelectDestination
+  - Withdrawal_Calculate
+  - Withdrawal_CheckAvailableBalance
+  - Withdrawal_Prepare
+  - Db_SetDestinationMerchant_FailMock
+  - Db_CheckDestinationMerchant_FailMock
+  - Withdrawal_Confirm
+  - Transaction_FindSourceByUid
+  - Transaction_WaitSourceTxId
+  - Transaction_WaitDestinationDeposit
+  - Db_DestinationTransaction_ById
+  - Callback_ExpectedBody
+  - Db_WaitAutoCallbackFailed
+  - Db_RestoreDestinationMerchant_ValidMock
+  - Db_CheckDestinationMerchant_ValidMock
+  - Postman_ReadFailedAutoCallbackAttempts
+  - Callback_CheckFailedAutoState
+  - Callback_SendNotificationManually
+  - Db_CheckCallbackConfirmedFinal
+  - Postman_ReadFinalCallbackRequest
+  - Callback_CheckResult

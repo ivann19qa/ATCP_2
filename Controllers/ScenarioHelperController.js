@@ -1,11 +1,15 @@
 import fs from 'fs';
+import https from 'https';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
+import axios from 'axios';
 import { executeDbQuery } from '../lib/db/mariadb.js';
+import { loadEnv } from '../lib/common/env.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BALANCE_OVERRIDE_STORE_KEY = '__BALANCE_OVERRIDE_ADDRESSES__';
+const WEBSOCKET_STORE_KEY = '__SCENARIO_HELPER_WEBSOCKETS__';
 
 function getBalanceOverrideStore() {
   if (!globalThis[BALANCE_OVERRIDE_STORE_KEY]) {
@@ -13,6 +17,14 @@ function getBalanceOverrideStore() {
     globalThis[BALANCE_OVERRIDE_STORE_KEY] = new Map();
   }
   return globalThis[BALANCE_OVERRIDE_STORE_KEY];
+}
+
+function getWebSocketStore() {
+  if (!globalThis[WEBSOCKET_STORE_KEY]) {
+    // Комментарий: храним открытые WebSocket-подключения между шагами одного сценария.
+    globalThis[WEBSOCKET_STORE_KEY] = new Map();
+  }
+  return globalThis[WEBSOCKET_STORE_KEY];
 }
 
 function isBalanceUpdateStatement(sql) {
@@ -105,6 +117,158 @@ function deepClone(value) {
   }
 }
 
+function safeJsonParse(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!(trimmed.startsWith('{') || trimmed.startsWith('['))) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+function trimTrailingSlash(value) {
+  return String(value || '').replace(/\/$/, '');
+}
+
+function isAbsoluteUrl(value) {
+  return /^https?:\/\//i.test(String(value || ''));
+}
+
+function isAbsoluteWsUrl(value) {
+  return /^wss?:\/\//i.test(String(value || ''));
+}
+
+function joinUrl(baseUrl, targetPath) {
+  const base = trimTrailingSlash(baseUrl);
+  const suffix = String(targetPath || '').trim();
+  if (!suffix) return base;
+  if (suffix.startsWith('/')) return `${base}${suffix}`;
+  return `${base}/${suffix}`;
+}
+
+function buildAxiosError(message, response) {
+  const error = new Error(message || 'HTTP request failed.');
+  if (response) error.response = response;
+  return error;
+}
+
+function normalizeRawResponseData(data) {
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    return deepClone(data);
+  }
+  return { Body: data };
+}
+
+function renameStatusFields(value) {
+  if (Array.isArray(value)) return value.map(item => renameStatusFields(item));
+  if (!value || typeof value !== 'object') return value;
+
+  const result = {};
+  for (const [key, item] of Object.entries(value)) {
+    const safeKey = key.toLowerCase() === 'status' ? 'ApiStatus' : key;
+    result[safeKey] = renameStatusFields(item);
+  }
+  return result;
+}
+
+function createStatusSafeRawResponse(responsePayload) {
+  const apiError = responsePayload.Error ?? responsePayload.error ?? null;
+  const apiErrorCode =
+    responsePayload.ErrorCode ??
+    responsePayload.errorCode ??
+    apiError?.Code ??
+    apiError?.code ??
+    null;
+
+  return {
+    // Комментарий: runner трактует верхнеуровневый Status=Error как технический fail шага,
+    // поэтому для negative-case сохраняем API-статус в безопасных полях Api*.
+    Matched: true,
+    ApiStatus: responsePayload.Status ?? responsePayload.status ?? null,
+    ApiErrorCode: apiErrorCode,
+    ApiErrorMessage: responsePayload.ErrorMessage ?? responsePayload.errorMessage ?? null,
+    ApiError: apiError,
+    HttpStatus: responsePayload.HttpStatus ?? null,
+    RequestUrl: responsePayload.RequestUrl ?? null,
+    RequestMethod: responsePayload.RequestMethod ?? null,
+    ResponseHeaders: responsePayload.ResponseHeaders ?? {},
+    ApiPayload: renameStatusFields(responsePayload),
+  };
+}
+
+function createWebSocketMessageRecord(messageEvent) {
+  const text = String(messageEvent?.data ?? '');
+  const parsed = safeJsonParse(text);
+  return {
+    Kind: 'message',
+    Text: text,
+    Parsed: parsed,
+    ReceivedAt: new Date().toISOString(),
+  };
+}
+
+function getMessageType(record) {
+  return record?.Parsed?.type ?? record?.Parsed?.Type ?? null;
+}
+
+function matchesWebSocketRecord(record, options = {}) {
+  if (!record || record.Kind !== 'message') return false;
+
+  const {
+    contains = null,
+    notContains = null,
+    containsAny = null,
+    jsonMatch = null,
+    excludeHeartbeat = false,
+  } = options || {};
+
+  const messageType = getMessageType(record);
+  if (excludeHeartbeat && String(messageType || '').toLowerCase() === 'heartbeat') {
+    return false;
+  }
+
+  const text = String(record.Text || '');
+  const normalizedText = text.toLowerCase();
+  const ensureContains = value => {
+    if (!value) return true;
+    return normalizedText.includes(String(value).toLowerCase());
+  };
+
+  if (contains && !ensureContains(contains)) return false;
+  if (Array.isArray(containsAny) && containsAny.length > 0) {
+    const hasAny = containsAny.some(item => ensureContains(item));
+    if (!hasAny) return false;
+  }
+  if (notContains) {
+    const list = Array.isArray(notContains) ? notContains : [notContains];
+    const hasForbidden = list.some(item =>
+      normalizedText.includes(String(item || '').toLowerCase())
+    );
+    if (hasForbidden) return false;
+  }
+  if (jsonMatch && typeof jsonMatch === 'object') {
+    if (!record.Parsed || !matchesCriteria(record.Parsed, jsonMatch)) return false;
+  }
+
+  return true;
+}
+
+function resolveRawBaseUrl(payload = {}, env = {}) {
+  const explicitBaseUrl = payload.baseUrl || payload.serverUrl || payload.host || null;
+  if (explicitBaseUrl) return trimTrailingSlash(explicitBaseUrl);
+
+  const serverEnvKey = String(payload.serverEnvKey || 'AUTH_SERVER').trim();
+  const envValue = env?.[serverEnvKey];
+  if (!envValue) {
+    throw new Error(`Не найден base URL для raw HTTP: ${serverEnvKey}.`);
+  }
+  return trimTrailingSlash(envValue);
+}
+
 function stripInternalScenarioFields(value) {
   if (!value || typeof value !== 'object') return value;
 
@@ -186,6 +350,138 @@ function getFieldValue(obj, field, keyMap, caseInsensitive) {
     if (resolved !== undefined) return obj[resolved];
   }
   return undefined;
+}
+
+function resolvePostmanMockId(payload = {}) {
+  const direct = payload.mockId || payload.id || null;
+  if (direct) return String(direct).trim();
+
+  const url = payload.mockUrl || payload.url || payload.firstMockUrl || null;
+  if (!url) return '';
+
+  const value = String(url).trim();
+  const hostMatch = value.match(/^https?:\/\/([^/]+)/i);
+  const host = hostMatch ? hostMatch[1] : value;
+  const mockHostMatch = host.match(/^([a-f0-9-]+)\.mock\.pstmn\.io$/i);
+  if (mockHostMatch) return mockHostMatch[1];
+
+  const uuidMatch = value.match(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/i);
+  return uuidMatch ? uuidMatch[0] : '';
+}
+
+function normalizePostmanInclude(include) {
+  const defaultInclude = ['request.headers', 'request.body', 'response.headers', 'response.body'];
+  const values = Array.isArray(include)
+    ? include
+    : typeof include === 'string'
+      ? include.split(',')
+      : defaultInclude;
+  return values
+    .map(item => String(item || '').trim())
+    .filter(Boolean)
+    .join(',');
+}
+
+function parsePostmanBody(body) {
+  const raw =
+    body?.data ??
+    body?.raw ??
+    body?.graphql ??
+    body?.urlencoded ??
+    body?.formdata ??
+    null;
+  if (raw === null || raw === undefined) return { raw: null, parsed: null };
+  if (typeof raw !== 'string') return { raw, parsed: raw };
+  const parsed = safeJsonParse(raw);
+  return { raw, parsed: parsed ?? raw };
+}
+
+function normalizePostmanHeaders(headers) {
+  const map = {};
+  if (!Array.isArray(headers)) return map;
+  for (const item of headers) {
+    const key = String(item?.key || '').toLowerCase();
+    if (!key) continue;
+    map[key] = item?.value ?? null;
+  }
+  return map;
+}
+
+function normalizePostmanCallLog(log) {
+  const requestBody = parsePostmanBody(log?.request?.body);
+  const responseBody = parsePostmanBody(log?.response?.body);
+  return {
+    ...log,
+    RequestHeadersMap: normalizePostmanHeaders(log?.request?.headers),
+    ResponseHeadersMap: normalizePostmanHeaders(log?.response?.headers),
+    RequestBodyRaw: requestBody.raw,
+    RequestBody: requestBody.parsed,
+    ResponseBodyRaw: responseBody.raw,
+    ResponseBody: responseBody.parsed,
+  };
+}
+
+function valuesEquivalent(left, right, tolerance = 0) {
+  if (left === right) return true;
+  if (left === null || left === undefined || right === null || right === undefined) {
+    return left === right;
+  }
+
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      if (!valuesEquivalent(left[i], right[i], tolerance)) return false;
+    }
+    return true;
+  }
+
+  if (typeof left === 'object' || typeof right === 'object') {
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+    const keys = Array.from(new Set([...Object.keys(left), ...Object.keys(right)]));
+    return keys.every(key => valuesEquivalent(left[key], right[key], tolerance));
+  }
+
+  const leftNum = Number(left);
+  const rightNum = Number(right);
+  if (Number.isFinite(leftNum) && Number.isFinite(rightNum)) {
+    return Math.abs(leftNum - rightNum) <= tolerance;
+  }
+
+  return String(left) === String(right);
+}
+
+function isConditionEnabled(value, defaultValue = true) {
+  if (value === null || value === undefined || value === '') return defaultValue;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  const normalized = String(value).trim().toLowerCase();
+  if (['false', '0', 'no', 'off', 'skip', 'skipped'].includes(normalized)) return false;
+  if (['true', '1', 'yes', 'on', 'run', 'enabled'].includes(normalized)) return true;
+  return Boolean(value);
+}
+
+function comparePostmanRequestBody(actual, expected, fields = null, options = {}) {
+  const expectedBody = expected && typeof expected === 'object' ? expected : {};
+  const actualBody = actual && typeof actual === 'object' ? actual : {};
+  const fieldList = Array.isArray(fields) && fields.length ? fields : Object.keys(expectedBody);
+  const tolerance = Number(options.numberTolerance ?? 0);
+  const leftMap = buildKeyMap(actualBody);
+  const rightMap = buildKeyMap(expectedBody);
+  const differences = [];
+
+  for (const field of fieldList) {
+    const actualValue = getFieldValue(actualBody, field, leftMap, true);
+    const expectedValue = getFieldValue(expectedBody, field, rightMap, true);
+    if (!valuesEquivalent(actualValue, expectedValue, tolerance)) {
+      differences.push({
+        field,
+        actual: actualValue ?? null,
+        expected: expectedValue ?? null,
+      });
+    }
+  }
+
+  return { Matched: differences.length === 0, Differences: differences, Fields: fieldList };
 }
 
 function normalizeComparable(value, options = {}) {
@@ -956,6 +1252,379 @@ export class ScenarioHelperController {
     }
   }
 
+  async rawHttpRequest(payload = {}) {
+    const env = loadEnv(undefined, { useCache: true });
+    const {
+      url = null,
+      endpoint = null,
+      method = 'GET',
+      headers = {},
+      body = undefined,
+      params = undefined,
+      timeoutMs = 20000,
+      ignoreTlsErrors = env?.USE_SSL === 'false',
+      failOnHttpError = true,
+      responseType = 'json',
+      validateStatus = null,
+      suppressStatusError = false,
+    } = payload || {};
+
+    const finalUrl = isAbsoluteUrl(url)
+      ? String(url)
+      : isAbsoluteUrl(endpoint)
+      ? String(endpoint)
+      : joinUrl(resolveRawBaseUrl(payload, env), endpoint || url || '');
+
+    if (!finalUrl) {
+      throw new Error('rawHttpRequest требует url или endpoint.');
+    }
+
+    const normalizedMethod = String(method || 'GET').trim().toUpperCase();
+    const requestHeaders = headers && typeof headers === 'object' ? { ...headers } : {};
+    const httpsAgent =
+      String(finalUrl).startsWith('https://') && ignoreTlsErrors
+        ? new https.Agent({ rejectUnauthorized: false })
+        : undefined;
+
+    const axiosResponse = await axios.request({
+      url: finalUrl,
+      method: normalizedMethod,
+      headers: requestHeaders,
+      data: body,
+      params,
+      timeout: Math.max(1, Number(timeoutMs) || 20000),
+      responseType:
+        String(responseType || 'json').toLowerCase() === 'text' ? 'text' : 'json',
+      httpsAgent,
+      validateStatus:
+        typeof validateStatus === 'function'
+          ? validateStatus
+          : status => {
+              if (failOnHttpError === false) return status >= 200 && status < 600;
+              return status >= 200 && status < 400;
+            },
+    });
+
+    const responsePayload = normalizeRawResponseData(axiosResponse.data);
+    responsePayload.HttpStatus = axiosResponse.status;
+    responsePayload.RequestUrl = finalUrl;
+    responsePayload.RequestMethod = normalizedMethod;
+    responsePayload.ResponseHeaders = axiosResponse.headers || {};
+
+    if (failOnHttpError !== false && Number(axiosResponse.status) >= 400) {
+      throw buildAxiosError(
+        `HTTP ${axiosResponse.status} for ${normalizedMethod} ${finalUrl}`,
+        {
+          status: axiosResponse.status,
+          data: responsePayload,
+          headers: axiosResponse.headers || {},
+        }
+      );
+    }
+
+    return suppressStatusError ? createStatusSafeRawResponse(responsePayload) : responsePayload;
+  }
+
+  async conditionalRawHttpRequest(payload = {}) {
+    const enabled = isConditionEnabled(payload.enabled ?? payload.when, true);
+    const reason = payload.skipReason || 'condition_disabled';
+    if (!enabled) {
+      return {
+        Matched: true,
+        Executed: false,
+        Skipped: true,
+        SkipReason: reason,
+      };
+    }
+
+    const requestPayload = { ...payload };
+    delete requestPayload.enabled;
+    delete requestPayload.when;
+    delete requestPayload.skipReason;
+
+    // Комментарий: используем общий rawHttpRequest, чтобы условный шаг имел тот же HTTP-контракт и артефакты ответа.
+    const response = await this.rawHttpRequest(requestPayload);
+    return {
+      ...response,
+      Executed: true,
+      Skipped: false,
+    };
+  }
+
+  async webSocketConnect(payload = {}) {
+    const env = loadEnv(undefined, { useCache: true });
+    const {
+      connectionId = 'default',
+      url,
+      endpoint = null,
+      timeoutMs = 10000,
+      ignoreTlsErrors = env?.USE_SSL === 'false',
+      closeExisting = true,
+      initialMessages = [],
+    } = payload || {};
+
+    const resolvedUrl = isAbsoluteWsUrl(url)
+      ? String(url)
+      : isAbsoluteWsUrl(endpoint)
+      ? String(endpoint)
+      : null;
+
+    if (!resolvedUrl) {
+      throw new Error('webSocketConnect требует абсолютный url/endpoint.');
+    }
+
+    const store = getWebSocketStore();
+    const id = String(connectionId || 'default').trim();
+    if (!id) throw new Error('connectionId is required.');
+
+    const existing = store.get(id);
+    if (existing && closeExisting) {
+      try {
+        existing.socket?.close?.(1000, 'reconnect');
+      } catch {}
+      store.delete(id);
+    } else if (existing) {
+      throw new Error(`WebSocket connection ${id} already exists.`);
+    }
+
+    const previousTlsSetting = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    if (ignoreTlsErrors) {
+      // Комментарий: live WS использует self-signed TLS, поэтому на время handshake отключаем верификацию.
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    }
+
+    const connection = {
+      id,
+      url: resolvedUrl,
+      socket: null,
+      messages: [],
+      events: [],
+      connectedAt: null,
+      lastMessageAt: null,
+      state: 'connecting',
+    };
+
+    const restoreTlsSetting = () => {
+      if (!ignoreTlsErrors) return;
+      if (previousTlsSetting === undefined) {
+        delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      } else {
+        process.env.NODE_TLS_REJECT_UNAUTHORIZED = previousTlsSetting;
+      }
+    };
+
+    const ws = new WebSocket(resolvedUrl);
+    connection.socket = ws;
+    store.set(id, connection);
+
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        restoreTlsSetting();
+        try {
+          ws.close(1000, 'connect-timeout');
+        } catch {}
+        reject(new Error(`WebSocket ${id} не открылся за ${timeoutMs} ms.`));
+      }, Math.max(1, Number(timeoutMs) || 10000));
+
+      const finalizeSuccess = async () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        restoreTlsSetting();
+        try {
+          for (const item of Array.isArray(initialMessages) ? initialMessages : []) {
+            const data = typeof item === 'string' ? item : JSON.stringify(item);
+            ws.send(data);
+            connection.events.push({
+              Kind: 'sent',
+              Text: data,
+              SentAt: new Date().toISOString(),
+            });
+          }
+        } catch (error) {
+          connection.events.push({
+            Kind: 'send_error',
+            Message: error?.message || 'WebSocket send failed.',
+            CreatedAt: new Date().toISOString(),
+          });
+        }
+        resolve({
+          ConnectionId: id,
+          Connected: true,
+          Url: resolvedUrl,
+          State: connection.state,
+          MessagesCount: connection.messages.length,
+        });
+      };
+
+      const finalizeError = error => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        restoreTlsSetting();
+        store.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error || 'WebSocket error')));
+      };
+
+      ws.addEventListener('open', () => {
+        connection.state = 'open';
+        connection.connectedAt = new Date().toISOString();
+        connection.events.push({ Kind: 'open', CreatedAt: connection.connectedAt });
+        void finalizeSuccess();
+      });
+      ws.addEventListener('message', event => {
+        const record = createWebSocketMessageRecord(event);
+        connection.messages.push(record);
+        connection.lastMessageAt = record.ReceivedAt;
+      });
+      ws.addEventListener('error', event => {
+        connection.state = 'error';
+        const message = String(event?.message || event?.type || 'WebSocket error');
+        connection.events.push({
+          Kind: 'error',
+          Message: message,
+          CreatedAt: new Date().toISOString(),
+        });
+        finalizeError(new Error(message));
+      });
+      ws.addEventListener('close', event => {
+        connection.state = 'closed';
+        connection.events.push({
+          Kind: 'close',
+          Code: event?.code ?? null,
+          Reason: event?.reason ?? '',
+          CreatedAt: new Date().toISOString(),
+        });
+      });
+    });
+  }
+
+  async webSocketClearBuffer(payload = {}) {
+    const { connectionId = 'default' } = payload || {};
+    const store = getWebSocketStore();
+    const connection = store.get(String(connectionId || 'default').trim());
+    if (!connection) {
+      throw new Error(`WebSocket connection ${connectionId} not found.`);
+    }
+
+    const clearedMessages = connection.messages.length;
+    connection.messages = [];
+    return {
+      ConnectionId: connection.id,
+      ClearedMessages: clearedMessages,
+      Matched: true,
+    };
+  }
+
+  async webSocketWaitForMessage(payload = {}) {
+    const {
+      connectionId = 'default',
+      timeoutMs = 10000,
+      contains = null,
+      containsAny = null,
+      notContains = null,
+      jsonMatch = null,
+      excludeHeartbeat = false,
+    } = payload || {};
+
+    const store = getWebSocketStore();
+    const connection = store.get(String(connectionId || 'default').trim());
+    if (!connection) {
+      throw new Error(`WebSocket connection ${connectionId} not found.`);
+    }
+
+    const startedAt = Date.now();
+    const pollDelayMs = 100;
+    const matcherOptions = {
+      contains,
+      containsAny,
+      notContains,
+      jsonMatch,
+      excludeHeartbeat,
+    };
+
+    while (Date.now() - startedAt <= Math.max(1, Number(timeoutMs) || 10000)) {
+      const matchedRecord =
+        connection.messages.find(record => matchesWebSocketRecord(record, matcherOptions)) || null;
+      if (matchedRecord) {
+        return {
+          ConnectionId: connection.id,
+          Matched: true,
+          Message: matchedRecord,
+          MessagesCount: connection.messages.length,
+        };
+      }
+      await new Promise(resolve => setTimeout(resolve, pollDelayMs));
+    }
+
+    return {
+      ConnectionId: connection.id,
+      Matched: false,
+      Message: null,
+      MessagesCount: connection.messages.length,
+      Messages: connection.messages.slice(),
+    };
+  }
+
+  async webSocketAssertNoMessage(payload = {}) {
+    const {
+      connectionId = 'default',
+      timeoutMs = 5000,
+      contains = null,
+      containsAny = null,
+      notContains = null,
+      jsonMatch = null,
+      excludeHeartbeat = false,
+    } = payload || {};
+
+    const waitResult = await this.webSocketWaitForMessage({
+      connectionId,
+      timeoutMs,
+      contains,
+      containsAny,
+      notContains,
+      jsonMatch,
+      excludeHeartbeat,
+    });
+
+    if (waitResult.Matched) {
+      return {
+        ConnectionId: waitResult.ConnectionId,
+        Matched: false,
+        UnexpectedMessage: waitResult.Message,
+        MessagesCount: waitResult.MessagesCount,
+        Messages: waitResult.Messages || [],
+      };
+    }
+
+    return {
+      ConnectionId: waitResult.ConnectionId,
+      Matched: true,
+      UnexpectedMessage: null,
+      MessagesCount: waitResult.MessagesCount,
+      Messages: waitResult.Messages || [],
+    };
+  }
+
+  async webSocketClose(payload = {}) {
+    const { connectionId = 'default', code = 1000, reason = 'scenario-close' } = payload || {};
+    const store = getWebSocketStore();
+    const id = String(connectionId || 'default').trim();
+    const connection = store.get(id);
+    if (!connection) {
+      return { ConnectionId: id, Closed: false, Exists: false };
+    }
+
+    try {
+      connection.socket?.close?.(Number(code) || 1000, String(reason || 'scenario-close'));
+    } catch {}
+    store.delete(id);
+    return { ConnectionId: id, Closed: true, Exists: true };
+  }
+
   async compare(payload = {}) {
     const {
       left,
@@ -1030,6 +1699,138 @@ export class ScenarioHelperController {
     // Комментарий: в echo-ответах оставляем только пользовательские поля без внутреннего service-meta runner-а.
     const clonedPayload = deepClone(payload);
     return stripInternalScenarioFields(clonedPayload);
+  }
+
+  async postmanMockCallLogs(payload = {}) {
+    const env = loadEnv(undefined, { useCache: true });
+    const {
+      limit = 20,
+      cursor = null,
+      since = null,
+      until = null,
+      responseStatusCode = null,
+      responseType = null,
+      requestMethod = null,
+      requestPath = null,
+      sort = 'servedAt',
+      direction = 'desc',
+      include = null,
+      bodyContains = null,
+      expectedBody = null,
+      compareFields = null,
+      numberTolerance = 0,
+      retryAttempts = 1,
+      retryDelayMs = 1000,
+      timeoutMs = 20000,
+    } = payload || {};
+
+    const mockId = resolvePostmanMockId(payload);
+    if (!mockId) throw new Error('postmanMockCallLogs requires mockId or mockUrl.');
+
+    const apiKey = payload.apiKey || env.POSTMAN_API_KEY || process.env.POSTMAN_API_KEY;
+    if (!apiKey) throw new Error('POSTMAN_API_KEY is required for Postman mock call logs.');
+
+    const normalizedAttempts = Math.max(1, Number(retryAttempts) || 1);
+    const attemptDelay = Math.max(0, Number(retryDelayMs) || 0);
+    const containsList = Array.isArray(bodyContains)
+      ? bodyContains.filter(Boolean)
+      : bodyContains
+        ? [bodyContains]
+        : [];
+
+    let lastResponse = null;
+
+    for (let attempt = 1; attempt <= normalizedAttempts; attempt += 1) {
+      // Комментарий: Postman отдаёт headers/body только при явном include, поэтому всегда передаём этот список в query.
+      const params = {
+        limit: Math.min(Math.max(Number(limit) || 20, 1), 100),
+        include: normalizePostmanInclude(include),
+      };
+      if (cursor) params.cursor = cursor;
+      if (since) params.since = since;
+      if (until) params.until = until;
+      if (responseStatusCode !== null && responseStatusCode !== undefined) {
+        params.responseStatusCode = responseStatusCode;
+      }
+      if (responseType) params.responseType = responseType;
+      if (requestMethod) params.requestMethod = requestMethod;
+      if (requestPath) params.requestPath = requestPath;
+      if (sort) params.sort = sort;
+      if (direction) params.direction = direction;
+
+      const requestUrl = `https://api.getpostman.com/mocks/${mockId}/call-logs`;
+      const axiosResponse = await axios.get(requestUrl, {
+        headers: { 'X-Api-Key': apiKey },
+        params,
+        timeout: Math.max(1, Number(timeoutMs) || 20000),
+      });
+
+      const rawLogs = axiosResponse.data?.['call-logs'] || axiosResponse.data?.callLogs || [];
+      const logs = rawLogs.map(item => normalizePostmanCallLog(item));
+      const matchedEntries = [];
+      let matchedLog = null;
+      let comparison = null;
+      let lastComparison = null;
+
+      for (const log of logs) {
+        const rawBody = log.RequestBodyRaw === null || log.RequestBodyRaw === undefined
+          ? ''
+          : typeof log.RequestBodyRaw === 'string'
+            ? log.RequestBodyRaw
+            : JSON.stringify(log.RequestBodyRaw);
+        const containsMatched = containsList.every(item => rawBody.includes(String(item)));
+        if (!containsMatched) continue;
+
+        let currentComparison = null;
+        if (expectedBody && typeof expectedBody === 'object') {
+          currentComparison = comparePostmanRequestBody(log.RequestBody, expectedBody, compareFields, {
+            numberTolerance,
+          });
+          lastComparison = currentComparison;
+          if (!currentComparison.Matched) continue;
+        } else {
+          currentComparison = { Matched: true, Differences: [], Fields: [] };
+          lastComparison = currentComparison;
+        }
+
+        // Комментарий: сохраняем все совпавшие call logs, чтобы сценарии могли проверять количество retry-попыток.
+        matchedEntries.push({ log, comparison: currentComparison });
+      }
+      matchedLog = matchedEntries[0]?.log || null;
+      comparison = matchedEntries[0]?.comparison || lastComparison;
+      const matchedLogs = matchedEntries.map(item => item.log);
+      const matchedComparisons = matchedEntries.map(item => item.comparison);
+
+      lastResponse = {
+        Matched: Boolean(matchedLog),
+        MockId: mockId,
+        RequestUrl: requestUrl,
+        HttpStatus: axiosResponse.status,
+        AttemptsUsed: attempt,
+        LogsCount: logs.length,
+        Meta: axiosResponse.data?.meta || {},
+        Logs: logs,
+        MatchedLog: matchedLog,
+        MatchedLogs: matchedLogs,
+        MatchedLogsCount: matchedLogs.length,
+        MatchedRequestBodyRaw: matchedLog?.RequestBodyRaw ?? null,
+        MatchedRequestBody: matchedLog?.RequestBody ?? null,
+        MatchedResponseBody: matchedLog?.ResponseBody ?? null,
+        Comparison: comparison,
+        MatchedComparisons: matchedComparisons,
+      };
+
+      if (matchedLog || attempt >= normalizedAttempts) return lastResponse;
+      if (attemptDelay > 0) await new Promise(resolve => setTimeout(resolve, attemptDelay));
+    }
+
+    return lastResponse ?? {
+      Matched: false,
+      MockId: mockId,
+      Logs: [],
+      LogsCount: 0,
+      AttemptsUsed: normalizedAttempts,
+    };
   }
 
   async readJsonLinesFile(payload = {}) {

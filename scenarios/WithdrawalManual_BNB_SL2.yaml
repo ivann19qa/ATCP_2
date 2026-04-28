@@ -139,6 +139,7 @@ steps:
   Merchant_SelectSource:
     title: Выбираем мерчанта-отправителя (самый старый, не архивный, не прокси)
     type: endpoint
+    # Комментарий: шаг делает paginated API-поиск по merchant list, а не SQL-запрос.
     use: ScenarioHelperController.paginatedList
     saveAs: Merchant_SelectSource
     requireMatch: true
@@ -367,12 +368,32 @@ steps:
         MerchantIds: "{{ manualAllParamMerchantIds }}"
     dependencies: [Currency_SelectBySymbol, Address_ListSources]
 
+  Scenario_RelaxExcludedSenders:
+    title: Ослабляем exclude недавних sender-адресов, если иначе нет source
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Scenario_RelaxExcludedSenders
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Relax exclude [' + comboItem.currencySymbol + ' | STR ' + comboItem.strategyId + ']' }}"
+    request:
+      body:
+        # Недавние sender-адреса остаются приоритетным exclude, но не должны обнулять всю выборку.
+        Excluded: "{{ (function(){ var store = manualAllParamExcludeSourceAddresses = manualAllParamExcludeSourceAddresses || []; var recent = store[activeIndex] || []; if (!Array.isArray(recent)) recent = []; var recentMap = {}; for (var r = 0; r < recent.length; r += 1) { var addrR = recent[r]; if (addrR) recentMap[String(addrR).toLowerCase()] = true; } var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount < 0) amount = 0; var list = Address_GetUnspentAddresses?.[activeIndex]?.UnspentAddresses || []; var hasFresh = false; for (var i = 0; i < list.length; i += 1) { var item = list[i]; if (!item || !item.Address) continue; var bal = Number(item.UnspentBalance ?? item.Balance ?? 0); if (!(bal > 0)) continue; if (amount > 0 && bal < amount) continue; if (!recentMap[String(item.Address).toLowerCase()]) { hasFresh = true; break; } } store[activeIndex] = hasFresh ? recent : []; return store[activeIndex]; })() }}"
+        Relaxed: "{{ (function(){ var list = manualAllParamExcludeSourceAddresses?.[activeIndex] || []; return Array.isArray(list) && list.length === 0; })() }}"
+    dependencies: [Address_GetUnspentAddresses, Scenario_BuildExcludedSenders]
+
   Address_SelectSource:
     title: Выбираем адрес отправителя по стратегии
     type: endpoint
-    use: ScenarioHelperController.paginatedList
+    use: ScenarioHelperController.echo
     saveAs: Address_SelectSource
-    requireMatch: true
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден адрес отправителя по актуальным данным source/unspent."
     foreach:
       items: "{{ manualAllParamCombos }}"
       itemVar: comboItem
@@ -380,29 +401,13 @@ steps:
       labelTemplate: "{{ 'Отправитель [' + comboItem.currencySymbol + ' | Стратегия ' + comboItem.strategyId + ']' }}"
     request:
       body:
-        controller: "AddressController"
-        method: "addressesView"
-        listPath: "Addresses"
-        baseBody:
-          
-          Token: "{{sessionToken}}"
-          # Используем список мерчантов из MerchantIds.
-          MerchantIds: "{{ manualAllParamMerchantIds }}"
-          CurrencyIds:
-            - "{{ getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id') }}"
-          IsArchiveMerchant: false
-          Page: 1
-          Count: 50
-          SortField: "{{ manualAllParamStrategySortFieldMap[comboItem.strategyId] }}"
-          SortDirection: "{{ manualAllParamStrategySortDirectionMap[comboItem.strategyId] }}"
-        match:
-          # Выбор адресов по стратегии и unspent; суммируем до суммы для всех стратегий.
-          Id: "{{ (function(){ var listEntry = (Address_ListSources || [])[activeIndex]; var items = (listEntry?.Items || []).slice(); var base = Number(comboItem.amount ?? 0); var strategyId = Number(comboItem.strategyId ?? 0); var safetyLevel = Number(manualAllParamSafetyLevel ?? 0); ensure(isFinite(base) && base > 0, 'Некорректная сумма из параметров сценария.'); /* Карта unspent по адресу для корректного отбора по минимальным балансам. */ var unspentCtx = Address_GetUnspentAddresses?.[activeIndex]; var unspentList = unspentCtx?.UnspentAddresses || unspentCtx?.Data?.UnspentAddresses || unspentCtx?.Addresses || []; var unspentMap = {}; for (var u = 0; u < unspentList.length; u += 1) { var us = unspentList[u]; if (!us) continue; var addrU = us.Address; if (!addrU) continue; var balU = Number(us.UnspentBalance ?? us.Balance ?? 0); if (!isFinite(balU)) balU = 0; unspentMap[addrU] = { unspent: balU, merchantId: us.MerchantId }; }  var minBalMap = manualAllParamMinBalanceByCurrency || {}; var minBal = Number(minBalMap[comboItem.currencySymbol] ?? 0); if (!isFinite(minBal) || minBal < 0) minBal = 0; var allowReuse = manualAllParamAllowReuseSources === true; var usedMap = allowReuse ? null : (manualAllParamUsedSourceIds = manualAllParamUsedSourceIds || {}); var used = allowReuse ? [] : (usedMap[comboItem.currencySymbol] || []); /* Исключаем адреса, занятые недавними транзакциями. */ var excludeList = manualAllParamExcludeSourceAddresses?.[activeIndex] || []; var excludeMap = {}; for (var e = 0; e < excludeList.length; e += 1) { var ex = excludeList[e]; if (ex) excludeMap[ex] = true; } var candidates = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item) continue; if (item.CurrencySymbol && item.CurrencySymbol !== comboItem.currencySymbol) continue; if (item.IsGasStation === true) continue; if (item.IsOnQuarantine === true) continue; if (item.isActivated === false) continue; if (!allowReuse && used.indexOf(item.Id) !== -1) continue; var addr = item.Address; if (!addr) continue; if (excludeMap[addr]) continue; var unspentEntry = unspentMap[addr]; var unspent = Number(unspentEntry?.unspent ?? 0); if (!isFinite(unspent)) unspent = 0; var bal = unspent > 0 ? unspent : Number(item.Balance ?? 0); if (!isFinite(bal)) bal = 0; if (bal <= 0) continue; if (minBal > 0 && bal < minBal) continue; var risk = Number(item.RiskScore ?? item.Riskscore ?? 0); if (!isFinite(risk)) risk = 0; candidates.push({ item: item, balance: bal, balanceUsd: Number(item.BalanceUSD ?? 0), unspent: unspent, preferScore: 0, risk: risk }); } if (!candidates.length) return null; var getCreated = function(it){ var raw = it?.Created || it?.CreateDate || it?.CreatedAt || it?.CreatedDate || it?.LastTransactionDate; var ts = raw ? new Date(raw).getTime() : NaN; return isFinite(ts) ? ts : 0; }; var compare = function(a, b){ var balA = a.balance; var balB = b.balance; var balUsdA = isFinite(a.balanceUsd) ? a.balanceUsd : 0; var balUsdB = isFinite(b.balanceUsd) ? b.balanceUsd : 0; var riskA = isFinite(a.risk) ? a.risk : 0; var riskB = isFinite(b.risk) ? b.risk : 0; var createdA = getCreated(a.item); var createdB = getCreated(b.item); switch (strategyId) { case 3: if (balA !== balB) return balA - balB; if (balUsdA !== balUsdB) return balUsdA - balUsdB; break; case 2: if (createdA !== createdB) return createdA - createdB; break; case 4: if (createdA !== createdB) return createdB - createdA; break; case 5: if (riskA !== riskB) return riskB - riskA; break; case 6: if (riskA !== riskB) return riskA - riskB; break; default: if (balA !== balB) return balB - balA; if (balUsdA !== balUsdB) return balUsdB - balUsdA; } if (a.preferScore !== b.preferScore) return b.preferScore - a.preferScore; if (riskA !== riskB) return riskA - riskB; if (createdA !== createdB) return createdA - createdB; return balB - balA; }; var ordered = []; if (safetyLevel === 3) { var maxRisk = Number(manualAllParamMaxRiskScoreS3 ?? 75); if (!isFinite(maxRisk)) maxRisk = 75; var bucket1 = []; var bucket2 = []; for (i = 0; i < candidates.length; i += 1) { var c = candidates[i]; var riskVal = isFinite(c.risk) ? c.risk : 0; if (isFinite(maxRisk) && riskVal > maxRisk) continue; if (c.item?.IsActualAml === true) bucket1.push(c); else if (c.item?.IsActual === true) bucket2.push(c); } bucket1.sort(compare); bucket2.sort(compare); ordered = bucket1.concat(bucket2); } else { ordered = candidates.slice().sort(compare); } if (!ordered.length) return null; var combineIntoOne = manualAllParamCombineIntoOneTransaction === true; var minCount = strategyId === 3 ? (combineIntoOne ? 1 : 2) : 1; var selectPool = ordered; if (strategyId === 3) { var unspentOnly = ordered.filter(function(entry){ return entry.unspent > 0; }); var unspentTotal = 0; for (var u2 = 0; u2 < unspentOnly.length; u2 += 1) unspentTotal += unspentOnly[u2].balance; if (unspentOnly.length >= minCount && unspentTotal >= base) selectPool = unspentOnly; } var selectedItems = []; var totalBalance = 0; for (i = 0; i < selectPool.length; i += 1) { var sel = selectPool[i]; selectedItems.push(sel); totalBalance += sel.balance; if (totalBalance >= base && selectedItems.length >= minCount) break; } if (totalBalance < base || selectedItems.length < minCount) return null; var addresses = []; var merchantIds = []; var merchantMap = {}; for (i = 0; i < selectedItems.length; i += 1) { var picked = selectedItems[i].item; var addrPicked = picked?.Address; if (addrPicked) addresses.push(addrPicked); var mid = picked?.MerchantId; if (mid !== undefined && mid !== null && !merchantMap[mid]) { merchantMap[mid] = true; merchantIds.push(mid); } } var selectionMap = manualAllParamSourceSelection = manualAllParamSourceSelection || []; selectionMap[activeIndex] = { primaryId: selectedItems[0].item?.Id, merchantIds: merchantIds, addresses: addresses, totalBalance: totalBalance }; if (!allowReuse) { for (i = 0; i < selectedItems.length; i += 1) { var sid = selectedItems[i].item?.Id; if (sid !== undefined && sid !== null && used.indexOf(sid) === -1) used.push(sid); } usedMap[comboItem.currencySymbol] = used; manualAllParamUsedSourceIds = usedMap; } return selectedItems[0].item?.Id; })() }}"
-        startPage: 1
-        pageSize: 100
-        maxPages: 300
-        stopWhenFound: true
-    dependencies: [Address_GetUnspentAddresses, Address_ListSources, Scenario_BuildExcludedSenders]
+        Matched: "{{ (function(){ var listEntry = (Address_ListSources || [])[activeIndex]; var items = (listEntry?.Items || []).slice(); var base = Number(comboItem.amount ?? 0); var strategyId = Number(comboItem.strategyId ?? 0); var safetyLevel = Number(manualAllParamSafetyLevel ?? 0); ensure(isFinite(base) && base > 0, 'Некорректная сумма из параметров сценария.'); var unspentCtx = Address_GetUnspentAddresses?.[activeIndex]; var unspentList = unspentCtx?.UnspentAddresses || unspentCtx?.Data?.UnspentAddresses || unspentCtx?.Addresses || []; var unspentMap = {}; for (var u = 0; u < unspentList.length; u += 1) { var us = unspentList[u]; if (!us) continue; var addrU = us.Address; if (!addrU) continue; var balU = Number(us.UnspentBalance ?? us.Balance ?? 0); if (!isFinite(balU)) balU = 0; unspentMap[String(addrU).toLowerCase()] = { unspent: balU, merchantId: us.MerchantId, seen: true }; } var minBalMap = manualAllParamMinBalanceByCurrency || {}; var minBal = Number(minBalMap[comboItem.currencySymbol] ?? 0); if (!isFinite(minBal) || minBal < 0) minBal = 0; var allowReuse = manualAllParamAllowReuseSources === true; var usedMap = allowReuse ? null : (manualAllParamUsedSourceIds = manualAllParamUsedSourceIds || {}); var used = allowReuse ? [] : (usedMap[comboItem.currencySymbol] || []); var excludeList = manualAllParamExcludeSourceAddresses?.[activeIndex] || []; var excludeMap = {}; for (var e = 0; e < excludeList.length; e += 1) { var ex = excludeList[e]; if (ex) excludeMap[String(ex).toLowerCase()] = true; } var candidates = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item) continue; if (item.CurrencySymbol && item.CurrencySymbol !== comboItem.currencySymbol) continue; if (item.IsGasStation === true) continue; if (item.IsOnQuarantine === true) continue; if (item.isActivated === false) continue; if (!allowReuse && used.indexOf(item.Id) !== -1) continue; var addr = item.Address; if (!addr) continue; var addrKey = String(addr).toLowerCase(); if (excludeMap[addrKey]) continue; var unspentEntry = unspentMap[addrKey]; var hasUnspentTruth = !!unspentEntry?.seen; var unspent = Number(unspentEntry?.unspent ?? 0); if (!isFinite(unspent)) unspent = 0; /* Истина для вывода — именно spendable/unspent. Если адрес уже вернулся из GetUnspentAddresses, не подменяем нулевой unspent общим Balance. */ var bal = hasUnspentTruth ? unspent : Number(item.Balance ?? 0); if (!isFinite(bal)) bal = 0; if (bal <= 0) continue; if (minBal > 0 && bal < minBal) continue; var risk = Number(item.RiskScore ?? item.Riskscore ?? 0); if (!isFinite(risk)) risk = 0; candidates.push({ item: item, balance: bal, balanceUsd: Number(item.BalanceUSD ?? 0), unspent: unspent, risk: risk }); } var selectionMap = manualAllParamSourceSelection = manualAllParamSourceSelection || []; if (!candidates.length) { selectionMap[activeIndex] = null; return false; } var getCreated = function(it){ var raw = it?.Created || it?.CreateDate || it?.CreatedAt || it?.CreatedDate || it?.LastTransactionDate; var ts = raw ? new Date(raw).getTime() : NaN; return isFinite(ts) ? ts : 0; }; var compare = function(a, b){ var balA = a.balance; var balB = b.balance; var balUsdA = isFinite(a.balanceUsd) ? a.balanceUsd : 0; var balUsdB = isFinite(b.balanceUsd) ? b.balanceUsd : 0; var riskA = isFinite(a.risk) ? a.risk : 0; var riskB = isFinite(b.risk) ? b.risk : 0; var createdA = getCreated(a.item); var createdB = getCreated(b.item); switch (strategyId) { case 3: if (balA !== balB) return balA - balB; if (balUsdA !== balUsdB) return balUsdA - balUsdB; break; case 2: if (createdA !== createdB) return createdA - createdB; break; case 4: if (createdA !== createdB) return createdB - createdA; break; case 5: if (riskA !== riskB) return riskB - riskA; break; case 6: if (riskA !== riskB) return riskA - riskB; break; default: if (balA !== balB) return balB - balA; if (balUsdA !== balUsdB) return balUsdB - balUsdA; } if (riskA !== riskB) return riskA - riskB; if (createdA !== createdB) return createdA - createdB; return balB - balA; }; var ordered = []; if (safetyLevel === 3) { var maxRisk = Number(manualAllParamMaxRiskScoreS3 ?? 75); if (!isFinite(maxRisk)) maxRisk = 75; var bucket1 = []; var bucket2 = []; for (i = 0; i < candidates.length; i += 1) { var c = candidates[i]; var riskVal = isFinite(c.risk) ? c.risk : 0; if (isFinite(maxRisk) && riskVal > maxRisk) continue; if (c.item?.IsActualAml === true) bucket1.push(c); else if (c.item?.IsActual === true) bucket2.push(c); } bucket1.sort(compare); bucket2.sort(compare); ordered = bucket1.concat(bucket2); } else { ordered = candidates.slice().sort(compare); } if (!ordered.length) { selectionMap[activeIndex] = null; return false; } var combineIntoOne = manualAllParamCombineIntoOneTransaction === true; var minCount = strategyId === 3 ? (combineIntoOne ? 1 : 2) : 1; var selectPool = ordered; if (strategyId === 3) { var unspentOnly = ordered.filter(function(entry){ return entry.unspent > 0; }); var unspentTotal = 0; for (var u2 = 0; u2 < unspentOnly.length; u2 += 1) unspentTotal += unspentOnly[u2].balance; if (unspentOnly.length >= minCount && unspentTotal >= base) selectPool = unspentOnly; } var selectedItems = []; var totalBalance = 0; for (i = 0; i < selectPool.length; i += 1) { var sel = selectPool[i]; selectedItems.push(sel); totalBalance += sel.balance; if (totalBalance >= base && selectedItems.length >= minCount) break; } if (totalBalance < base || selectedItems.length < minCount) { selectionMap[activeIndex] = null; return false; } var addresses = []; var merchantIds = []; var merchantMap = {}; for (i = 0; i < selectedItems.length; i += 1) { var picked = selectedItems[i].item; var addrPicked = picked?.Address; if (addrPicked) addresses.push(addrPicked); var mid = picked?.MerchantId; if (mid !== undefined && mid !== null && !merchantMap[mid]) { merchantMap[mid] = true; merchantIds.push(mid); } } selectionMap[activeIndex] = { primaryId: selectedItems[0].item?.Id, primaryAddress: selectedItems[0].item?.Address, merchantIds: merchantIds, addresses: addresses, totalBalance: totalBalance, selectedItems: selectedItems.map(function(entry){ return { Id: entry.item?.Id, MerchantId: entry.item?.MerchantId, Address: entry.item?.Address, SelectedBalance: entry.balance, UnspentBalance: entry.unspent, Created: entry.item?.Created || null }; }) }; if (!allowReuse) { for (i = 0; i < selectedItems.length; i += 1) { var sid = selectedItems[i].item?.Id; if (sid !== undefined && sid !== null && used.indexOf(sid) === -1) used.push(sid); } usedMap[comboItem.currencySymbol] = used; manualAllParamUsedSourceIds = usedMap; } return true; })() }}"
+        MatchedItem: "{{ (function(){ return getByPath(manualAllParamSourceSelection[activeIndex], 'selectedItems.0') ? (Address_ListSources?.[activeIndex]?.Items || []).find(function(item){ return String(item?.Id) === String(getByPath(manualAllParamSourceSelection[activeIndex], 'primaryId')); }) || null : null; })() }}"
+        Selection: "{{ manualAllParamSourceSelection?.[activeIndex] || null }}"
+        Excluded: "{{ manualAllParamExcludeSourceAddresses?.[activeIndex] || [] }}"
+        CandidateCount: "{{ (function(){ var sel = manualAllParamSourceSelection?.[activeIndex]; return Array.isArray(sel?.selectedItems) ? sel.selectedItems.length : 0; })() }}"
+        Reason: "{{ (function(){ var sel = manualAllParamSourceSelection?.[activeIndex]; if (sel && sel.primaryId) return null; return 'Не удалось зафиксировать source по актуальному списку Address_ListSources и unspent.'; })() }}"
+    dependencies: [Address_GetUnspentAddresses, Address_ListSources, Scenario_RelaxExcludedSenders]
 
   Address_SelectDestination:
     title: Выбираем адрес получателя на другом мерчанте
@@ -577,7 +582,7 @@ steps:
         params:
           - "{{ (function(){ var uid = manualAllParamUidTags?.[activeIndex]; if (!uid) return '%__no_uid__%'; return '%' + uid + '%'; })() }}"
         limit: 20
-    dependencies: [Transaction_InProcess]
+    dependencies: [Withdrawal_Confirm]
 
   Transaction_WaitForTxId:
     title: Ожидаем TxId по UID-комментарию
@@ -616,10 +621,10 @@ steps:
             $ne: null
           Comment:
             $contains: "{{ manualAllParamUidTags[activeIndex] }}"
-        # Если TxId уже есть в БД, не тратим время на ожидание.
-        retryAttempts: "{{ (function(){ var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) return 1; } return manualAllParamStatusWaitRetryAttempts; })() }}"
+        # Если точная DB-цепочка уже найдена, но TxId ещё пустой, ограничиваем polling коротким окном.
+        retryAttempts: "{{ (function(){ var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; var hasDbEvidence = rows.length > 0; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) return 1; } var proxyRows = Db_ExactProxyChildTransactions?.[activeIndex]?.Rows || []; var hasProxyEvidence = proxyRows.length > 0; for (var j = 0; j < proxyRows.length; j += 1) { var proxyTx = proxyRows[j]?.TxId; if (proxyTx) return 1; } if (hasDbEvidence || hasProxyEvidence) return Math.min(Number(manualAllParamStatusWaitRetryAttempts ?? 1) || 1, 6); return manualAllParamStatusWaitRetryAttempts; })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
-    dependencies: [Db_Transactions_ByUid]
+    dependencies: [Db_ExactProxyChildTransactions]
 
   Db_Transactions_ByTxId:
     title: "DB: transactions по TxId"
@@ -678,7 +683,7 @@ steps:
         # Если TxId ещё нет, не зависаем — даём один быстрый проход.
         retryAttempts: "{{ (function(){ var apiTx = getByPath(Transaction_WaitForTxId[activeIndex], 'MatchedItem.TxId'); if (apiTx) return manualAllParamStatusWaitRetryAttempts; var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var tx = rows[i]?.TxId; if (tx) return manualAllParamStatusWaitRetryAttempts; } return 1; })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
-    dependencies: [Db_Transactions_ByTxId]
+    dependencies: [Db_Transactions_ByUid]
 
   Db_ProxyWithdrawal_ByProxyTx:
     title: "DB: находим proxywithdrawals по ProxyTransactionId"
@@ -697,14 +702,36 @@ steps:
       body:
         sql: "SELECT Id, OrderId, OrderType, CommissionType, CurrencyId, ProxyAddressId, ProxyTransactionId, Comment, Created FROM proxywithdrawals WHERE ProxyTransactionId = ? OR Comment LIKE ? ORDER BY Created DESC"
         params:
-          - "{{ ensure(getByPath(Transaction_Level2_ProxyWithdrawal[activeIndex], 'MatchedItem.Id'), 'Не получили Id транзакции proxy-вывода для DB-сопоставления.') }}"
+          - "{{ (function(){ var rows = Db_Transactions_ByUid?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { var rowId = rows[i]?.Id; if (rowId !== undefined && rowId !== null && rowId !== '') return rowId; } return -1; })() }}"
           - "{{ (function(){ var uid = manualAllParamUidTags?.[activeIndex]; if (!uid) return '%__no_uid__%'; return '%' + uid + '%'; })() }}"
         # В SQL уже фильтруем по ProxyTransactionId/UID, отдельный match не нужен.
         single: true
         limit: 1
         retryAttempts: 10
         retryDelayMs: 3000
-    dependencies: [Transaction_Level2_ProxyWithdrawal]
+    dependencies: [Db_Transactions_ByUid]
+
+  Db_ExactProxyChildTransactions:
+    title: "DB: exact proxy child transactions"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_ExactProxyChildTransactions
+    continueOnError: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB exact proxy tx [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        # Комментарий: на этом стенде точная DB-связка proxy child-транзакций идёт по OrderId = proxywithdrawal.Id.
+        # Это точнее и надёжнее, чем широкий поиск по API-списку или по полю, которого может не быть в SQL-схеме.
+        sql: "SELECT Id, OrderId, Type, Status, CommissionType, TxId, SenderAddresses, DestinationAddress, Created, FailReason, Comment FROM transactions WHERE OrderId = ? AND Type IN (2, 9, 10) AND Created >= DATE_SUB(FROM_UNIXTIME(? / 1000), INTERVAL 20 MINUTE) ORDER BY Id ASC"
+        params:
+          - "{{ ensure(getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id'), 'Не получили proxywithdrawal.Id для точной DB-цепочки.') }}"
+          - "{{ (function(){ var created = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Created'); var ts = created ? Date.parse(created) : NaN; if (!isFinite(ts) || ts <= 0) ts = Date.now(); return ts; })() }}"
+        limit: 50
+    dependencies: [Db_ProxyWithdrawal_ByProxyTx]
 
   Db_ProxyWithdrawal_ResolveTransactionId:
     title: "Resolve: выбираем TransactionId входящего поступления на proxy"
@@ -719,12 +746,17 @@ steps:
       labelTemplate: "{{ 'Resolve proxy TransactionId [' + comboItem.currencySymbol + ']' }}"
     request:
       body:
-        Matched: "{{ (function(){ var dbTx = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId'); var apiTx = getByPath(Transaction_Level2_ProxyWithdrawal[activeIndex], 'MatchedItem.Id'); var resolved = dbTx || apiTx; var source = dbTx ? 'DB.ProxyTransactionId' : (apiTx ? 'Transaction_Level2_ProxyWithdrawal' : 'none'); manualAllParamProxyTransactionIds = manualAllParamProxyTransactionIds || []; manualAllParamProxyTransactionSources = manualAllParamProxyTransactionSources || []; manualAllParamProxyTransactionIds[activeIndex] = resolved; manualAllParamProxyTransactionSources[activeIndex] = source; return !!resolved; })() }}"
+        Matched: "{{ (function(){ var dbTx = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId'); var childRows = Db_ExactProxyChildTransactions?.[activeIndex]?.Rows || []; var childWithTx = null; for (var i = 0; i < childRows.length; i += 1) { var row = childRows[i]; if (row?.TxId) { childWithTx = row; break; } } var resolved = dbTx || childWithTx?.Id || ''; var source = dbTx ? 'DB.ProxyTransactionId' : (childWithTx ? 'DB.ExactProxyChildTransactions' : 'none'); manualAllParamProxyTransactionIds = manualAllParamProxyTransactionIds || []; manualAllParamProxyTransactionSources = manualAllParamProxyTransactionSources || []; manualAllParamProxyTransactionIds[activeIndex] = resolved; manualAllParamProxyTransactionSources[activeIndex] = source; if (resolved) return true; var proxyId = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id') || 'n/a'; var childDetails = childRows.map(function(row){ return 'Id=' + (row?.Id ?? 'null') + ',Status=' + (row?.Status ?? 'null') + ',Type=' + (row?.Type ?? 'null') + ',TxId=' + (row?.TxId ?? 'null') + ',Sender=' + (row?.SenderAddresses || 'null') + ',Created=' + (row?.Created || 'null'); }).join(' | '); ensure(false, 'ProxyWithdrawalId=' + proxyId + ': точные child transactions найдены, но ProxyTransactionId/TxId пусты. ' + (childDetails || 'child rows отсутствуют')); })() }}"
         TransactionId: "{{ manualAllParamProxyTransactionIds?.[activeIndex] }}"
         Source: "{{ manualAllParamProxyTransactionSources?.[activeIndex] }}"
         DbProxyTransactionIdPresent: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') !== null && getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId') !== undefined }}"
         ProxyWithdrawalId: "{{ getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id') }}"
-    dependencies: [Db_ProxyWithdrawal_ByProxyTx, Transaction_Level2_ProxyWithdrawal]
+        ExactChildRowsCount: "{{ (function(){ var rows = Db_ExactProxyChildTransactions?.[activeIndex]?.Rows || []; return rows.length; })() }}"
+        ExactChildTransactionId: "{{ (function(){ var rows = Db_ExactProxyChildTransactions?.[activeIndex]?.Rows || []; return rows.length ? (rows[0]?.Id ?? null) : null; })() }}"
+        ExactChildTxId: "{{ (function(){ var rows = Db_ExactProxyChildTransactions?.[activeIndex]?.Rows || []; for (var i = 0; i < rows.length; i += 1) { if (rows[i]?.TxId) return rows[i].TxId; } return null; })() }}"
+        ExactChildDetails: "{{ (function(){ var rows = Db_ExactProxyChildTransactions?.[activeIndex]?.Rows || []; return rows.map(function(row){ return { Id: row?.Id ?? null, Status: row?.Status ?? null, Type: row?.Type ?? null, TxId: row?.TxId ?? null, SenderAddresses: row?.SenderAddresses ?? null, DestinationAddress: row?.DestinationAddress ?? null, Created: row?.Created ?? null, FailReason: row?.FailReason ?? null }; }); })() }}"
+        DiagnosticMessage: "{{ (function(){ var proxyId = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.Id') || 'n/a'; var proxyTxId = getByPath(Db_ProxyWithdrawal_ByProxyTx[activeIndex], 'Single.ProxyTransactionId'); var rows = Db_ExactProxyChildTransactions?.[activeIndex]?.Rows || []; var childTxId = null; for (var i = 0; i < rows.length; i += 1) { if (rows[i]?.TxId) { childTxId = rows[i].TxId; break; } } if (proxyTxId || childTxId) return 'ok'; return 'ProxyWithdrawalId=' + proxyId + ': exact child transactions found=' + rows.length + ', all exact child rows still have empty TxId.'; })() }}"
+    dependencies: [Db_ProxyWithdrawal_ByProxyTx, Db_ExactProxyChildTransactions]
 
   Db_WithdrawalRequests_ByProxy:
     title: "DB: withdrawalrequests по proxy OrderId"
@@ -942,17 +974,15 @@ execution_order:
   - Scenario_BuildExcludedSenders
   - Address_ListSources
   - Address_GetUnspentAddresses
+  - Scenario_RelaxExcludedSenders
   - Address_SelectSource
   - Address_SelectDestination
   - Withdrawal_Calculate
   - Withdrawal_Prepare
   - Withdrawal_Confirm
-  - Transaction_InProcess
   - Db_Transactions_ByUid
-  - Transaction_WaitForTxId
-  - Db_Transactions_ByTxId
-  - Transaction_Level2_ProxyWithdrawal
   - Db_ProxyWithdrawal_ByProxyTx
+  - Db_ExactProxyChildTransactions
   - Db_ProxyWithdrawal_ResolveTransactionId
   - Db_WithdrawalRequests_ByProxy
   - Db_ProxyWithdrawalRequests

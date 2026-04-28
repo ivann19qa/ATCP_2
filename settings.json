@@ -14,6 +14,20 @@
     },
     "timeouts": {
       "defaultStepMs": 60000
+    },
+    "infraErrors": {
+      "codes": [
+        "ECONNREFUSED",
+        "ENOTFOUND",
+        "ECONNRESET",
+        "EAI_AGAIN",
+        "ETIMEDOUT",
+        "ECONNABORTED"
+      ],
+      "messageContains": [
+        "socket hang up",
+        "connect ECONNREFUSED"
+      ]
     }
   },
 

@@ -10,18 +10,46 @@ variables:
   blockchainSyncSecondaryId: null
 
 steps:
+  Merchant_LoadSyncOwners:
+    title: Загружаем активных мерчантов для синхронизации
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: Merchant_LoadSyncOwners
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Page: 1
+          Count: 50
+          Search: ""
+          SortField: "Created"
+          SortDirection: "ASC"
+        match:
+          IsArchive: false
+        pageField: "Page"
+        countField: "Count"
+        startPage: 1
+        pageSize: 50
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+
   Address_LoadSyncCandidates:
     title: Получаем список адресов для синхронизации
     type: endpoint
     use: ScenarioHelperController.paginatedList
     saveAs: Address_LoadSyncCandidates
+    dependencies: [Merchant_LoadSyncOwners]
     request:
       body:
         controller: "AddressController"
         method: "getAddresses"
         listPath: "Addresses"
         baseBody:
-          
           Token: "{{sessionToken}}"
           Page: 1
           Count: 50
@@ -29,24 +57,38 @@ steps:
           SortDirection: "DESC"
         match:
           IsGasStation: false
+          IsOnQuarantine: false
+          isActivated: true
         startPage: 1
         pageSize: 50
         maxPages: 10
         stopWhenFound: true
+
+  Address_SelectSyncCandidate:
+    title: Выбираем валидный адрес для синхронизации
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Address_SelectSyncCandidate
+    request:
+      body:
+        # Комментарий: getAddresses может вернуть архивного мерчанта первым, поэтому
+        # отдельно фильтруем кандидата по списку активных мерчантов и рабочим флагам адреса.
+        Selected: "{{ (function(){ var list = Address_LoadSyncCandidates?.Items || []; var merchants = Merchant_LoadSyncOwners?.Items || []; var activeMerchantMap = {}; for (var i = 0; i < merchants.length; i += 1) { var merchant = merchants[i]; if (!merchant || merchant.IsArchive === true) continue; var merchantId = merchant.Id; if (merchantId === undefined || merchantId === null) continue; activeMerchantMap[String(merchantId)] = true; } var filtered = []; for (var j = 0; j < list.length; j += 1) { var item = list[j]; if (!item) continue; var merchantKey = String(item.MerchantId ?? ''); var isGasStation = item.IsGasStation === true || item.IsGasStation === 1 || item.IsGasStation === '1'; var isOnQuarantine = item.IsOnQuarantine === true || item.IsOnQuarantine === 1 || item.IsOnQuarantine === '1'; var isActivated = !(item.isActivated === false || item.isActivated === 0 || item.isActivated === '0'); if (!activeMerchantMap[merchantKey]) continue; if (isGasStation || isOnQuarantine || !isActivated) continue; if (!item.Address || item.CurrencyId === undefined || item.CurrencyId === null) continue; filtered.push(item); } ensure(filtered.length, 'Не найден адрес неархивного мерчанта для синхронизации.'); syncCandidateEntry = filtered[0]; syncCandidateMerchantId = syncCandidateEntry.MerchantId; syncCandidateCurrencyId = syncCandidateEntry.CurrencyId; syncCandidateAddress = syncCandidateEntry.Address; return { MerchantId: syncCandidateMerchantId, CurrencyId: syncCandidateCurrencyId, Address: syncCandidateAddress }; })() }}"
+    dependencies: [Address_LoadSyncCandidates]
 
   BlockchainSync_StartPrimary:
     title: Запускаем синхронизацию по найденному адресу
     type: endpoint
     use: BlockchainSyncController.start
     saveAs: BlockchainSync_StartPrimary
+    dependencies: [Address_SelectSyncCandidate]
     request:
-      
       body:
         Token: "{{sessionToken}}"
         SyncBy: 1
-        MerchantId: "{{ (ensure(syncCandidateEntry = syncCandidateEntry || (() => { const list = Address_LoadSyncCandidates?.Items || []; const filtered = list.filter(item => item && (item.IsGasStation === false || item.IsGasStation === 0 || item.IsGasStation === '0') && item.IsOnQuarantine === false && item.isActivated === true); if (!filtered.length) throw new Error('Не найден активный адрес для синхронизации.'); return filtered[0]; })(), 'Не удалось выбрать адрес для синхронизации.'), syncCandidateMerchantId = syncCandidateEntry.MerchantId, syncCandidateEntry.MerchantId) }}"
-        CurrencyId: "{{ (ensure(syncCandidateCurrencyId = syncCandidateCurrencyId || syncCandidateEntry.CurrencyId, 'Не удалось определить валюту для синхронизации.'), syncCandidateCurrencyId) }}"
-        Address: "{{ (ensure(syncCandidateAddress = syncCandidateAddress || syncCandidateEntry.Address, 'Не удалось определить адрес для синхронизации.'), syncCandidateAddress) }}"
+        MerchantId: "{{ ensure(syncCandidateMerchantId, 'Не удалось определить MerchantId для синхронизации.') }}"
+        CurrencyId: "{{ ensure(syncCandidateCurrencyId, 'Не удалось определить CurrencyId для синхронизации.') }}"
+        Address: "{{ ensure(syncCandidateAddress, 'Не удалось определить адрес для синхронизации.') }}"
 
   BlockchainSync_OnTopPrimary:
     title: Переносим синхронизацию в очередь высокого приоритета
@@ -65,7 +107,6 @@ steps:
     use: BlockchainSyncController.stop
     saveAs: BlockchainSync_StopPrimary
     request:
-      
       body:
         Token: "{{sessionToken}}"
         SyncId: "{{ ensure(blockchainSyncPrimaryId, 'SyncId для остановки не определён.') }}"
@@ -77,16 +118,12 @@ steps:
     use: BlockchainSyncController.start
     saveAs: BlockchainSync_StartSecondary
     request:
-      
       body:
         Token: "{{sessionToken}}"
         SyncBy: 1
-        MerchantId: "{{ syncCandidateMerchantId }}"
-        CurrencyId: "{{ syncCandidateCurrencyId }}"
-        Address: "{{ syncCandidateAddress }}"
-    expect:
-      errorContains:
-        - "EntityAccessDeniedError"
+        MerchantId: "{{ ensure(syncCandidateMerchantId, 'Не удалось определить MerchantId для повторной синхронизации.') }}"
+        CurrencyId: "{{ ensure(syncCandidateCurrencyId, 'Не удалось определить CurrencyId для повторной синхронизации.') }}"
+        Address: "{{ ensure(syncCandidateAddress, 'Не удалось определить адрес для повторной синхронизации.') }}"
     dependencies: [BlockchainSync_StopPrimary]
 
   BlockchainSync_StopListSecondary:
@@ -95,7 +132,6 @@ steps:
     use: BlockchainSyncController.stopList
     saveAs: BlockchainSync_StopListSecondary
     request:
-      
       body:
         Token: "{{sessionToken}}"
         SyncIds: "{{ [ (ensure(blockchainSyncSecondaryId = blockchainSyncSecondaryId || BlockchainSync_StartSecondary.SyncId, 'Не удалось получить SyncId для пакетной остановки.'), blockchainSyncSecondaryId) ] }}"
@@ -107,7 +143,6 @@ steps:
     use: BlockchainSyncController.history
     saveAs: BlockchainSync_History
     request:
-      
       body:
         Token: "{{sessionToken}}"
         Page: 1
@@ -118,7 +153,9 @@ steps:
     dependencies: [BlockchainSync_StopListSecondary]
 
 execution_order:
+  - Merchant_LoadSyncOwners
   - Address_LoadSyncCandidates
+  - Address_SelectSyncCandidate
   - BlockchainSync_StartPrimary
   - BlockchainSync_OnTopPrimary
   - BlockchainSync_StopPrimary

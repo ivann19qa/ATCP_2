@@ -37,6 +37,8 @@ scenarios/WithdrawalManual_USDC-BEP20_SL1_2.yaml | true
 scenarios/WithdrawalManual_GasStation.yaml | true
 scenarios/Exchange/Exchange.yaml | true
 scenarios/TransactionEndpoints.yaml | true
+scenarios/Combos/CallbackMock.yaml | false
+scenarios/Combos/WithdrawalManual_SL1_CallbackMock.yaml | false
 scenarios/WithdrawalEndpoints.yaml | true
 scenarios/WithdrawalManualLifecycle.yaml | true
 scenarios/WithdrawalAutoLifecycle.yaml | true

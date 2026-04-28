@@ -10,6 +10,8 @@ const STRICT_MODE = process.argv.includes('--strict');
 const BACKUP_MODE = process.argv.includes('--backup');
 const DEBUG_MODE = process.argv.includes('--debug');
 const REMOVE_MODE = FIX_MODE; 
+const SOURCE_ARG = process.argv.find(arg => arg.startsWith('--source=') || arg.startsWith('--swagger-source='));
+const SWAGGER_SOURCE = (SOURCE_ARG?.split('=')[1] || 'front').trim().toLowerCase();
 
 const BACKUP_DIR = path.join(process.cwd(), 'artifacts/backups');
 
@@ -25,6 +27,7 @@ export async function run() {
 
     const modeString = FIX_MODE ? 'FIX (Add/Update + REMOVE)' : 'CHECK';
     console.log(`Mode: ${modeString}${STRICT_MODE ? ' (STRICT)' : ''}${BACKUP_MODE ? ' (BACKUP)' : ''}${DEBUG_MODE ? ' (DEBUG)' : ''}`);
+    console.log(`Swagger source: ${SWAGGER_SOURCE}`);
 
     const swagger = await loadSwagger();
     // Извлекаем полный объект Swagger для передачи в resolveRef
@@ -38,7 +41,8 @@ export async function run() {
 
     console.log(`[Swagger] Loaded: ${Object.keys(swaggerPaths).length} paths`);
 
-    let controllers = await scanControllers();
+    // Для Front API public-контроллеры должны быть исключены, иначе совпадающий CONTROLLER_NAME дает ложные diff.
+    let controllers = await scanControllers({ swaggerSource: SWAGGER_SOURCE });
 
     console.log('\n--- Scanning Controllers ---');
     const controllerList = Object.entries(controllers).map(([n, c]) => 
@@ -72,7 +76,7 @@ export async function run() {
                 console.log(`[CREATE] ${ctrlName}Controller.js`);
                 await sleep(200);
             }
-            controllers = await scanControllers();
+            controllers = await scanControllers({ swaggerSource: SWAGGER_SOURCE });
         } else if (STRICT_MODE) {
             console.log('\n[SKIP] In STRICT mode, missing controllers must be restored manually.');
             console.log('    Run without --strict to auto-generate, or use git:');

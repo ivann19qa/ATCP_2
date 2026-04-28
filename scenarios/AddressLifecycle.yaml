@@ -372,12 +372,31 @@ steps:
   Address_BulkRecentList:
     title: Получаем список последних bulk-операций для адресов
     type: endpoint
-    use: AddressController.bulkNewAddressesRecentList
+    use: ScenarioHelperController.paginatedList
     saveAs: Address_BulkRecentList
     request:
       
       body:
-        Token: "{{sessionToken}}"
+        controller: "AddressController"
+        method: "bulkNewAddressesRecentList"
+        listPath: "Data"
+        baseBody:
+          Token: "{{sessionToken}}"
+        # Комментарий: recent-лог появляется асинхронно, поэтому ждём запись именно текущего bulk Id.
+        match:
+          Name:
+            $contains: "{{ String(Address_BulkPrepare?.Id) }}"
+        pageField: null
+        countField: null
+        startPage: 1
+        pageSize: 200
+        maxPages: 1
+        stopOnShortPage: true
+        stopWhenFound: true
+        retryAttempts: 10
+        retryDelayMs: 2000
+    expect:
+      matched: true
     dependencies: [Address_BulkNew]
 
   Address_BulkRecentLog:
@@ -386,9 +405,9 @@ steps:
     use: AddressController.bulkNewAddressesRecentLog
     saveAs: Address_BulkRecentLog
     foreach:
-      items: "{{ (() => { const items = Address_BulkRecentList?.Data || []; const match = items.filter(item => (item?.Name || '').includes(String(Address_BulkPrepare?.Id))); return (match.length ? match : items).slice(0, 1); })() }}"
+      # Комментарий: после обязательного match берём ровно одну найденную запись без fallback на пустой список.
+      items: "{{ [Address_BulkRecentList?.MatchedItem].filter(Boolean) }}"
       itemVar: bulkRecentItem
-      allowEmpty: true
       label: "{{ bulkRecentItem?.Name || 'нет записей' }}"
     responseFile:
       name: "{order}_address_bulk_log_{datetime}.xlsx"

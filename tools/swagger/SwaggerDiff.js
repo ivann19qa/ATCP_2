@@ -29,7 +29,9 @@ export function diffSwaggerWithControllers({ swagger, controllers }) {
         swaggerControllers.add(key.split('/')[0]);
     }
 
-    const existingControllerNames = new Set(Object.keys(controllers));
+    const existingControllerNames = new Set(
+        Object.values(controllers).map(ctrl => ctrl.controllerName)
+    );
     for (const ctrlName of swaggerControllers) {
         if (!existingControllerNames.has(ctrlName)) {
             report.new.push({ 
@@ -43,18 +45,20 @@ export function diffSwaggerWithControllers({ swagger, controllers }) {
 
     // === 3. Сравниваем существующие контроллеры ===
     for (const [name, ctrl] of Object.entries(controllers)) {
+        const controllerName = ctrl.controllerName || name;
         const swaggerActions = new Set();
         
         // Новые методы
         for (const [key, swaggerInfo] of Object.entries(swaggerEndpoints)) {
             const [ctrlName, action] = key.split('/');
-            if (ctrlName !== name) continue;
+            if (ctrlName !== controllerName) continue;
             
             swaggerActions.add(action);
             
             if (!ctrl.apiActions.has(action)) {
                 report.new.push({ 
-                    controller: name, 
+                    controller: controllerName,
+                    controllerKey: ctrl.controllerKey || name,
                     action,
                     swaggerInfo,
                     isNewController: false
@@ -66,7 +70,11 @@ export function diffSwaggerWithControllers({ swagger, controllers }) {
         // Удаленные методы
         for (const action of ctrl.apiActions) {
             if (!swaggerActions.has(action)) {
-                report.removed.push({ controller: name, action });
+                report.removed.push({
+                    controller: controllerName,
+                    controllerKey: ctrl.controllerKey || name,
+                    action
+                });
                 report.stats.removed++;
             }
         }

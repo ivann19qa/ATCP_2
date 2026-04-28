@@ -648,6 +648,10 @@ steps:
           - "{{ withdrawalReplaceByFeeMerchantId }}"
           - "{{ withdrawalReplaceByFeeDestinationAddress }}"
           - "{{ withdrawalReplaceByFeeSourceAddress }}"
+        # Комментарий: retry нужен до появления непустого TxId, иначе ReplaceByFee всегда уходит в skipped.
+        match:
+          TxId:
+            $ne: null
         single: true
         retryAttempts: "{{ withdrawalReplaceByFeeWaitRetryAttempts }}"
         retryDelayMs: "{{ withdrawalReplaceByFeeWaitRetryDelayMs }}"
