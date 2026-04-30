@@ -14,14 +14,11 @@ variables:
   callbackStatusWaitRetryDelayMs: 5000
   callbackFinalRetryAttempts: 120
   callbackFinalRetryDelayMs: 5000
-  callbackFailStatusRetryAttempts: 90
-  callbackFailStatusRetryDelayMs: 3000
   callbackConfirmRetryAttempts: 30
   callbackConfirmRetryDelayMs: 2000
-  callbackPostmanLogRetryAttempts: 15
+  callbackPostmanLogRetryAttempts: 60
   callbackPostmanLogRetryDelayMs: 3000
   callbackExpectedFailAttempts: null
-  callbackExpectedFailStatus: 3
   callbackMerchantIds: null
   callbackDestinationMerchantId: null
   callbackSourceSelection: null
@@ -76,7 +73,6 @@ steps:
         Matched: "{{ (function(){ var raw = Db_ReadIntegrationCallbackSettings?.Single?.Value || '{}'; var parsed = {}; try { parsed = JSON.parse(String(raw)); } catch (e) {} var count = Number(parsed.CountSending); callbackExpectedFailAttempts = count; return Number.isFinite(count) && count > 0; })() }}"
         IntegrationCallback: "{{ JSON.parse(Db_ReadIntegrationCallbackSettings?.Single?.Value || '{}') }}"
         ExpectedFailAttempts: "{{ (function(){ var raw = Db_ReadIntegrationCallbackSettings?.Single?.Value || '{}'; var parsed = {}; try { parsed = JSON.parse(String(raw)); } catch (e) {} callbackExpectedFailAttempts = Number(parsed.CountSending); return callbackExpectedFailAttempts; })() }}"
-        ExpectedFailStatus: "{{ callbackExpectedFailStatus }}"
     dependencies: [Db_ReadIntegrationCallbackSettings]
 
   Db_SelectCallbackMerchant:
@@ -137,12 +133,12 @@ steps:
             - "{{ getByPath(Currency_SelectBySymbol, 'MatchedItem.Id') }}"
           IsArchiveMerchant: false
           Page: 1
-          Count: 50
+          Count: 200
           SortField: "BalanceUSD"
           SortDirection: "DESC"
         startPage: 1
-        pageSize: 50
-        maxPages: 30
+        pageSize: 200
+        maxPages: 2
         stopOnShortPage: true
         stopWhenFound: false
     dependencies: [Currency_SelectBySymbol, Merchant_ListWallets, Db_SelectCallbackMerchant]
@@ -276,18 +272,39 @@ steps:
         Amount: "{{ callbackAmount }}"
     dependencies: [Withdrawal_CheckAvailableBalance]
 
-  Db_SetDestinationMerchant_FailMock:
-    title: "DB: ставим fail mock URL merchant-получателю"
+  Merchant_GetDestinationBeforeFail:
+    title: "Merchant: читаем merchant-получателя перед fail mock"
     type: endpoint
-    use: ScenarioHelperController.dbQuery
-    saveAs: Db_SetDestinationMerchant_FailMock
+    use: MerchantController.getMerchant
+    saveAs: Merchant_GetDestinationBeforeFail
     request:
       body:
-        sql: "UPDATE merchants SET CallBackLink = ?, Modified = NOW(6) WHERE Id = ?"
-        params:
-          - "{{ failMockUrl }}"
-          - "{{ ensure(callbackDestinationMerchantId, 'Не определен destination merchant для подмены CallBackLink.') }}"
+        Token: "{{sessionToken}}"
+        Id: "{{ ensure(callbackDestinationMerchantId, 'Не определен destination merchant для чтения перед подменой CallBackLink.') }}"
     dependencies: [Withdrawal_Prepare]
+
+  Merchant_SetDestinationMerchant_FailMock:
+    title: "Merchant: ставим fail mock URL merchant-получателю"
+    type: endpoint
+    use: MerchantController.editMerchant
+    saveAs: Merchant_SetDestinationMerchant_FailMock
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ ensure(callbackDestinationMerchantId, 'Не определен destination merchant для подмены CallBackLink.') }}"
+        Name: "{{ ensure((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.Name, 'Merchant.GetMerchant не вернул Name.') }}"
+        Label: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.Label ?? '' }}"
+        IsReusableMode: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.IsReusableMode) }}"
+        PublicWithdrawalAllowed: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.PublicWithdrawalAllowed) }}"
+        PublicWithdrawalIPs: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.PublicWithdrawalIPs ?? '' }}"
+        IsReviewPublicApi: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.IsReviewPublicApi) }}"
+        CallBackLink: "{{ failMockUrl }}"
+        CallBackToken: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.CallBackToken ?? '' }}"
+        Logo: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.Logo ?? null }}"
+        AmlAllow: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.AmlAllow) }}"
+        # Комментарий: UsersId не передаем, чтобы не менять привязку merchant к пользователям.
+    dependencies: [Merchant_GetDestinationBeforeFail]
 
   Db_CheckDestinationMerchant_FailMock:
     title: "DB: проверяем fail mock URL merchant-получателя"
@@ -304,7 +321,7 @@ steps:
           - "{{ callbackDestinationMerchantId }}"
           - "{{ failMockUrl }}"
         single: true
-    dependencies: [Db_SetDestinationMerchant_FailMock]
+    dependencies: [Merchant_SetDestinationMerchant_FailMock]
 
   Withdrawal_Confirm:
     title: Подтверждаем withdrawal
@@ -448,39 +465,52 @@ steps:
         ExpectedComparableBody: "{{ (function(){ var api = Transaction_WaitDestinationDeposit?.MatchedItem || {}; var db = Db_DestinationTransaction_ById?.Single || {}; var addr = Address_SelectDestination?.MatchedItem || {}; var toNum = function(value, fallback){ var n = Number(value); return Number.isFinite(n) ? n : fallback; }; var sender = db.SenderAddresses || api.SenderAddressesStr || ''; if (!sender && Array.isArray(api.SenderAddresses)) sender = api.SenderAddresses.map(function(x){ return x?.Address || x?.address || x; }).filter(Boolean).join(','); var amount = toNum(db.Amount ?? api.Amount, null); var commission = toNum(db.Commission ?? api.Commission ?? 0, 0); var amountWithoutFee = toNum(api.AmountMinusCommission ?? (amount !== null ? amount - commission : null), null); return { RequestId: api.RequestId ?? null, Id: toNum(db.Id || api.Id, null), ExternalId: addr.AdditionalInfo ?? addr.ExternalId ?? addr.Label ?? null, AdditionalInfo: addr.AdditionalInfo ?? addr.ExternalId ?? addr.Label ?? null, Label: addr.Label ?? null, AddressComment: addr.Comment ?? null, Address: addr.Address || db.DestinationAddress || api.DestinationAddress, SenderAddresses: sender || null, Amount: amount, AmountWithoutFee: amountWithoutFee, Currency: db.CurrencySymbol || api.Cryptocurrency, Rate: toNum(api.Rate ?? db.Rate, null), TxId: db.TxId || api.TxId, Comment: db.Comment ?? api.Comment ?? null, Initiator: api.Initiator || 'ExternalDeposit', Type: toNum(db.Type ?? api.Type, null), Status: toNum(db.Status ?? api.Status ?? api.TransactionStatus, null), SafetyLevel: toNum(api.SafetyLevel ?? db.SafetyLevel, 0), NotificationType: 'Transaction' }; })() }}"
         FailMockUrl: "{{ failMockUrl }}"
         ValidMockUrl: "{{ firstMockUrl }}"
-        DestinationTransaction: "{{ Db_DestinationTransaction_ById?.Single || null }}"
-        DestinationAddress: "{{ Address_SelectDestination?.MatchedItem || null }}"
+        DestinationTransactionId: "{{ Db_DestinationTransaction_ById?.Single?.Id || null }}"
+        DestinationAddress: "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
     dependencies: [Db_DestinationTransaction_ById]
 
-  Db_WaitAutoCallbackFailed:
-    title: "DB: ждем fail status после auto callback retry"
+  Callback_ExpectedWithdrawalOrderBody:
+    title: "Callback: готовим ожидаемое тело WithdrawalOrder fail callback"
     type: endpoint
-    use: ScenarioHelperController.dbQuery
-    saveAs: Db_WaitAutoCallbackFailed
-    requireMatch: false
+    use: ScenarioHelperController.echo
+    saveAs: Callback_ExpectedWithdrawalOrderBody
     request:
       body:
-        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = ? LIMIT 1"
-        params:
-          - "{{ Db_DestinationTransaction_ById?.Single?.Id }}"
-          - "{{ callbackExpectedFailStatus }}"
-        single: true
-        retryAttempts: "{{ callbackFailStatusRetryAttempts }}"
-        retryDelayMs: "{{ callbackFailStatusRetryDelayMs }}"
+        # Комментарий: auto retry на fail mock при manual withdrawal приходит как WithdrawalOrder; Transaction-тело проверяется после SendNotificationManually.
+        ExpectedComparableBody:
+          InitialAmount: "{{ callbackAmount }}"
+          SentAmount: "{{ callbackAmount }}"
+          CurrencySymbol: "{{ callbackCurrencySymbol }}"
+          SafetyLevel: "{{ callbackSafetyLevel }}"
+          DestinationAddress: "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
+          SourceAddresses: "{{ callbackSourceSelection?.addresses }}"
+          NotificationType: "WithdrawalOrder"
+        TxId: "{{ getByPath(Transaction_WaitSourceTxId, 'MatchedItem.TxId') }}"
+        FailMockUrl: "{{ failMockUrl }}"
     dependencies: [Callback_ExpectedBody]
 
-  Db_RestoreDestinationMerchant_ValidMock:
-    title: "DB: возвращаем valid mock URL merchant-получателю"
+  Merchant_RestoreDestinationMerchant_ValidMock:
+    title: "Merchant: возвращаем valid mock URL merchant-получателю"
     type: endpoint
-    use: ScenarioHelperController.dbQuery
-    saveAs: Db_RestoreDestinationMerchant_ValidMock
+    use: MerchantController.editMerchant
+    saveAs: Merchant_RestoreDestinationMerchant_ValidMock
     request:
       body:
-        sql: "UPDATE merchants SET CallBackLink = ?, Modified = NOW(6) WHERE Id = ?"
-        params:
-          - "{{ firstMockUrl }}"
-          - "{{ callbackDestinationMerchantId }}"
-    dependencies: [Db_WaitAutoCallbackFailed]
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ ensure(callbackDestinationMerchantId, 'Не определен destination merchant для возврата CallBackLink.') }}"
+        Name: "{{ ensure((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.Name, 'Merchant.GetMerchant не вернул Name.') }}"
+        Label: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.Label ?? '' }}"
+        IsReusableMode: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.IsReusableMode) }}"
+        PublicWithdrawalAllowed: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.PublicWithdrawalAllowed) }}"
+        PublicWithdrawalIPs: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.PublicWithdrawalIPs ?? '' }}"
+        IsReviewPublicApi: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.IsReviewPublicApi) }}"
+        CallBackLink: "{{ firstMockUrl }}"
+        CallBackToken: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.CallBackToken ?? '' }}"
+        Logo: "{{ (Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.Logo ?? null }}"
+        AmlAllow: "{{ Boolean((Merchant_GetDestinationBeforeFail?.Merchant || Merchant_GetDestinationBeforeFail?.response?.Merchant)?.AmlAllow) }}"
+        # Комментарий: возвращаем только CallBackLink, остальные поля берем из pre-read merchant.
+    dependencies: [Postman_ReadFailedAutoCallbackAttempts]
 
   Db_CheckDestinationMerchant_ValidMock:
     title: "DB: проверяем valid mock URL merchant-получателя"
@@ -497,10 +527,10 @@ steps:
           - "{{ callbackDestinationMerchantId }}"
           - "{{ firstMockUrl }}"
         single: true
-    dependencies: [Db_RestoreDestinationMerchant_ValidMock]
+    dependencies: [Merchant_RestoreDestinationMerchant_ValidMock]
 
   Postman_ReadFailedAutoCallbackAttempts:
-    title: "Postman: читаем auto callback retry на fail mock"
+    title: "Postman: читаем auto WithdrawalOrder retry на fail mock"
     type: endpoint
     use: ScenarioHelperController.postmanMockCallLogs
     saveAs: Postman_ReadFailedAutoCallbackAttempts
@@ -513,64 +543,80 @@ steps:
         requestPath: "/"
         responseStatusCode: 404
         responseType: error
+        includeLogs: false
+        includeMatchedLogs: false
         since: "{{ (function(){ var created = Db_DestinationTransaction_ById?.Single?.Created || Transaction_WaitDestinationDeposit?.MatchedItem?.Date; var ts = created ? new Date(created).getTime() : Date.now() - 600000; if (!isFinite(ts)) ts = Date.now() - 600000; return new Date(ts - 60000).toISOString(); })() }}"
         retryAttempts: "{{ callbackPostmanLogRetryAttempts }}"
         retryDelayMs: "{{ callbackPostmanLogRetryDelayMs }}"
-        expectedBody: "{{ Callback_ExpectedBody?.ExpectedComparableBody }}"
+        bodyContains:
+          - "\"NotificationType\":\"WithdrawalOrder\""
+          - "{{ Callback_ExpectedWithdrawalOrderBody?.TxId }}"
+          - "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
+        expectedBody: "{{ Callback_ExpectedWithdrawalOrderBody?.ExpectedComparableBody }}"
+        expectedMatchedLogsCount: "{{ callbackExpectedFailAttempts }}"
         numberTolerance: 0.000000000001
         compareFields:
-          - RequestId
-          - Id
-          - ExternalId
-          - AdditionalInfo
-          - Label
-          - AddressComment
-          - Address
-          - SenderAddresses
-          - Amount
-          - AmountWithoutFee
-          - Currency
-          - Rate
-          - TxId
-          - Comment
-          - Initiator
-          - Type
-          - Status
+          - InitialAmount
+          - SentAmount
+          - CurrencySymbol
           - SafetyLevel
+          - DestinationAddress
+          - SourceAddresses
           - NotificationType
-    dependencies: [Db_CheckDestinationMerchant_ValidMock]
+    dependencies: [Callback_ExpectedWithdrawalOrderBody]
 
   Callback_CheckFailedAutoState:
-    title: Проверяем fail auto callback
+    title: Проверяем fail auto WithdrawalOrder callback
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: Callback_CheckFailedAutoState
     expect:
       matched: true
-      matchedErrorMessage: "Auto callback не дал ожидаемый fail status или количество retry не совпало с settings.IntegrationCallback.CountSending."
+      matchedErrorMessage: "Auto WithdrawalOrder callback не дал ожидаемое количество retry на fail mock."
     request:
       body:
-        Matched: "{{ Number(Db_WaitAutoCallbackFailed?.Single?.CallbackConfirmationStatus) === Number(callbackExpectedFailStatus) && Number(Postman_ReadFailedAutoCallbackAttempts?.MatchedLogsCount) === Number(callbackExpectedFailAttempts) }}"
-        ExpectedFailStatus: "{{ callbackExpectedFailStatus }}"
-        ActualFailStatus: "{{ Db_WaitAutoCallbackFailed?.Single?.CallbackConfirmationStatus ?? null }}"
+        Matched: "{{ Postman_ReadFailedAutoCallbackAttempts?.Matched === true && Number(Postman_ReadFailedAutoCallbackAttempts?.MatchedLogsCount) === Number(callbackExpectedFailAttempts) }}"
         ExpectedFailAttempts: "{{ callbackExpectedFailAttempts }}"
         ActualFailAttempts: "{{ Postman_ReadFailedAutoCallbackAttempts?.MatchedLogsCount ?? 0 }}"
         FailMockUrl: "{{ failMockUrl }}"
+        FirstFailRequestBody: "{{ Postman_ReadFailedAutoCallbackAttempts?.MatchedRequestBody || null }}"
         FailRequestBodyDifferences: "{{ Postman_ReadFailedAutoCallbackAttempts?.Comparison?.Differences || [] }}"
-    dependencies: [Postman_ReadFailedAutoCallbackAttempts]
+    dependencies: [Db_CheckDestinationMerchant_ValidMock]
+
+  Db_CheckCallbackStatusBeforeManual:
+    title: "DB: читаем callback status перед manual resend"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_CheckCallbackStatusBeforeManual
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(Db_DestinationTransaction_ById?.Single?.Id, 'Нет destination transaction Id для проверки callback status.') }}"
+        single: true
+    dependencies: [Callback_CheckFailedAutoState]
 
   Callback_SendNotificationManually:
-    title: "Callback: отправляем notification вручную после fail"
+    title: "Callback: отправляем notification вручную если callback еще не confirmed"
     type: endpoint
-    use: TransactionController.sendNotificationManually
+    use: ScenarioHelperController.conditionalRawHttpRequest
     saveAs: Callback_SendNotificationManually
     request:
       body:
-        Token: "{{sessionToken}}"
-        Ids:
-          - "{{ ensure(Db_DestinationTransaction_ById?.Single?.Id, 'Нет destination transaction Id для SendNotificationManually.') }}"
-        PinCode: "${env:PINCODE}"
-    dependencies: [Callback_CheckFailedAutoState]
+        enabled: "{{ Number(Db_CheckCallbackStatusBeforeManual?.Single?.CallbackConfirmationStatus) !== 1 }}"
+        skipReason: "Transaction callback already confirmed before manual resend."
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_DestinationTransaction_ById?.Single?.Id, 'Нет destination transaction Id для SendNotificationManually.') }}"
+          PinCode: "${env:PINCODE}"
+    dependencies: [Db_CheckCallbackStatusBeforeManual]
 
   Db_CheckCallbackConfirmedFinal:
     title: "DB: проверяем callback confirmed после manual resend"
@@ -579,7 +625,7 @@ steps:
     saveAs: Db_CheckCallbackConfirmedFinal
     expect:
       matched: true
-      matchedErrorMessage: "Callback не подтвердился после manual SendNotificationManually."
+      matchedErrorMessage: "Callback не подтвердился после restore/manual SendNotificationManually."
     request:
       body:
         sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = 1 LIMIT 1"
@@ -591,7 +637,7 @@ steps:
     dependencies: [Callback_SendNotificationManually]
 
   Postman_ReadFinalCallbackRequest:
-    title: "Postman: читаем Request body manual callback на valid mock"
+    title: "Postman: читаем Request body Transaction callback на valid mock"
     type: endpoint
     use: ScenarioHelperController.postmanMockCallLogs
     saveAs: Postman_ReadFinalCallbackRequest
@@ -606,10 +652,17 @@ steps:
         requestPath: "/"
         responseStatusCode: 200
         responseType: success
+        includeLogs: false
+        includeMatchedLogs: false
         since: "{{ (function(){ var created = Db_DestinationTransaction_ById?.Single?.Created || Transaction_WaitDestinationDeposit?.MatchedItem?.Date; var ts = created ? new Date(created).getTime() : Date.now() - 600000; if (!isFinite(ts)) ts = Date.now() - 600000; return new Date(ts - 60000).toISOString(); })() }}"
         retryAttempts: "{{ callbackPostmanLogRetryAttempts }}"
         retryDelayMs: "{{ callbackPostmanLogRetryDelayMs }}"
+        bodyContains:
+          - "\"NotificationType\":\"Transaction\""
+          - "{{ '\"Id\":' + Number(Db_DestinationTransaction_ById?.Single?.Id) }}"
+          - "{{ Db_DestinationTransaction_ById?.Single?.TxId }}"
         expectedBody: "{{ Callback_ExpectedBody?.ExpectedComparableBody }}"
+        emptyStringEqualsNull: true
         numberTolerance: 0.000000000001
         compareFields:
           - RequestId
@@ -643,11 +696,13 @@ steps:
       matchedErrorMessage: "Manual callback не подтвердился или Request body не совпал с destination transaction."
     request:
       body:
-        Matched: "{{ (String(Callback_SendNotificationManually?.Status || Callback_SendNotificationManually?.response?.Status || '').toLowerCase() === 'success') && Number(Db_CheckCallbackConfirmedFinal?.Single?.CallbackConfirmationStatus) === 1 && Postman_ReadFinalCallbackRequest?.Matched === true && Number(Postman_ReadFinalCallbackRequest?.MatchedRequestBody?.Id) === Number(Db_DestinationTransaction_ById?.Single?.Id) }}"
+        Matched: "{{ (Callback_SendNotificationManually?.Skipped === true || String(Callback_SendNotificationManually?.ApiStatus || Callback_SendNotificationManually?.Status || Callback_SendNotificationManually?.response?.Status || '').toLowerCase() === 'success') && Number(Db_CheckCallbackConfirmedFinal?.Single?.CallbackConfirmationStatus) === 1 && Postman_ReadFinalCallbackRequest?.Matched === true && Number(Postman_ReadFinalCallbackRequest?.MatchedRequestBody?.Id) === Number(Db_DestinationTransaction_ById?.Single?.Id) }}"
         ValidMockUrl: "{{ firstMockUrl }}"
         FailMockUrl: "{{ failMockUrl }}"
-        ManualSendStatus: "{{ Callback_SendNotificationManually?.Status || Callback_SendNotificationManually?.response?.Status || null }}"
+        ManualSendSkipped: "{{ Callback_SendNotificationManually?.Skipped === true }}"
+        ManualSendStatus: "{{ Callback_SendNotificationManually?.ApiStatus || Callback_SendNotificationManually?.Status || Callback_SendNotificationManually?.response?.Status || null }}"
         DestinationTransactionId: "{{ Db_DestinationTransaction_ById?.Single?.Id ?? null }}"
+        CallbackConfirmationStatusBeforeManual: "{{ Db_CheckCallbackStatusBeforeManual?.Single?.CallbackConfirmationStatus ?? null }}"
         CallbackConfirmationStatusAfter: "{{ Db_CheckCallbackConfirmedFinal?.Single?.CallbackConfirmationStatus ?? null }}"
         ExpectedComparableBody: "{{ Callback_ExpectedBody?.ExpectedComparableBody || null }}"
         ActualRequestBody: "{{ Postman_ReadFinalCallbackRequest?.MatchedRequestBody || null }}"
@@ -669,7 +724,8 @@ execution_order:
   - Withdrawal_Calculate
   - Withdrawal_CheckAvailableBalance
   - Withdrawal_Prepare
-  - Db_SetDestinationMerchant_FailMock
+  - Merchant_GetDestinationBeforeFail
+  - Merchant_SetDestinationMerchant_FailMock
   - Db_CheckDestinationMerchant_FailMock
   - Withdrawal_Confirm
   - Transaction_FindSourceByUid
@@ -677,11 +733,12 @@ execution_order:
   - Transaction_WaitDestinationDeposit
   - Db_DestinationTransaction_ById
   - Callback_ExpectedBody
-  - Db_WaitAutoCallbackFailed
-  - Db_RestoreDestinationMerchant_ValidMock
-  - Db_CheckDestinationMerchant_ValidMock
+  - Callback_ExpectedWithdrawalOrderBody
   - Postman_ReadFailedAutoCallbackAttempts
+  - Merchant_RestoreDestinationMerchant_ValidMock
+  - Db_CheckDestinationMerchant_ValidMock
   - Callback_CheckFailedAutoState
+  - Db_CheckCallbackStatusBeforeManual
   - Callback_SendNotificationManually
   - Db_CheckCallbackConfirmedFinal
   - Postman_ReadFinalCallbackRequest

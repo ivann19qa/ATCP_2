@@ -845,6 +845,50 @@ function extractTokenErrorFromResult(result) {
   return extractTokenErrorFromPayload(result.response ?? result);
 }
 
+function formatMatchFailureDetails(result) {
+  if (!result || typeof result !== 'object') return null;
+  const items = Array.isArray(result.Items)
+    ? result.Items
+    : Array.isArray(result.rows)
+    ? result.rows
+    : Array.isArray(result.Rows)
+    ? result.Rows
+    : [];
+  if (!items.length) {
+    const attempts = result.AttemptsUsed ?? result.attemptsUsed ?? null;
+    const limit = result.AttemptsLimit ?? result.attemptsLimit ?? null;
+    if (attempts || limit) {
+      return `Найденных кандидатов нет. Попытки: ${attempts ?? 'n/a'}/${limit ?? 'n/a'}.`;
+    }
+    return null;
+  }
+  const candidates = items.slice(0, 5).map(item => {
+    const parts = [];
+    for (const key of [
+      'Id',
+      'Status',
+      'TxId',
+      'FailReason',
+      'OrderType',
+      'InitiatorType',
+      'InitiatorId',
+      'Amount',
+      'DestinationAddress',
+      'SenderAddressesStr',
+    ]) {
+      const value = item?.[key];
+      if (value !== undefined && value !== null && value !== '') {
+        parts.push(`${key}=${value}`);
+      }
+    }
+    return parts.join(', ') || JSON.stringify(item);
+  });
+  const attempts = result.AttemptsUsed ?? result.attemptsUsed ?? null;
+  const limit = result.AttemptsLimit ?? result.attemptsLimit ?? null;
+  const attemptsText = attempts || limit ? ` Попытки: ${attempts ?? 'n/a'}/${limit ?? 'n/a'}.` : '';
+  return `Совпадение не найдено, но получены кандидаты: ${candidates.join(' | ')}.${attemptsText}`;
+}
+
 function detectInfraFailure({ httpStatus, errorCode, message }) {
   const statusValue = Number(httpStatus);
   if (treatHttp5xxAsInfra && Number.isFinite(statusValue) && statusValue >= 500) {
@@ -1959,13 +2003,25 @@ function formatIterationLabel(foreachCfg, ctx, helpers, fallbackIndex) {
           const requireMatch = step.requireMatch ?? expectedMatch === undefined;
           if (expectedMatch === true && !matchedValue) {
             // Позволяем сценариям задавать своё сообщение при отсутствии match.
-            const customMessage = step.expect?.matchedErrorMessage || step.expect?.matchedMessage;
+            const customMessage =
+              step.expect?.matchedErrorMessage ||
+              step.expect?.matchedMessage ||
+              cleanRes.matchedErrorMessage ||
+              cleanRes.MatchedErrorMessage ||
+              formatMatchFailureDetails(cleanRes);
             error = new Error(
               customMessage || 'Ожидалось, что запрос найдёт сущность, но этого не произошло.'
             );
           } else if (expectedMatch === false && matchedValue) {
             error = new Error('Ожидалось отсутствие совпадения, однако оно произошло.');
           } else if (expectedMatch === undefined && requireMatch && !matchedValue) {
+            const detailedMatchMessage =
+              cleanRes.matchedErrorMessage ||
+              cleanRes.MatchedErrorMessage ||
+              formatMatchFailureDetails(cleanRes);
+            if (detailedMatchMessage) {
+              error = new Error(detailedMatchMessage);
+            } else
             error = new Error('Найти сущность по заданным условиям не удалось, хотя она должна существовать.');
           }
         }

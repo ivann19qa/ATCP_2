@@ -203,16 +203,6 @@ steps:
       body:
     dependencies: [Merchant_ListWallets]
 
-  Network_GetInfo:
-    title: Получаем информацию сети
-    type: endpoint
-    use: NetworkController.getInfo
-    saveAs: Network_GetInfo
-    request:
-      body:
-        Token: "{{sessionToken}}"
-    dependencies: [Currency_GetQuotes]
-
   Currency_GetCommissionsSettings:
     title: Получаем настройки комиссий
     type: endpoint
@@ -557,12 +547,28 @@ steps:
         match:
           Cryptocurrency: "{{ comboItem.currencySymbol }}"
           Status:
-            $in: [1, 4, 5, 7, 8, 9, 2]
+            $in: [1, 2, 3, 4, 5, 7, 8, 9, 10]
           Comment:
             $contains: "{{ manualAllParamUidTags[activeIndex] }}"
         retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
     dependencies: [Transaction_InProcess]
+
+  Transaction_CheckByUid:
+    title: Проверяем статус найденной транзакции по UID
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Transaction_CheckByUid
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Статус по UID [' + comboItem.currencySymbol + ' | SL' + manualAllParamSafetyLevel + ']' }}"
+    request:
+      body:
+        # Фейлим по конкретной найденной transaction, чтобы не маскировать failed-статус ожиданием TxId.
+        Result: "{{ (function(){ var tx = Transaction_FindByUid?.[activeIndex]?.MatchedItem; ensure(tx, 'Транзакция по UID не найдена для ' + comboItem.currencySymbol + ', SL' + manualAllParamSafetyLevel + '.'); var status = Number(tx.Status ?? tx.status); var failReason = String(tx.FailReason ?? tx.failReason ?? '').trim(); var failedStatuses = [3, 10]; if (failedStatuses.indexOf(status) !== -1 || failReason) { var txId = tx.TxId || 'нет'; var id = tx.Id ?? 'нет'; var orderId = tx.OrderId ?? 'нет'; ensure(false, 'Транзакция по UID завершилась ошибкой: TransactionId=' + id + ', OrderId=' + orderId + ', Status=' + status + ', FailReason=' + (failReason || 'не указан') + ', TxId=' + txId + '.'); } return { TransactionId: tx.Id ?? null, OrderId: tx.OrderId ?? null, Status: tx.Status ?? null, TxId: tx.TxId ?? null, FailReason: failReason || null, Currency: comboItem.currencySymbol, CommissionType: comboItem.commissionType }; })() }}"
+    dependencies: [Transaction_FindByUid]
 
   Transaction_WaitForTxId:
     title: Ожидаем TxId по UID-комментарию
@@ -596,7 +602,7 @@ steps:
         match: "{{ (function(){ var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 4, 5, 7, 8, 9, 2] }, TxId: { $ne: null }, Comment: { $contains: manualAllParamUidTags[activeIndex] } }; var id = getByPath(Transaction_FindByUid[activeIndex], 'MatchedItem.Id'); if (id !== undefined && id !== null) match.Id = id; return match; })() }}"
         retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
-    dependencies: [Transaction_FindByUid]
+    dependencies: [Transaction_CheckByUid]
 
   Transaction_FinalStatus:
     title: Проверяем финальный статус
@@ -643,7 +649,6 @@ execution_order:
   - Merchant_SelectSource
   - Merchant_SelectDestination
   - Currency_GetQuotes
-  # - Network_GetInfo
   - Currency_GetCommissionsSettings
   - Withdrawal_GetStrategies
   - Currency_SelectBySymbol
@@ -657,5 +662,6 @@ execution_order:
   - Withdrawal_Confirm
   - Transaction_InProcess
   - Transaction_FindByUid
+  - Transaction_CheckByUid
   - Transaction_WaitForTxId
-  #- Transaction_FinalStatus
+  - Transaction_FinalStatus

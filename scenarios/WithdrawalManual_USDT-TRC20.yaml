@@ -767,6 +767,24 @@ steps:
     requireMatch: true
     dependencies: [Transaction_Chain_Fee]
 
+  Transaction_Chain_ProxyWithdrawal_Check:
+    title: Проверяем результат proxy-вывода по найденной транзакции
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Transaction_Chain_ProxyWithdrawal_Check
+    foreach:
+      # Проверяем каждую Gas/Energy-цепочку отдельно, чтобы ошибка ссылалась на конкретную transaction.
+      items: "{{ manualAllParamChainTargets || [] }}"
+      itemVar: chainItem
+      indexVar: chainIndex
+      labelTemplate: "{{ 'Проверяем результат proxy-вывода [Валюта ' + chainItem.comboItem.combo.currencySymbol + ' | Уровень безопасности ' + chainItem.comboItem.combo.safetyLevel + ' | Комиссия ' + chainItem.comboItem.combo.commissionType + ' | Стратегия ' + chainItem.comboItem.combo.strategyId + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        # Фейлим сразу на фактической failed transaction, не ждём следующий ProxyTxId с общей ошибкой.
+        Result: "{{ (function(){ var combo = chainItem.comboItem.combo || {}; var proxy = Transaction_Chain_ProxyWithdrawal?.[chainIndex]?.MatchedItem; ensure(proxy, 'Не найдена transaction proxy-вывода для ' + combo.currencySymbol + ', SafetyLevel ' + combo.safetyLevel + ', комиссия ' + combo.commissionType + '.'); var status = Number(proxy.Status ?? proxy.status); var failReason = String(proxy.FailReason ?? proxy.failReason ?? '').trim(); var failedStatuses = [3, 10]; if (failedStatuses.indexOf(status) !== -1 || failReason) { var txId = proxy.TxId || 'нет'; var id = proxy.Id ?? 'нет'; var initiatorId = proxy.InitiatorId ?? 'нет'; ensure(false, 'Proxy-вывод завершился ошибкой: TransactionId=' + id + ', InitiatorId=' + initiatorId + ', Status=' + status + ', FailReason=' + (failReason || 'не указан') + ', TxId=' + txId + '.'); } return { TransactionId: proxy.Id ?? null, InitiatorId: proxy.InitiatorId ?? null, Status: proxy.Status ?? null, TxId: proxy.TxId ?? null, FailReason: failReason || null, Currency: combo.currencySymbol, CommissionType: combo.commissionType }; })() }}"
+    dependencies: [Transaction_Chain_ProxyWithdrawal]
+
   Transaction_Chain_Energy_Wait:
     title: Ожидание энергии транзакцией
     type: endpoint
@@ -840,7 +858,7 @@ steps:
         retryDelayMs: "{{ manualAllParamEnergyWaitRetryDelayMs ?? manualAllParamCompletionRetryDelayMs }}"
         debug: true
     requireMatch: true
-    dependencies: [Transaction_Chain_ProxyWithdrawal]
+    dependencies: [Transaction_Chain_ProxyWithdrawal_Check]
 
   Transaction_Chain_ProxyCommissionWithdrawal:
     title: Проверяем списание комиссии на прокси
@@ -880,7 +898,7 @@ steps:
         retryAttempts: "{{ (function(){ var base = Number(manualAllParamProxyCommissionRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamPollDelayMs ?? manualAllParamCompletionRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 420000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 420000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / delay)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamCompletionRetryDelayMs }}"
     requireMatch: false
-    dependencies: [Transaction_Chain_ProxyWithdrawal]
+    dependencies: [Transaction_Chain_ProxyWithdrawal_Check]
 
   Transaction_Chain_ProxyCommissionDeposit:
     title: Проверяем поступление комиссии на прокси
@@ -1492,6 +1510,7 @@ execution_order:
   - Transaction_Chain_Base
   - Transaction_Chain_Fee
   - Transaction_Chain_ProxyWithdrawal
+  - Transaction_Chain_ProxyWithdrawal_Check
   - Transaction_Chain_Energy_Wait_ProxyTxId
   - Transaction_Chain_Energy_Wait
   - Transaction_Chain_ProxyCommissionWithdrawal
@@ -1506,7 +1525,7 @@ execution_order:
   - Transaction_Level2_ProxyWithdrawal
   - Transaction_Level2_FinalArrival
   - Transaction_Level2_PendingConfirmation
- # - Transaction_Level2_FinalArrival_AfterPending
+  - Transaction_Level2_FinalArrival_AfterPending
   - Transaction_TrxAudit_WaitForRecipientDeposits
   - Transaction_FinalStatus
 

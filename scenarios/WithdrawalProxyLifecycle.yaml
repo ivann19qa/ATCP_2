@@ -13,9 +13,12 @@ variables:
   proxySourceBalance: null
   proxyDestinationAddress: null
   proxyAmount: null
+  proxyPreparedContainerId: null
   proxyWithdrawalId: null
   proxyCoverWithdrawalId: null
   proxyCancelWithdrawalId: null
+  proxyComment: null
+  proxyPrepareStartedAt: null
   proxyReportFrom: null
   proxyReportTo: null
 
@@ -99,6 +102,7 @@ steps:
         DestinationAddress: "{{ proxyDestinationAddress }}"
         CryptoCurrency: "{{ proxyCurrencySymbol }}"
         Amount: "{{ proxyAmount }}"
+        Comment: "{{ (proxyPrepareStartedAt = proxyPrepareStartedAt || Date.now(), proxyComment = proxyComment || ('[WithdrawalProxyLifecycle | ' + proxyCurrencySymbol + ' | Amount ' + proxyAmount + '] | UID ' + Math.random().toString(36).slice(2, 8) + '-' + Date.now() + ' | TS ' + new Date().toISOString()), proxyComment) }}"
     dependencies: [Withdrawal_GetProxyWithdrawals]
 
   Withdrawal_ProxyConfirm:
@@ -110,9 +114,40 @@ steps:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
-        Id: "{{ (ensure(proxyWithdrawalId = proxyWithdrawalId || Withdrawal_ProxyPrepare?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyPrepare?.WithdrawalId, 'Не получили Id подготовленного прокси-вывода.'), proxyWithdrawalId) }}"
+        Id: "{{ (ensure(proxyPreparedContainerId = proxyPreparedContainerId || Withdrawal_ProxyPrepare?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyPrepare?.WithdrawalId, 'Не получили Id подготовленного прокси-вывода.'), proxyPreparedContainerId) }}"
         SendMode: 0
     dependencies: [Withdrawal_ProxyPrepare]
+
+  Db_ProxyWithdrawal_ByComment:
+    title: DB находим созданный прокси-вывод по UID-комментарию
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_ProxyWithdrawal_ByComment
+    request:
+      body:
+        # Комментарий: prepare возвращает id контейнера, а для GetProxyWithdrawal нужен Id из proxywithdrawals.
+        sql: "SELECT Id, Status, ProxyTransactionId, ProxyAddressId, Amount, CurrencyId, DestinationAddress, Comment, Created, Modified FROM proxywithdrawals WHERE Comment = ? ORDER BY Id DESC LIMIT 1"
+        params:
+          - "{{ proxyComment }}"
+    dependencies: [Withdrawal_ProxyConfirm]
+
+  Withdrawal_ProxyWithdrawal_Handoff:
+    title: Определяем фактический ProxyWithdrawalId
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_ProxyWithdrawal_Handoff
+    requireMatch: true
+    request:
+      body:
+        # Комментарий: фиксируем конкретную запись proxywithdrawals текущего прогона, чтобы не использовать id контейнера prepare.
+        Matched: "{{ (function(){ var row = Db_ProxyWithdrawal_ByComment?.Rows?.[0] || Db_ProxyWithdrawal_ByComment?.Single || null; if (!row || row.Id === undefined || row.Id === null) return false; proxyWithdrawalId = Number(row.Id); return true; })() }}"
+        PreparedContainerId: "{{ proxyPreparedContainerId }}"
+        ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
+        Status: "{{ getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.Status') || getByPath(Db_ProxyWithdrawal_ByComment, 'Single.Status') || null }}"
+        ProxyTransactionId: "{{ getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.ProxyTransactionId') || getByPath(Db_ProxyWithdrawal_ByComment, 'Single.ProxyTransactionId') || null }}"
+        Comment: "{{ proxyComment }}"
+        matchedErrorMessage: "{{ 'После ProxyWithdrawalConfirm не найдена запись proxywithdrawals по Comment=' + proxyComment + '. PreparedContainerId=' + proxyPreparedContainerId + ', sourceAddress=' + (proxySourceAddress?.Address || 'n/a') + ', destination=' + proxyDestinationAddress + ', amount=' + proxyAmount + ', currency=' + proxyCurrencySymbol + '.' }}"
+    dependencies: [Db_ProxyWithdrawal_ByComment]
 
   Withdrawal_GetProxyWithdrawal:
     title: Получаем детали прокси-вывода
@@ -124,7 +159,7 @@ steps:
       body:
         Token: "{{sessionToken}}"
         ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
-    dependencies: [Withdrawal_ProxyConfirm]
+    dependencies: [Withdrawal_ProxyWithdrawal_Handoff]
 
   Withdrawal_ProxyWithdrawalsStatus:
     title: Проверяем статусы прокси-выводов
@@ -146,6 +181,7 @@ steps:
       
       body:
         Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
         Id: "{{ proxyWithdrawalId }}"
     dependencies: [Withdrawal_ProxyWithdrawalsStatus]
 
@@ -240,6 +276,8 @@ execution_order:
   - Withdrawal_GetProxyWithdrawals
   - Withdrawal_ProxyPrepare
   - Withdrawal_ProxyConfirm
+  - Db_ProxyWithdrawal_ByComment
+  - Withdrawal_ProxyWithdrawal_Handoff
   - Withdrawal_GetProxyWithdrawal
   - Withdrawal_ProxyWithdrawalsStatus
   - Withdrawal_RepeatProxyTransaction

@@ -415,10 +415,27 @@ steps:
           SortField: "Date"
           SortDirection: "DESC"
           Filter: null
-        match: "{{ (function(){ var uid = manualAllParamUidTags?.[activeIndex]; var sourceAddr = getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address'); var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 2, 4, 5, 7, 8, 9] } }; if (uid) { match.Comment = { $contains: uid }; return match; } if (dest) { match.DestinationAddress = dest; if (sourceAddr) match.SenderAddressesStr = sourceAddr; return match; } if (sourceAddr) { match.SenderAddressesStr = sourceAddr; return match; } return { Id: -1 }; })() }}"
+        match: "{{ (function(){ var uid = manualAllParamUidTags?.[activeIndex]; var sourceAddr = getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address'); var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 2, 3, 4, 5, 7, 8, 9, 10] } }; if (uid) { match.Comment = { $contains: uid }; return match; } if (dest) { match.DestinationAddress = dest; if (sourceAddr) match.SenderAddressesStr = sourceAddr; return match; } if (sourceAddr) { match.SenderAddressesStr = sourceAddr; return match; } return { Id: -1 }; })() }}"
         retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
     dependencies: [Withdrawal_Confirm]
+
+  Transaction_CheckByUid:
+    title: Проверяем статус найденной транзакции по UID
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Transaction_CheckByUid
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Статус по UID [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ']' }}"
+    request:
+      body:
+        # Фейлим по конкретной найденной transaction, чтобы не ждать TxId у уже failed-записи.
+        Result: "{{ (function(){ var tx = Transaction_FindByUid?.[activeIndex]?.MatchedItem; ensure(tx, 'Транзакция по UID не найдена для ' + comboItem.currencySymbol + ', SL ' + comboItem.safetyLevel + '.'); var status = Number(tx.Status ?? tx.status); var failReason = String(tx.FailReason ?? tx.failReason ?? '').trim(); var failedStatuses = [3, 10]; if (failedStatuses.indexOf(status) !== -1 || failReason) { var txId = tx.TxId || 'нет'; var id = tx.Id ?? 'нет'; var orderId = tx.OrderId ?? 'нет'; ensure(false, 'Транзакция по UID завершилась ошибкой: TransactionId=' + id + ', OrderId=' + orderId + ', Status=' + status + ', FailReason=' + (failReason || 'не указан') + ', TxId=' + txId + '.'); } return { TransactionId: tx.Id ?? null, OrderId: tx.OrderId ?? null, Status: tx.Status ?? null, TxId: tx.TxId ?? null, FailReason: failReason || null, Currency: comboItem.currencySymbol, SafetyLevel: comboItem.safetyLevel, CommissionType: comboItem.commissionType }; })() }}"
+    dependencies: [Transaction_FindByUid]
+
   Transaction_WaitForTxId:
     title: Ждём появления TxId
     type: endpoint
@@ -449,7 +466,7 @@ steps:
         match: "{{ (function(){ var uid = manualAllParamUidTags?.[activeIndex]; var sourceAddr = getByPath(Address_SelectSource[activeIndex], 'MatchedItem.Address'); var dest = getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address'); var match = { Cryptocurrency: comboItem.currencySymbol, Status: { $in: [1, 2, 4, 5, 7, 8, 9] }, TxId: { $ne: null } }; var id = getByPath(Transaction_FindByUid[activeIndex], 'MatchedItem.Id'); /* Комментарий: если handoff уже дал конкретную запись, ждём TxId именно на ней. */ if (id !== undefined && id !== null && id !== '') { match.Id = id; return match; } /* Комментарий: для SL2 комментарий может не доехать до финальной записи, поэтому сначала матчим по адресу handoff. */ if (dest) { match.DestinationAddress = dest; if (sourceAddr) match.SenderAddressesStr = sourceAddr; return match; } if (sourceAddr) { match.SenderAddressesStr = sourceAddr; return match; } if (uid) { match.Comment = { $contains: uid }; return match; } return { Id: -1 }; })() }}"
         retryAttempts: "{{ (function(){ var base = Number(manualAllParamStatusWaitRetryAttempts ?? 1); if (!isFinite(base) || base <= 0) base = 1; var delay = Number(manualAllParamStatusWaitRetryDelayMs ?? 5000); if (!isFinite(delay) || delay <= 0) delay = 5000; var overhead = Number(manualAllParamAttemptOverheadMs ?? 0); if (!isFinite(overhead) || overhead < 0) overhead = 0; var perAttempt = delay + overhead; if (!isFinite(perAttempt) || perAttempt <= 0) perAttempt = delay > 0 ? delay : 5000; var start = Number(manualAllParamScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var maxMs = Number(manualAllParamScenarioMaxMs ?? 900000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 900000; var remaining = Math.max(0, maxMs - (Date.now() - start)); var budget = Math.max(1, Math.floor(remaining / perAttempt)); return Math.min(base, budget); })() }}"
         retryDelayMs: "{{ manualAllParamStatusWaitRetryDelayMs }}"
-    dependencies: [Transaction_FindByUid]
+    dependencies: [Transaction_CheckByUid]
   Transaction_FinalStatus:
     title: Финальный статус с TxId
     type: endpoint
@@ -517,6 +534,7 @@ execution_order:
   - Withdrawal_Prepare
   - Withdrawal_Confirm
   - Transaction_FindByUid
+  - Transaction_CheckByUid
   - Transaction_WaitForTxId
   - Transaction_FinalStatus
   - Transaction_DbVerify

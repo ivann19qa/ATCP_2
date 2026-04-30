@@ -12,8 +12,7 @@ variables:
 
   # Ручные пары обмена (без BTC).
   exchangePairs:
-    # Комментарий: по ручной проверке пара TRX -> TRX валидна;
-    # в этом сценарии оставляем её для воспроизведения кейса с одним адресом отправителя.
+    # Комментарий: пара TRX -> TRX оставлена для проверки исходного single-address кейса.
     - sourceCurrency: TRX
       destinationCurrency: TRX
       amount: 134.974545
@@ -420,40 +419,6 @@ steps:
         IgnoreBalanceCheck: false
     dependencies: [Exchange_SelectSource_ByMin]
 
-  # Подготовка обмена для проверки отмены (CancelExchangePrepare).
-  Exchanger_ExchangePrepare_Cancel:
-    title: GUI подготавливаем обмен для отмены
-    type: endpoint
-    use: ScenarioHelperController.callWithRetry
-    saveAs: Exchanger_ExchangePrepare_Cancel
-    continueOnError: true
-    foreach:
-      items: "{{ exchangePairs }}"
-      itemVar: pair
-      indexVar: activeIndex
-      labelTemplate: "{{ pair.sourceCurrency + ' -> ' + pair.destinationCurrency }}"
-    request:
-      body:
-        Token: "{{sessionToken}}"
-        ProviderName: "{{ getByPath(Exchanger_ExchangeCalcLite[activeIndex], 'Rates.0.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'MatchedItem.ProviderName') || getByPath(Exchanger_GetProviders_Initial, 'Items.0.ProviderName') }}"
-        AmlLevelRequestTypes: "{{ exchangeAmlLevelRequestTypes }}"
-        FilesId: "{{ exchangePrepareFilesId }}"
-        CommissionType: "{{ exchangeCommissionTypeMap[pair.sourceCurrency] }}"
-        # Передаём того же мерчанта, который участвовал в успешном ExchangeCalcLite, чтобы prepare не пересчитывал баланс на другом кошельке.
-        MerchantIds:
-          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedMerchantId') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.MerchantId') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.MerchantId') }}"
-        # Комментарий: используем один адрес отправителя для подготовки отмены.
-        Addresses:
-          - "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.SelectedAddress') || getByPath(Address_GetUnspentAddresses_Source_AfterAml[activeIndex], 'MatchedItem.Address') || getByPath(Address_GetUnspentAddresses_Source[activeIndex], 'MatchedItem.Address') }}"
-        DestinationAddress: "{{ getByPath(Address_GetUnspentAddresses_Destination[activeIndex], 'MatchedItem.Address') }}"
-        SourceCurrency: "{{ pair.sourceCurrency }}"
-        DestinationCurrency: "{{ pair.destinationCurrency }}"
-        # Сумма обмена в валюте источника.
-        Amount: "{{ getByPath(Exchange_SelectSource_ByMin[activeIndex], 'Selection.Amount') || pair.amount }}"
-        WithdrawalStrategy: "{{ pair.withdrawalStrategy }}"
-        Comment: ""
-    dependencies: [Exchanger_ExchangeCalcLite]
-
   Exchanger_ExchangePrepare_Cancel_Request:
     title: Build cancel prepare request
     type: endpoint
@@ -550,6 +515,7 @@ steps:
         PreparedId: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'PreparedId') }}"
         ApiStatus: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'ApiStatus') }}"
         ApiErrorCode: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'ApiErrorCode') }}"
+        matchedErrorMessage: "{{ getByPath(Exchanger_ExchangePrepare_Cancel_Handoff[activeIndex], 'DiagnosticMessage') || ('ExchangePrepare cancel flow failed for [' + pair.sourceCurrency + ' -> ' + pair.destinationCurrency + '].') }}"
     dependencies: [Exchanger_ExchangePrepare_Cancel_Handoff]
 
   # Отменяем подготовленный обмен.

@@ -27,6 +27,14 @@ function getWebSocketStore() {
   return globalThis[WEBSOCKET_STORE_KEY];
 }
 
+function isTokenInvalidError(value) {
+  const status = Number(value?.response?.status ?? value?.status ?? value?.statusCode ?? NaN);
+  const data = value?.response?.data ?? value?.data ?? value;
+  const code = String(data?.ErrorCode ?? data?.errorCode ?? data?.Error?.Code ?? data?.error?.code ?? value?.code ?? '').toLowerCase();
+  const message = String(data?.ErrorMessage ?? data?.errorMessage ?? value?.message ?? '').toLowerCase();
+  return status === 401 || code === 'tokeninvaliderror' || message.includes('tokeninvaliderror');
+}
+
 function isBalanceUpdateStatement(sql) {
   if (!sql) return false;
   const normalized = String(sql).toLowerCase();
@@ -421,8 +429,13 @@ function normalizePostmanCallLog(log) {
   };
 }
 
-function valuesEquivalent(left, right, tolerance = 0) {
+function valuesEquivalent(left, right, tolerance = 0, options = {}) {
   if (left === right) return true;
+  if (options.emptyStringEqualsNull) {
+    const leftEmpty = left === null || left === undefined || left === '';
+    const rightEmpty = right === null || right === undefined || right === '';
+    if (leftEmpty && rightEmpty) return true;
+  }
   if (left === null || left === undefined || right === null || right === undefined) {
     return left === right;
   }
@@ -430,7 +443,7 @@ function valuesEquivalent(left, right, tolerance = 0) {
   if (Array.isArray(left) || Array.isArray(right)) {
     if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
     for (let i = 0; i < left.length; i += 1) {
-      if (!valuesEquivalent(left[i], right[i], tolerance)) return false;
+      if (!valuesEquivalent(left[i], right[i], tolerance, options)) return false;
     }
     return true;
   }
@@ -438,7 +451,7 @@ function valuesEquivalent(left, right, tolerance = 0) {
   if (typeof left === 'object' || typeof right === 'object') {
     if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
     const keys = Array.from(new Set([...Object.keys(left), ...Object.keys(right)]));
-    return keys.every(key => valuesEquivalent(left[key], right[key], tolerance));
+    return keys.every(key => valuesEquivalent(left[key], right[key], tolerance, options));
   }
 
   const leftNum = Number(left);
@@ -465,6 +478,7 @@ function comparePostmanRequestBody(actual, expected, fields = null, options = {}
   const actualBody = actual && typeof actual === 'object' ? actual : {};
   const fieldList = Array.isArray(fields) && fields.length ? fields : Object.keys(expectedBody);
   const tolerance = Number(options.numberTolerance ?? 0);
+  const valueOptions = { emptyStringEqualsNull: Boolean(options.emptyStringEqualsNull) };
   const leftMap = buildKeyMap(actualBody);
   const rightMap = buildKeyMap(expectedBody);
   const differences = [];
@@ -472,7 +486,7 @@ function comparePostmanRequestBody(actual, expected, fields = null, options = {}
   for (const field of fieldList) {
     const actualValue = getFieldValue(actualBody, field, leftMap, true);
     const expectedValue = getFieldValue(expectedBody, field, rightMap, true);
-    if (!valuesEquivalent(actualValue, expectedValue, tolerance)) {
+    if (!valuesEquivalent(actualValue, expectedValue, tolerance, valueOptions)) {
       differences.push({
         field,
         actual: actualValue ?? null,
@@ -617,6 +631,13 @@ export class ScenarioHelperController {
 
       while (pagesOnAttempt < maxIterations) {
         const requestBody = deepClone(baseBody);
+        // Keep nested helper requests aligned with runner auth refreshes.
+        if (payload?.Token) requestBody.Token = payload.Token;
+        if (payload?.PinCode && !requestBody.PinCode) requestBody.PinCode = payload.PinCode;
+        if (payload?.__skipPinCode && !requestBody.__skipPinCode) requestBody.__skipPinCode = true;
+        if (payload?.__meta && typeof payload.__meta === 'object' && !requestBody.__meta) {
+          requestBody.__meta = { ...payload.__meta };
+        }
         if (pageField) requestBody[pageField] = currentPage;
         if (countField && perPage) requestBody[countField] = perPage;
 
@@ -640,6 +661,7 @@ export class ScenarioHelperController {
         } catch (err) {
           // Прерываем попытку при сетевой ошибке и даём шанс следующей.
           lastError = err;
+          if (isTokenInvalidError(err)) throw err;
           hadError = true;
           break;
         }
@@ -793,7 +815,7 @@ export class ScenarioHelperController {
       const requestPayload = deepClone(basePayload);
       // Прокидываем auth/meta из wrapper-пэйлоада, чтобы ретраи использовали те же параметры.
       if (payload && typeof payload === 'object') {
-        if (payload.Token && !requestPayload.Token) requestPayload.Token = payload.Token;
+        if (payload.Token) requestPayload.Token = payload.Token;
         if (payload.PinCode && !requestPayload.PinCode) requestPayload.PinCode = payload.PinCode;
         if (payload.__skipPinCode && !requestPayload.__skipPinCode) {
           requestPayload.__skipPinCode = true;
@@ -818,6 +840,7 @@ export class ScenarioHelperController {
               response?.response?.ErrorMessage ||
               'Получен Status=Error при вызове контроллера.'
           );
+          if (isTokenInvalidError(response)) throw lastError;
           if (captureErrorResponse && attempt >= normalizedAttempts) {
             return wrapResponse(response);
           }
@@ -825,6 +848,7 @@ export class ScenarioHelperController {
           return wrapResponse(response);
         }
       } catch (err) {
+        if (isTokenInvalidError(err)) throw err;
         if (captureErrorResponse && attempt >= normalizedAttempts) {
           if (err?.data !== undefined) return wrapResponse(err.data);
           if (err?.response?.data !== undefined) return wrapResponse(err.response.data);
@@ -1718,7 +1742,11 @@ export class ScenarioHelperController {
       bodyContains = null,
       expectedBody = null,
       compareFields = null,
+      expectedMatchedLogsCount = null,
       numberTolerance = 0,
+      emptyStringEqualsNull = false,
+      includeLogs = true,
+      includeMatchedLogs = true,
       retryAttempts = 1,
       retryDelayMs = 1000,
       timeoutMs = 20000,
@@ -1732,6 +1760,9 @@ export class ScenarioHelperController {
 
     const normalizedAttempts = Math.max(1, Number(retryAttempts) || 1);
     const attemptDelay = Math.max(0, Number(retryDelayMs) || 0);
+    const requiredMatchedLogsCount = expectedMatchedLogsCount === null || expectedMatchedLogsCount === undefined
+      ? 1
+      : Math.max(1, Number(expectedMatchedLogsCount) || 1);
     const containsList = Array.isArray(bodyContains)
       ? bodyContains.filter(Boolean)
       : bodyContains
@@ -1785,6 +1816,7 @@ export class ScenarioHelperController {
         if (expectedBody && typeof expectedBody === 'object') {
           currentComparison = comparePostmanRequestBody(log.RequestBody, expectedBody, compareFields, {
             numberTolerance,
+            emptyStringEqualsNull,
           });
           lastComparison = currentComparison;
           if (!currentComparison.Matched) continue;
@@ -1809,9 +1841,11 @@ export class ScenarioHelperController {
         AttemptsUsed: attempt,
         LogsCount: logs.length,
         Meta: axiosResponse.data?.meta || {},
-        Logs: logs,
-        MatchedLog: matchedLog,
-        MatchedLogs: matchedLogs,
+        LogsIncluded: Boolean(includeLogs),
+        Logs: includeLogs ? logs : [],
+        MatchedLogsIncluded: Boolean(includeMatchedLogs),
+        MatchedLog: includeMatchedLogs ? matchedLog : null,
+        MatchedLogs: includeMatchedLogs ? matchedLogs : [],
         MatchedLogsCount: matchedLogs.length,
         MatchedRequestBodyRaw: matchedLog?.RequestBodyRaw ?? null,
         MatchedRequestBody: matchedLog?.RequestBody ?? null,
@@ -1820,7 +1854,9 @@ export class ScenarioHelperController {
         MatchedComparisons: matchedComparisons,
       };
 
-      if (matchedLog || attempt >= normalizedAttempts) return lastResponse;
+      if ((matchedLog && matchedLogs.length >= requiredMatchedLogsCount) || attempt >= normalizedAttempts) {
+        return lastResponse;
+      }
       if (attemptDelay > 0) await new Promise(resolve => setTimeout(resolve, attemptDelay));
     }
 
