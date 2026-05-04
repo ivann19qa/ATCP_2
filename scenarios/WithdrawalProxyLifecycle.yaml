@@ -12,7 +12,7 @@ variables:
   proxySourceAddressId: null
   proxySourceBalance: null
   proxyDestinationAddress: null
-  proxyAmount: null
+  proxyAmount: 3
   proxyPreparedContainerId: null
   proxyWithdrawalId: null
   proxyCoverWithdrawalId: null
@@ -149,6 +149,19 @@ steps:
         matchedErrorMessage: "{{ 'После ProxyWithdrawalConfirm не найдена запись proxywithdrawals по Comment=' + proxyComment + '. PreparedContainerId=' + proxyPreparedContainerId + ', sourceAddress=' + (proxySourceAddress?.Address || 'n/a') + ', destination=' + proxyDestinationAddress + ', amount=' + proxyAmount + ', currency=' + proxyCurrencySymbol + '.' }}"
     dependencies: [Db_ProxyWithdrawal_ByComment]
 
+  Db_ProxyTransaction_ByOrder:
+    title: DB читаем transaction proxy-вывода перед повторной отправкой
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_ProxyTransaction_ByOrder
+    request:
+      body:
+        # Контрольная DB-сверка: RepeatProxyTransaction принимает Id proxywithdrawals, а эта строка transactions показывает фактическое состояние proxy-операции.
+        sql: "SELECT Id, Status, Type, OrderId, TxId, FailReason, Created FROM transactions WHERE OrderId = ? AND Type IN (9, 10) ORDER BY Created DESC LIMIT 1"
+        params:
+          - "{{ proxyWithdrawalId }}"
+    dependencies: [Withdrawal_ProxyWithdrawal_Handoff]
+
   Withdrawal_GetProxyWithdrawal:
     title: Получаем детали прокси-вывода
     type: endpoint
@@ -175,15 +188,40 @@ steps:
   Withdrawal_RepeatProxyTransaction:
     title: Повторяем прокси-транзакцию
     type: endpoint
-    use: WithdrawalController.repeatProxyTransaction
+    use: ScenarioHelperController.rawHttpRequest
     saveAs: Withdrawal_RepeatProxyTransaction
     request:
-      
       body:
-        Token: "{{sessionToken}}"
-        PinCode: "${env:PINCODE}"
-        Id: "{{ proxyWithdrawalId }}"
-    dependencies: [Withdrawal_ProxyWithdrawalsStatus]
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Withdrawal/RepeatProxyTransaction
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          PinCode: "${env:PINCODE}"
+          Id: "{{ proxyWithdrawalId }}"
+    dependencies: [Withdrawal_ProxyWithdrawalsStatus, Db_ProxyTransaction_ByOrder]
+
+  Withdrawal_CheckRepeatProxyTransaction:
+    title: Проверяем ответ повторной отправки proxy-транзакции
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_CheckRepeatProxyTransaction
+    requireMatch: true
+    request:
+      body:
+        Matched: "{{ (function(){ var proxyStatus = Number(getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.Status') ?? getByPath(Db_ProxyWithdrawal_ByComment, 'Single.Status')); var response = Withdrawal_RepeatProxyTransaction || {}; var apiStatus = String(response.ApiStatus || response.Status || '').toLowerCase(); var apiError = response.ApiError || response.Error || {}; if (apiStatus === 'success') return true; return apiStatus === 'error' && String(response.ApiErrorCode || response.ErrorCode || '') === 'InvalidParamError' && String(apiError.ParamName || '') === 'ProxyWithdrawalStatus' && Number(apiError.ParamValue) === proxyStatus; })() }}"
+        ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
+        ProxyWithdrawalStatus: "{{ getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.Status') || getByPath(Db_ProxyWithdrawal_ByComment, 'Single.Status') || null }}"
+        TransactionId: "{{ getByPath(Db_ProxyTransaction_ByOrder, 'Rows.0.Id') || getByPath(Db_ProxyTransaction_ByOrder, 'Single.Id') || null }}"
+        TransactionStatus: "{{ getByPath(Db_ProxyTransaction_ByOrder, 'Rows.0.Status') || getByPath(Db_ProxyTransaction_ByOrder, 'Single.Status') || null }}"
+        ApiStatus: "{{ Withdrawal_RepeatProxyTransaction?.ApiStatus || Withdrawal_RepeatProxyTransaction?.Status || null }}"
+        ApiErrorCode: "{{ Withdrawal_RepeatProxyTransaction?.ApiErrorCode || Withdrawal_RepeatProxyTransaction?.ErrorCode || null }}"
+        ApiError: "{{ Withdrawal_RepeatProxyTransaction?.ApiError || Withdrawal_RepeatProxyTransaction?.Error || null }}"
+        matchedErrorMessage: "{{ 'RepeatProxyTransaction вернул ответ, не соответствующий DB-состоянию. proxyWithdrawalId=' + proxyWithdrawalId + ', proxyWithdrawalStatus=' + (getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.Status') || getByPath(Db_ProxyWithdrawal_ByComment, 'Single.Status') || 'n/a') + ', transactionStatus=' + (getByPath(Db_ProxyTransaction_ByOrder, 'Rows.0.Status') || getByPath(Db_ProxyTransaction_ByOrder, 'Single.Status') || 'n/a') + ', apiStatus=' + (Withdrawal_RepeatProxyTransaction?.ApiStatus || Withdrawal_RepeatProxyTransaction?.Status || 'n/a') + ', apiErrorCode=' + (Withdrawal_RepeatProxyTransaction?.ApiErrorCode || Withdrawal_RepeatProxyTransaction?.ErrorCode || 'n/a') }}"
+    dependencies: [Withdrawal_RepeatProxyTransaction, Db_ProxyTransaction_ByOrder, Db_ProxyWithdrawal_ByComment]
 
   Withdrawal_ProxyForce:
     title: Принудительно запускаем прокси-вывод
@@ -195,33 +233,66 @@ steps:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
         Id: "{{ proxyWithdrawalId }}"
-    dependencies: [Withdrawal_RepeatProxyTransaction]
+    dependencies: [Withdrawal_CheckRepeatProxyTransaction]
 
   Withdrawal_ProxyCoverShortfallPrepare:
     title: Подготавливаем покрытие недостачи по прокси-выводу
     type: endpoint
-    use: WithdrawalController.proxyWithdrawalCoverShortfallPrepare
+    use: ScenarioHelperController.rawHttpRequest
     saveAs: Withdrawal_ProxyCoverShortfallPrepare
     request:
       
       body:
-        Token: "{{sessionToken}}"
-        ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
-        Addresses:
-          - "{{ proxyDestinationAddress }}"
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Withdrawal/ProxyWithdrawalCoverShortfallPrepare
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
+          Addresses:
+            - "{{ proxyDestinationAddress }}"
     dependencies: [Withdrawal_ProxyForce]
+
+  Withdrawal_CheckCoverShortfallPrepare:
+    title: Проверяем ответ подготовки покрытия недостатка
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_CheckCoverShortfallPrepare
+    requireMatch: true
+    request:
+      body:
+        Matched: "{{ (function(){ var proxyStatus = Number(getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.Status') ?? getByPath(Db_ProxyWithdrawal_ByComment, 'Single.Status')); var response = Withdrawal_ProxyCoverShortfallPrepare || {}; var apiStatus = String(response.ApiStatus || response.Status || '').toLowerCase(); if (apiStatus === 'success') return true; if (proxyStatus !== 4) { return apiStatus === 'error' && String(response.ApiErrorCode || '') === 'ProxyWithdrawalConfirmError' && String(response.ApiError?.Description || response.ApiErrorMessage || '').indexOf('InterventionRequired') !== -1; } return false; })() }}"
+        ProxyWithdrawalId: "{{ proxyWithdrawalId }}"
+        ProxyWithdrawalStatus: "{{ getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.Status') || getByPath(Db_ProxyWithdrawal_ByComment, 'Single.Status') || null }}"
+        ApiStatus: "{{ Withdrawal_ProxyCoverShortfallPrepare?.ApiStatus || Withdrawal_ProxyCoverShortfallPrepare?.Status || null }}"
+        ApiErrorCode: "{{ Withdrawal_ProxyCoverShortfallPrepare?.ApiErrorCode || Withdrawal_ProxyCoverShortfallPrepare?.ErrorCode || null }}"
+        ApiError: "{{ Withdrawal_ProxyCoverShortfallPrepare?.ApiError || Withdrawal_ProxyCoverShortfallPrepare?.Error || null }}"
+        matchedErrorMessage: "{{ 'ProxyWithdrawalCoverShortfallPrepare вернул ответ, не соответствующий DB-состоянию. proxyWithdrawalId=' + proxyWithdrawalId + ', proxyStatus=' + (getByPath(Db_ProxyWithdrawal_ByComment, 'Rows.0.Status') || getByPath(Db_ProxyWithdrawal_ByComment, 'Single.Status') || 'n/a') + ', apiStatus=' + (Withdrawal_ProxyCoverShortfallPrepare?.ApiStatus || Withdrawal_ProxyCoverShortfallPrepare?.Status || 'n/a') + ', apiErrorCode=' + (Withdrawal_ProxyCoverShortfallPrepare?.ApiErrorCode || Withdrawal_ProxyCoverShortfallPrepare?.ErrorCode || 'n/a') }}"
+    dependencies: [Withdrawal_ProxyCoverShortfallPrepare, Db_ProxyWithdrawal_ByComment]
 
   Withdrawal_ProxyCoverShortfallConfirm:
     title: Подтверждаем покрытие недостачи по прокси-выводу
     type: endpoint
-    use: WithdrawalController.proxyWithdrawalCoverShortfallConfirm
+    use: ScenarioHelperController.conditionalRawHttpRequest
     saveAs: Withdrawal_ProxyCoverShortfallConfirm
     request:
       body:
-        Token: "{{sessionToken}}"
-        PinCode: "${env:PINCODE}"
-        Id: "{{ (ensure(proxyCoverWithdrawalId = proxyCoverWithdrawalId || Withdrawal_ProxyCoverShortfallPrepare?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyCoverShortfallPrepare?.WithdrawalId, 'Не получили Id подготовленного покрытия недостачи.'), proxyCoverWithdrawalId) }}"
-    dependencies: [Withdrawal_ProxyCoverShortfallPrepare]
+        enabled: "{{ String(Withdrawal_ProxyCoverShortfallPrepare?.ApiStatus || Withdrawal_ProxyCoverShortfallPrepare?.Status || '').toLowerCase() === 'success' }}"
+        skipReason: "cover_shortfall_prepare_not_success"
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Withdrawal/ProxyWithdrawalCoverShortfallConfirm
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          PinCode: "${env:PINCODE}"
+          Id: "{{ (ensure(proxyCoverWithdrawalId = proxyCoverWithdrawalId || Withdrawal_ProxyCoverShortfallPrepare?.ApiPayload?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyCoverShortfallPrepare?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyCoverShortfallPrepare?.WithdrawalId, 'Не получили Id подготовленного покрытия недостачи.'), proxyCoverWithdrawalId) }}"
+    dependencies: [Withdrawal_CheckCoverShortfallPrepare]
 
   Withdrawal_ProxyPrepareCancel:
     title: Подготавливаем прокси-вывод для отмены
@@ -242,13 +313,12 @@ steps:
   Withdrawal_ProxyCancel:
     title: Отменяем прокси-вывод
     type: endpoint
-    use: WithdrawalController.proxyWithdrawalCancel
+    use: WithdrawalController.cancelWithdrawalPrepare
     saveAs: Withdrawal_ProxyCancel
     request:
       body:
         Token: "{{sessionToken}}"
-        PinCode: "${env:PINCODE}"
-        Ids:
+        WithdrawalPreparedIds:
           - "{{ (ensure(proxyCancelWithdrawalId = proxyCancelWithdrawalId || Withdrawal_ProxyPrepareCancel?.ProxyWithdrawalPrepareResult?.WithdrawalId || Withdrawal_ProxyPrepareCancel?.WithdrawalId, 'Не получили Id для отмены прокси-вывода.'), proxyCancelWithdrawalId) }}"
     dependencies: [Withdrawal_ProxyPrepareCancel]
 
@@ -278,11 +348,14 @@ execution_order:
   - Withdrawal_ProxyConfirm
   - Db_ProxyWithdrawal_ByComment
   - Withdrawal_ProxyWithdrawal_Handoff
+  - Db_ProxyTransaction_ByOrder
   - Withdrawal_GetProxyWithdrawal
   - Withdrawal_ProxyWithdrawalsStatus
   - Withdrawal_RepeatProxyTransaction
+  - Withdrawal_CheckRepeatProxyTransaction
   - Withdrawal_ProxyForce
   - Withdrawal_ProxyCoverShortfallPrepare
+  - Withdrawal_CheckCoverShortfallPrepare
   - Withdrawal_ProxyCoverShortfallConfirm
   - Withdrawal_ProxyPrepareCancel
   - Withdrawal_ProxyCancel

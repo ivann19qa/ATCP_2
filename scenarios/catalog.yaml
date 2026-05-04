@@ -23,7 +23,7 @@ scenarios/GasStationLifecycle.yaml | true
 scenarios/WithdrawalManual_SL1.yaml | true
 scenarios/WithdrawalManual_SL2.yaml | true
 scenarios/WithdrawalManual_SL3.yaml | true
-scenarios/WithdrawalManual_BTC_SL1.yaml | false
+scenarios/WithdrawalManual_BTC_SL1.yaml | true
 scenarios/WithdrawalManual_BTC_SL2.yaml | false
 scenarios/WithdrawalManual_ETH.yaml | true
 scenarios/WithdrawalManual_BNB_SL1.yaml | true
@@ -47,9 +47,9 @@ scenarios/withdrawals/ProxyWithdrawal_Cancel_USDT-TRC20.yaml | true
 scenarios/withdrawals/ProxyWithdrawal_Simple_USDT-TRC20.yaml | true
 scenarios/withdrawals/ProxyWithdrawal_Force_USDT-TRC20.yaml | true
 scenarios/withdrawals/ProxyWithdrawal.yaml | true
-scenarios/withdrawals/BulkWithdrawalReview.yaml | false
+scenarios/withdrawals/BulkWithdrawalReview.yaml | true
 scenarios/withdrawals/BulkWithdrawal.yaml | true
-scenarios/withdrawals/WithdrawalReview.yaml | true  
+scenarios/withdrawals/WithdrawalReview.yaml | true
 scenarios/ReportEndpoints.yaml | true
 scenarios/RolePermissionEndpoints.yaml | true
 scenarios/RoleEndpoints.yaml | true
@@ -57,6 +57,7 @@ scenarios/UpdateEndpoints.yaml | true
 scenarios/WalletBackupEndpoints.yaml | true
 scenarios/PostConditions/BlockchainSyncBalanceOverrideAddresses.yaml | true
 #scenarios/MerchantArchiveCleanup.yaml | true # Дополнительный сценарий для очистки архивных мерчантов#
+
 
 
 
