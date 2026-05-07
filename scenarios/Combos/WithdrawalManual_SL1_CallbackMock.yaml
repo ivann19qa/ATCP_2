@@ -3,7 +3,7 @@ UserType: user1
 
 variables:
   firstMockUrl: "https://065e8d22-4630-4b1f-960e-d08c867d926b.mock.pstmn.io"
-  failMockUrl: "https://d7611348-fec0-49d9-98e9-4b9341446f32.mock.pstmn.io"
+  failMockUrl: "https://f652931f-6904-4feb-a442-d9603fdfb215.mock.pstmn.io"
   callbackCurrencySymbol: TRX
   callbackSafetyLevel: 1
   callbackWithdrawalStrategy: 1
@@ -469,26 +469,6 @@ steps:
         DestinationAddress: "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
     dependencies: [Db_DestinationTransaction_ById]
 
-  Callback_ExpectedWithdrawalOrderBody:
-    title: "Callback: готовим ожидаемое тело WithdrawalOrder fail callback"
-    type: endpoint
-    use: ScenarioHelperController.echo
-    saveAs: Callback_ExpectedWithdrawalOrderBody
-    request:
-      body:
-        # Комментарий: auto retry на fail mock при manual withdrawal приходит как WithdrawalOrder; Transaction-тело проверяется после SendNotificationManually.
-        ExpectedComparableBody:
-          InitialAmount: "{{ callbackAmount }}"
-          SentAmount: "{{ callbackAmount }}"
-          CurrencySymbol: "{{ callbackCurrencySymbol }}"
-          SafetyLevel: "{{ callbackSafetyLevel }}"
-          DestinationAddress: "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
-          SourceAddresses: "{{ callbackSourceSelection?.addresses }}"
-          NotificationType: "WithdrawalOrder"
-        TxId: "{{ getByPath(Transaction_WaitSourceTxId, 'MatchedItem.TxId') }}"
-        FailMockUrl: "{{ failMockUrl }}"
-    dependencies: [Callback_ExpectedBody]
-
   Merchant_RestoreDestinationMerchant_ValidMock:
     title: "Merchant: возвращаем valid mock URL merchant-получателю"
     type: endpoint
@@ -530,7 +510,7 @@ steps:
     dependencies: [Merchant_RestoreDestinationMerchant_ValidMock]
 
   Postman_ReadFailedAutoCallbackAttempts:
-    title: "Postman: читаем auto WithdrawalOrder retry на fail mock"
+    title: "Postman: читаем auto Transaction retry на fail mock"
     type: endpoint
     use: ScenarioHelperController.postmanMockCallLogs
     saveAs: Postman_ReadFailedAutoCallbackAttempts
@@ -549,30 +529,44 @@ steps:
         retryAttempts: "{{ callbackPostmanLogRetryAttempts }}"
         retryDelayMs: "{{ callbackPostmanLogRetryDelayMs }}"
         bodyContains:
-          - "\"NotificationType\":\"WithdrawalOrder\""
-          - "{{ Callback_ExpectedWithdrawalOrderBody?.TxId }}"
-          - "{{ getByPath(Address_SelectDestination, 'MatchedItem.Address') }}"
-        expectedBody: "{{ Callback_ExpectedWithdrawalOrderBody?.ExpectedComparableBody }}"
+          # Комментарий: fail mock получает auto retry именно Transaction callback по destination transaction.
+          - "\"NotificationType\":\"Transaction\""
+          - "{{ '\"Id\":' + Number(Db_DestinationTransaction_ById?.Single?.Id) }}"
+          - "{{ Db_DestinationTransaction_ById?.Single?.TxId }}"
+        expectedBody: "{{ Callback_ExpectedBody?.ExpectedComparableBody }}"
         expectedMatchedLogsCount: "{{ callbackExpectedFailAttempts }}"
+        emptyStringEqualsNull: true
         numberTolerance: 0.000000000001
         compareFields:
-          - InitialAmount
-          - SentAmount
-          - CurrencySymbol
+          - RequestId
+          - Id
+          - ExternalId
+          - AdditionalInfo
+          - Label
+          - AddressComment
+          - Address
+          - SenderAddresses
+          - Amount
+          - AmountWithoutFee
+          - Currency
+          - Rate
+          - TxId
+          - Comment
+          - Initiator
+          - Type
+          - Status
           - SafetyLevel
-          - DestinationAddress
-          - SourceAddresses
           - NotificationType
-    dependencies: [Callback_ExpectedWithdrawalOrderBody]
+    dependencies: [Callback_ExpectedBody]
 
   Callback_CheckFailedAutoState:
-    title: Проверяем fail auto WithdrawalOrder callback
+    title: Проверяем fail auto Transaction callback
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: Callback_CheckFailedAutoState
     expect:
       matched: true
-      matchedErrorMessage: "Auto WithdrawalOrder callback не дал ожидаемое количество retry на fail mock."
+      matchedErrorMessage: "Auto Transaction callback не дал ожидаемое количество retry на fail mock."
     request:
       body:
         Matched: "{{ Postman_ReadFailedAutoCallbackAttempts?.Matched === true && Number(Postman_ReadFailedAutoCallbackAttempts?.MatchedLogsCount) === Number(callbackExpectedFailAttempts) }}"
@@ -733,7 +727,6 @@ execution_order:
   - Transaction_WaitDestinationDeposit
   - Db_DestinationTransaction_ById
   - Callback_ExpectedBody
-  - Callback_ExpectedWithdrawalOrderBody
   - Postman_ReadFailedAutoCallbackAttempts
   - Merchant_RestoreDestinationMerchant_ValidMock
   - Db_CheckDestinationMerchant_ValidMock

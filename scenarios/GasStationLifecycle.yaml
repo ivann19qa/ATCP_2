@@ -275,10 +275,10 @@ steps:
           - "{{ gasStationCurrencyId }}"
         Format: "xlsx"
     responseFile:
-      name: "gasstations_export_{datetime}.json"
+      name: "gasstations_export_{datetime}.xlsx"
     skipOnTimeout:
       enabled: true
-      reason: "Экспорт газовых станций занял больше лимита из settings.json"
+      reason: "Экспорт газовых станций занял больше лимита из settings.xlsx"
     dependencies: [GasStation_SetLinkedOperationLimits]
 
   GasStation_PrepareAdviser:

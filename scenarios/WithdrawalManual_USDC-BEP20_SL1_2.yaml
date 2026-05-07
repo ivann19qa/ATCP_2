@@ -79,6 +79,14 @@ variables:
   # Требовать финальный статус.
   manualAllParamRequireFinalStatus: true
 
+  # Синхронизация адресов-отправителей перед финальным выбором источника.
+  manualAllParamSourceSyncTargetLimit: 5
+  manualAllParamSourceSyncRetryAttempts: 120
+  manualAllParamSourceSyncRetryDelayMs: 5000
+  manualAllParamSourceSyncTargets: null
+  manualAllParamSyncedSourceAddresses: null
+  manualAllParamSyncedSourceBalances: null
+
 steps:
   Scenario_StartTimer:
     title: Старт таймера сценария
@@ -228,6 +236,119 @@ steps:
         MerchantIds: "{{ (function(){ var store = manualAllParamMerchantIds || []; if (!store.length) { var list = Merchant_ListWallets?.Merchants || []; store = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) store.push(m.Id); } manualAllParamMerchantIds = store; } return store; })() }}"
     dependencies: [Scenario_BuildExcludedSenders]
 
+  SourceSync_BuildTargets:
+    title: Формируем адреса отправителей для синхронизации
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: SourceSync_BuildTargets
+    requireMatch: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Sync targets [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ']' }}"
+    request:
+      body:
+        # Берём только spendable-адреса с балансом не ниже суммы вывода и не синхронизируем недавно использованные источники.
+        Matched: "{{ (function(){ var list = Address_GetUnspentAddresses?.[activeIndex]?.UnspentAddresses || []; var recent = manualAllParamExcludeSourceAddresses?.[activeIndex] || []; if (!Array.isArray(recent)) recent = []; var recentMap = {}; for (var r = 0; r < recent.length; r += 1) { if (recent[r]) recentMap[String(recent[r]).toLowerCase()] = true; } var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount <= 0) amount = 0; var limit = Number(manualAllParamSourceSyncTargetLimit ?? 5); if (!isFinite(limit) || limit <= 0) limit = 5; var targets = []; var seen = {}; for (var i = 0; i < list.length; i += 1) { var item = list[i]; if (!item || !item.Address) continue; var key = String(item.Address).toLowerCase(); if (seen[key] || recentMap[key]) continue; var isGasStation = item.IsGasStation === true || item.IsGasStation === 1 || item.IsGasStation === '1'; if (isGasStation) continue; var balanceRaw = item.UnspentBalance ?? item.Balance ?? 0; if (typeof balanceRaw === 'string') balanceRaw = balanceRaw.replace(',', '.'); var balance = Number(balanceRaw); if (!isFinite(balance) || balance <= 0) continue; if (amount > 0 && balance < amount) continue; var merchantId = item.MerchantId; var currencyId = item.CurrencyId || getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id'); if (merchantId === undefined || merchantId === null || currencyId === undefined || currencyId === null) continue; seen[key] = true; targets.push({ index: activeIndex, merchantId: merchantId, currencyId: currencyId, address: item.Address, currencySymbol: comboItem.currencySymbol, amount: amount, balanceBeforeSync: balance }); if (targets.length >= limit) break; } manualAllParamSourceSyncTargets = manualAllParamSourceSyncTargets || []; manualAllParamSourceSyncTargets[activeIndex] = targets; return targets.length > 0; })() }}"
+        Targets: "{{ manualAllParamSourceSyncTargets?.[activeIndex] || [] }}"
+        matchedErrorMessage: "{{ 'Не найден адрес отправителя ' + comboItem.currencySymbol + ' с spendable-балансом не ниже суммы вывода ' + comboItem.amount + ' для синхронизации.' }}"
+    dependencies: [Address_GetUnspentAddresses]
+
+  BlockchainSync_StartSourceAddresses:
+    title: Запускаем синхронизацию адресов отправителей
+    type: endpoint
+    use: BlockchainSyncController.start
+    saveAs: BlockchainSync_StartSourceAddresses
+    foreach:
+      items: "{{ (function(){ var groups = SourceSync_BuildTargets || []; var out = []; var seen = {}; for (var i = 0; i < groups.length; i += 1) { var list = groups[i]?.Targets || []; for (var j = 0; j < list.length; j += 1) { var target = list[j]; var key = String(target?.currencyId ?? '') + '|' + String(target?.address ?? '').toLowerCase(); if (!target || !target.address || seen[key]) continue; seen[key] = true; out.push(target); } } return out; })() }}"
+      itemVar: syncTarget
+      indexVar: syncIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Sync source [' + (syncTarget.currencySymbol || '') + ' | ' + (syncTarget.address || '') + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        SyncBy: 1
+        MerchantId: "{{ syncTarget.merchantId }}"
+        CurrencyId: "{{ syncTarget.currencyId }}"
+        Address: "{{ syncTarget.address }}"
+    dependencies: [SourceSync_BuildTargets]
+
+  BlockchainSync_WaitSourceAddresses:
+    title: Ждём окончания синхронизации адресов отправителей
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: BlockchainSync_WaitSourceAddresses
+    requireMatch: true
+    foreach:
+      items: "{{ (function(){ var groups = SourceSync_BuildTargets || []; var out = []; var seen = {}; for (var i = 0; i < groups.length; i += 1) { var list = groups[i]?.Targets || []; for (var j = 0; j < list.length; j += 1) { var target = list[j]; var key = String(target?.currencyId ?? '') + '|' + String(target?.address ?? '').toLowerCase(); if (!target || !target.address || seen[key]) continue; seen[key] = true; out.push(target); } } return out; })() }}"
+      itemVar: syncTarget
+      indexVar: syncIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Sync done [' + (syncTarget.currencySymbol || '') + ' | ' + (syncTarget.address || '') + ']' }}"
+    request:
+      body:
+        controller: "BlockchainSyncController"
+        method: "history"
+        listPath: "Data"
+        baseBody:
+          Token: "{{sessionToken}}"
+          Page: 1
+          Count: 20
+          Search: "{{ ensure(getByPath(BlockchainSync_StartSourceAddresses[syncIndex], 'SyncId'), 'Не получили SyncId для ожидания синхронизации адреса отправителя.') }}"
+          SortField: "StartSync"
+          SortDirection: "DESC"
+          Filters: []
+        # Статус 3 в BlockchainSyncStatus означает успешное завершение синхронизации.
+        match:
+          SyncId: "{{ ensure(getByPath(BlockchainSync_StartSourceAddresses[syncIndex], 'SyncId'), 'Не получили SyncId для проверки истории синхронизации адреса отправителя.') }}"
+          Status: 3
+        startPage: 1
+        pageSize: 20
+        maxPages: 3
+        stopWhenFound: true
+        retryAttempts: "{{ manualAllParamSourceSyncRetryAttempts }}"
+        retryDelayMs: "{{ manualAllParamSourceSyncRetryDelayMs }}"
+    dependencies: [BlockchainSync_StartSourceAddresses]
+
+  Address_GetUnspentAddresses_AfterSync:
+    title: Повторно получаем unspent-адреса после синхронизации
+    type: endpoint
+    use: AddressController.getUnspentAddresses
+    saveAs: Address_GetUnspentAddresses_AfterSync
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Unspent after sync [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Currency: "{{ comboItem.currencySymbol }}"
+        MerchantIds: "{{ manualAllParamMerchantIds }}"
+    dependencies: [BlockchainSync_WaitSourceAddresses]
+
+  Address_VerifySyncedSourceBalance:
+    title: Проверяем баланс отправителей после синхронизации
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Address_VerifySyncedSourceBalance
+    requireMatch: true
+    foreach:
+      items: "{{ manualAllParamCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Synced balance [' + comboItem.currencySymbol + ' | SL ' + comboItem.safetyLevel + ']' }}"
+    request:
+      body:
+        # После синхронизации оставляем только те адреса, где spendable-баланс всё ещё покрывает сумму вывода.
+        Matched: "{{ (function(){ var targets = manualAllParamSourceSyncTargets?.[activeIndex] || []; var targetMap = {}; for (var t = 0; t < targets.length; t += 1) { var targetAddr = targets[t]?.address; if (targetAddr) targetMap[String(targetAddr).toLowerCase()] = true; } var list = Address_GetUnspentAddresses_AfterSync?.[activeIndex]?.UnspentAddresses || []; var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount <= 0) amount = 0; var valid = []; var balances = {}; for (var i = 0; i < list.length; i += 1) { var item = list[i]; if (!item || !item.Address) continue; var key = String(item.Address).toLowerCase(); if (!targetMap[key]) continue; var isGasStation = item.IsGasStation === true || item.IsGasStation === 1 || item.IsGasStation === '1'; if (isGasStation) continue; var balanceRaw = item.UnspentBalance ?? item.Balance ?? 0; if (typeof balanceRaw === 'string') balanceRaw = balanceRaw.replace(',', '.'); var balance = Number(balanceRaw); if (!isFinite(balance) || balance <= 0) continue; if (amount > 0 && balance < amount) continue; valid.push(item.Address); balances[item.Address] = Number(balance.toFixed(8)); } manualAllParamSyncedSourceAddresses = manualAllParamSyncedSourceAddresses || []; manualAllParamSyncedSourceBalances = manualAllParamSyncedSourceBalances || []; manualAllParamSyncedSourceAddresses[activeIndex] = valid; manualAllParamSyncedSourceBalances[activeIndex] = balances; return valid.length > 0; })() }}"
+        ValidAddresses: "{{ manualAllParamSyncedSourceAddresses?.[activeIndex] || [] }}"
+        Balances: "{{ manualAllParamSyncedSourceBalances?.[activeIndex] || {} }}"
+        matchedErrorMessage: "{{ 'После синхронизации нет адреса отправителя ' + comboItem.currencySymbol + ' с валидным spendable-балансом для суммы ' + comboItem.amount + '.' }}"
+    dependencies: [Address_GetUnspentAddresses_AfterSync]
+
   Address_SelectSource:
     title: Выбор адреса-источника по стратегии
     type: endpoint
@@ -257,19 +378,21 @@ steps:
           SortDirection: "{{ manualAllParamStrategySortDirectionMap[comboItem.strategyId] || 'DESC' }}"
         match:
           CurrencySymbol: "{{ comboItem.currencySymbol }}"
+          Address:
+            $in: "{{ manualAllParamSyncedSourceAddresses?.[activeIndex] || [] }}"
           IsGasStation: false
           IsOnQuarantine: false
           isActivated: true
           Balance:
-            $gt: 0
+            $gte: "{{ comboItem.amount }}"
         exclude:
           Address:
-            $in: "{{ (function(){ var recent = manualAllParamExcludeSourceAddresses?.[activeIndex] || []; if (!Array.isArray(recent)) recent = []; var recentMap = {}; for (var r = 0; r < recent.length; r += 1) { var addrR = recent[r]; if (addrR) recentMap[String(addrR).toLowerCase()] = true; } var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount < 0) amount = 0; var list = Address_GetUnspentAddresses?.[activeIndex]?.UnspentAddresses || []; var hasFresh = false; for (var l = 0; l < list.length; l += 1) { var item = list[l]; if (!item || !item.Address) continue; var bal = Number(item.UnspentBalance ?? item.Balance ?? 0); if (!(bal > 0)) continue; if (amount > 0 && bal < amount) continue; if (!recentMap[String(item.Address).toLowerCase()]) { hasFresh = true; break; } } var used = []; var prev = Address_SelectSource || []; for (var i = 0; i < activeIndex; i += 1) { var addr = prev[i]?.MatchedItem?.Address; if (addr) used.push(addr); } return hasFresh ? recent.concat(used) : used; })() }}"
+            $in: "{{ (function(){ var recent = manualAllParamExcludeSourceAddresses?.[activeIndex] || []; if (!Array.isArray(recent)) recent = []; var recentMap = {}; for (var r = 0; r < recent.length; r += 1) { var addrR = recent[r]; if (addrR) recentMap[String(addrR).toLowerCase()] = true; } var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount < 0) amount = 0; var list = Address_GetUnspentAddresses_AfterSync?.[activeIndex]?.UnspentAddresses || []; var hasFresh = false; for (var l = 0; l < list.length; l += 1) { var item = list[l]; if (!item || !item.Address) continue; var bal = Number(item.UnspentBalance ?? item.Balance ?? 0); if (!(bal > 0)) continue; if (amount > 0 && bal < amount) continue; if (!recentMap[String(item.Address).toLowerCase()]) { hasFresh = true; break; } } var used = []; var prev = Address_SelectSource || []; for (var i = 0; i < activeIndex; i += 1) { var addr = prev[i]?.MatchedItem?.Address; if (addr) used.push(addr); } return hasFresh ? recent.concat(used) : used; })() }}"
         startPage: 1
         pageSize: 50
         maxPages: 10
         stopWhenFound: true
-    dependencies: [Address_GetUnspentAddresses]
+    dependencies: [Address_VerifySyncedSourceBalance]
 
   Address_SelectDestination:
     title: Выбор адреса-получателя на другом мерчанте
@@ -603,6 +726,11 @@ execution_order:
   - Db_RecentSenderAddresses
   - Scenario_BuildExcludedSenders
   - Address_GetUnspentAddresses
+  - SourceSync_BuildTargets
+  - BlockchainSync_StartSourceAddresses
+  - BlockchainSync_WaitSourceAddresses
+  - Address_GetUnspentAddresses_AfterSync
+  - Address_VerifySyncedSourceBalance
   - Address_SelectSource
   - Address_SelectDestination
   - Withdrawal_Calculate

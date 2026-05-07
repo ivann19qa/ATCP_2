@@ -60,8 +60,8 @@ variables:
   proxyForceSourceAddresses: null
   proxyForceAmounts: null
   proxyForceAggregatedAmounts: null
-  # Минимальный положительный баланс normal-адреса держим нулевым, чтобы использовать dust-баланс ниже amount и не переписывать сумму сценария.
-  proxyForceNormalMinBalance: 0
+  # Минимальный положительный баланс normal-адреса держим выше dust, чтобы partial-flow дал ненулевую Aggregated сумму.
+  proxyForceNormalMinBalance: 1
   proxyForceAmountGap: 10
   # Фейковый баланс для адреса с нулём (по умолчанию 99999).
   proxyForceBoostBalance: 99999
@@ -355,6 +355,28 @@ steps:
         limit: 1
     dependencies: [Address_SelectDestination]
 
+  # Подбираем normal-адрес с реальным балансом меньше суммы, чтобы partial-flow не опирался на dust.
+  Db_NormalAddress_Select:
+    title: "DB: выбираем normal-адрес для частичной отправки"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_NormalAddress_Select
+    continueOnError: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'DB normal address [' + comboItem.currencySymbol + ']' }}"
+    expect:
+      matched: true
+    request:
+      body:
+        sql: "{{ (function(){ var ids = proxySourceMerchantIds; if (!Array.isArray(ids) || !ids.length) { var list = Merchant_ListWallets?.Merchants || []; ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } } if (!ids.length) return 'SELECT NULL WHERE 1=0'; var inSql = ids.map(function(){ return '?'; }).join(','); return 'SELECT v.Id, v.MerchantId, v.Address, v.Balance, v.BalanceUSD, v.Type, v.IsActual, v.IsActualAml, v.DepositTxCount, v.WithdrawalTxCount, v.Created FROM addressesview v WHERE v.MerchantId IN (' + inSql + ') AND v.CurrencyId = ? AND v.IsGasStation = 0 AND v.IsOnQuarantine = 0 AND v.isActivated = 1 AND v.IsHidden = 0 AND v.Address IS NOT NULL AND v.Address <> \\'\\' AND v.Address <> ? AND IFNULL(v.Balance, 0) > ? AND IFNULL(v.Balance, 0) < ? AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.Type IN (2, 9, 10) AND t.Status IN (4, 5, 7, 8, 9) AND t.Created >= NOW() - INTERVAL 24 HOUR AND t.SenderAddresses LIKE CONCAT(\\'%\\', v.Address, \\'%\\')) ORDER BY CASE WHEN v.IsActual = 1 AND v.IsActualAml = 1 THEN 0 ELSE 1 END ASC, IFNULL(v.Balance, 0) DESC, v.Created ASC'; })() }}"
+        params: "{{ (function(){ var ids = proxySourceMerchantIds; if (!Array.isArray(ids) || !ids.length) { var list = Merchant_ListWallets?.Merchants || []; ids = []; for (var i = 0; i < list.length; i += 1) { var m = list[i]; if (!m || m.IsArchive || m.IsProxy) continue; if (m.Id !== undefined && m.Id !== null) ids.push(m.Id); } } var out = []; for (var j = 0; j < ids.length; j += 1) out.push(ids[j]); out.push(getByPath(Currency_SelectBySymbol[activeIndex], 'MatchedItem.Id')); out.push(ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address'), 'Нет forced-адреса для исключения из normal-подбора.')); var minBal = Number(proxyForceNormalMinBalance ?? 1); if (!isFinite(minBal) || minBal < 0) minBal = 1; out.push(minBal); var amount = Number(comboItem.amount ?? 0); ensure(isFinite(amount) && amount > minBal, 'Некорректная сумма для normal-подбора.'); out.push(amount); return out; })() }}"
+        single: true
+        limit: 1
+    dependencies: [Db_SourceAddress_Select]
+
   # Выбираем два адреса, чтобы прокси-вывод собрался частично.
   ProxyWithdrawal_SelectAddresses:
     title: Выбираем адреса для частичной отправки
@@ -369,12 +391,12 @@ steps:
       labelTemplate: "{{ 'Адреса [' + comboItem.currencySymbol + ']' }}"
     request:
       body:
-        Matched: "{{ (function(){ var forced = ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address'), 'No forced address for proxy scenario.'); var baseAmount = Number(comboItem.amount ?? 0); if (!isFinite(baseAmount) || baseAmount <= 0) baseAmount = 0; ensure(baseAmount > 0, 'Invalid amount for proxy scenario.'); var minBal = Number(proxyForceNormalMinBalance ?? 0); if (!isFinite(minBal) || minBal < 0) minBal = 0; if (minBal > baseAmount) minBal = baseAmount; var items = (Address_SelectSource?.[activeIndex]?.Items || []); var pendingRows = getByPath(Db_PendingSourceTransactions[activeIndex], 'Rows') || []; var pending = {}; for (var r = 0; r < pendingRows.length; r += 1) { var sender = String(pendingRows[r]?.SenderAddresses || ''); if (!sender) continue; for (var p = 0; p < items.length; p += 1) { var addr = items[p]?.Address; if (addr && sender.indexOf(addr) !== -1) pending[addr] = true; } } if (pending[forced]) ensure(false, 'Исходный адрес занят активной транзакцией.'); function pickFirst(requireTypeZero, requireActual){ for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it) continue; var addr = it.Address; if (!addr || addr === forced) continue; if (pending[addr]) continue; if (requireActual && (it.IsActual === false || it.IsActualAml === false)) continue; if (requireTypeZero) { var typeVal = it.Type; if (typeVal === undefined || typeVal === null || Number(typeVal) !== 0) continue; } var id = it.Id; if (id === undefined || id === null) continue; /* Берём баланс в валюте, чтобы не попасть на USD-подстановки. */ var balRaw = it.Balance ?? 0; if (typeof balRaw === 'string') balRaw = balRaw.replace(',', '.'); var bal = Number(balRaw); if (!isFinite(bal) || bal <= minBal) continue; /* Normal-адрес обязан быть строго меньше суммы сценария, иначе force-flow теряет смысл. */ if (bal >= baseAmount) continue; return { id: id, address: addr, balance: bal }; } return null; } /* Сохраняем порядок стратегии и не поднимаем amount: сценарий либо собирается на сумму comboItem.amount, либо падает явно. */ var normal = pickFirst(true, true) || pickFirst(false, true) || pickFirst(false, false); ensure(normal && normal.address, 'No normal address with balance between min and amount.'); proxyForceNormalAddresses = proxyForceNormalAddresses || []; proxyForceNormalBalances = proxyForceNormalBalances || []; proxyForceNormalIds = proxyForceNormalIds || []; proxyForceSourceAddresses = proxyForceSourceAddresses || []; proxyForceAmounts = proxyForceAmounts || []; proxyForceNormalAddresses[activeIndex] = normal.address; proxyForceNormalBalances[activeIndex] = Number(normal.balance.toFixed(8)); proxyForceNormalIds[activeIndex] = normal.id; /* Сначала normal-адрес, чтобы стратегия использовала его первым. */ proxyForceSourceAddresses[activeIndex] = [normal.address, forced]; proxyForceAmounts[activeIndex] = Number(baseAmount.toFixed(8)); return true; })() }}"
+        Matched: "{{ (function(){ var forced = ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address'), 'No forced address for proxy scenario.'); var normalRow = ensure(getByPath(Db_NormalAddress_Select[activeIndex], 'Single'), 'No normal address with real balance between min and amount.'); var baseAmount = Number(comboItem.amount ?? 0); if (!isFinite(baseAmount) || baseAmount <= 0) baseAmount = 0; ensure(baseAmount > 0, 'Invalid amount for proxy scenario.'); var balRaw = normalRow.Balance ?? 0; if (typeof balRaw === 'string') balRaw = balRaw.replace(',', '.'); var normalBalance = Number(balRaw); var minBal = Number(proxyForceNormalMinBalance ?? 1); if (!isFinite(minBal) || minBal < 0) minBal = 1; ensure(normalRow.Address && normalRow.Address !== forced, 'Normal address must be different from forced address.'); ensure(isFinite(normalBalance) && normalBalance > minBal && normalBalance < baseAmount, 'Normal address balance must be between min and amount.'); proxyForceNormalAddresses = proxyForceNormalAddresses || []; proxyForceNormalBalances = proxyForceNormalBalances || []; proxyForceNormalIds = proxyForceNormalIds || []; proxyForceSourceAddresses = proxyForceSourceAddresses || []; proxyForceAmounts = proxyForceAmounts || []; proxyForceNormalAddresses[activeIndex] = normalRow.Address; proxyForceNormalBalances[activeIndex] = Number(normalBalance.toFixed(8)); proxyForceNormalIds[activeIndex] = normalRow.Id; /* Сначала normal-адрес, чтобы стратегия использовала его первым. */ proxyForceSourceAddresses[activeIndex] = [normalRow.Address, forced]; proxyForceAmounts[activeIndex] = Number(baseAmount.toFixed(8)); return true; })() }}"
         ForcedAddress: "{{ getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address') }}"
         NormalAddress: "{{ proxyForceNormalAddresses[activeIndex] }}"
         NormalBalance: "{{ proxyForceNormalBalances[activeIndex] }}"
         EffectiveAmount: "{{ proxyForceAmounts[activeIndex] }}"
-    dependencies: [Db_SourceAddress_Select, Db_PendingSourceTransactions]
+    dependencies: [Db_SourceAddress_Select, Db_NormalAddress_Select]
 
   # Завышаем баланс выбранного исходного адреса, чтобы Prepare не отвалился по сумме.
   Db_SourceAddress_BoostBalance:
@@ -417,7 +439,7 @@ steps:
         WithdrawalStrategy: "{{ comboItem.strategyId }}"
         CurrencySymbol: "{{ comboItem.currencySymbol }}"
         # Собираем MerchantIds только по выбранным адресам, чтобы не тащить лишние источники.
-        MerchantIds: "{{ (function(){ var out = []; var seen = {}; var add = function(v){ if (v === undefined || v === null || seen[v]) return; seen[v] = true; out.push(v); }; var selected = proxyForceSourceAddresses?.[activeIndex] || []; var items = Address_SelectSource?.[activeIndex]?.Items || []; for (var i = 0; i < selected.length; i += 1) { var addr = selected[i]; for (var j = 0; j < items.length; j += 1) { var item = items[j]; if (item?.Address === addr) { add(item.MerchantId); break; } } } add(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.MerchantId')); if (!out.length) { var fallback = proxySourceMerchantIds; if (Array.isArray(fallback)) { for (var k = 0; k < fallback.length; k += 1) add(fallback[k]); } } ensure(out.length > 0, 'Не нашли MerchantIds для WithdrawalPrepare.'); return out; })() }}"
+        MerchantIds: "{{ (function(){ var out = []; var seen = {}; var add = function(v){ if (v === undefined || v === null || seen[v]) return; seen[v] = true; out.push(v); }; add(getByPath(Db_NormalAddress_Select[activeIndex], 'Single.MerchantId')); add(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.MerchantId')); if (!out.length) { var fallback = proxySourceMerchantIds; if (Array.isArray(fallback)) { for (var k = 0; k < fallback.length; k += 1) add(fallback[k]); } } ensure(out.length > 0, 'Не нашли MerchantIds для WithdrawalPrepare.'); return out; })() }}"
         # Используем подготовленный список адресов для частичной отправки.
         Addresses: "{{ proxyForceSourceAddresses[activeIndex] }}"
         DestinationAddress: "{{ getByPath(Address_SelectDestination[activeIndex], 'MatchedItem.Address') }}"
@@ -502,14 +524,15 @@ steps:
       labelTemplate: "{{ 'DB check activation TxId [' + comboItem.currencySymbol + ']' }}"
     request:
       body:
-        # Комментарий: для USDT-TRC20/Energy activation TxId может не появиться отдельно или появиться позже, поэтому проверка только диагностическая.
-        sql: "SELECT act.Id, act.Type, act.Status, act.TxId, act.DestinationAddress, act.Created FROM proxywithdrawals p JOIN transactions w ON w.OrderId = p.Id AND w.Type IN (2, 9, 10) JOIN transactions act ON act.DestinationAddress = w.DestinationAddress AND act.Type IN (5, 11) WHERE p.Comment LIKE ? AND p.Created >= NOW() - INTERVAL 4 HOUR AND w.Status IN (5, 3) AND act.Status IN (2, 5) AND act.CurrencyId = w.CurrencyId AND act.TxId IS NOT NULL AND act.TxId <> '' AND act.Created >= NOW() - INTERVAL 4 HOUR ORDER BY act.Id DESC LIMIT 1"
+        # Комментарий: диагностический lookup делаем только по адресу/валюте уже найденной proxy-транзакции, без тяжелого JOIN по истории.
+        sql: "SELECT Id, Type, Status, TxId, DestinationAddress, Created FROM transactions WHERE DestinationAddress = ? AND CurrencyId = ? AND Type IN (5, 11) AND Status IN (2, 5) AND TxId IS NOT NULL AND TxId <> '' AND Created >= NOW() - INTERVAL 4 HOUR ORDER BY Id DESC LIMIT 1"
         params:
-          - "{{ (function(){ var uid = proxyUidTags?.[activeIndex]; ensure(uid, 'Не найден UID для проверки TxId активации.'); return '%' + uid + '%'; })() }}"
+          - "{{ ensure(getByPath(vars, 'Db_Ожидаем статус 5.' + activeIndex + '.MatchedItem.DestinationAddress') || getByPath(vars, 'Db_Ожидаем статус 5.' + activeIndex + '.Single.DestinationAddress') || getByPath(vars, 'Db_Ожидаем статус 5.' + activeIndex + '.Rows.0.DestinationAddress'), 'Нет DestinationAddress proxy-транзакции для проверки активации.') }}"
+          - "{{ ensure(getByPath(vars, 'Db_Ожидаем статус 5.' + activeIndex + '.MatchedItem.CurrencyId') || getByPath(vars, 'Db_Ожидаем статус 5.' + activeIndex + '.Single.CurrencyId') || getByPath(vars, 'Db_Ожидаем статус 5.' + activeIndex + '.Rows.0.CurrencyId'), 'Нет CurrencyId proxy-транзакции для проверки активации.') }}"
         single: true
         limit: 1
-        retryAttempts: "{{ proxyQuickRetryAttempts }}"
-        retryDelayMs: "{{ proxyQuickRetryDelayMs }}"
+        retryAttempts: 1
+        retryDelayMs: 0
     dependencies: [Db_Ожидаем статус 5]
 
   # Ждём транзакции со статусом 5 по UID и адресу источника с изменённым балансом.
@@ -527,7 +550,7 @@ steps:
     request:
       body:
         # Комментарий: если автофейл уже перевёл proxy-транзакцию в 3, берём её без дополнительного ожидания статуса 5.
-        sql: "SELECT t.Id, t.Status, t.OrderId, t.SenderAddresses, t.Created FROM transactions t JOIN proxywithdrawals p ON p.Id = t.OrderId WHERE t.Type IN (2, 9, 10) AND t.Status IN (5, 3) AND p.Comment LIKE ? AND t.SenderAddresses LIKE ? AND t.Created >= NOW() - INTERVAL 4 HOUR ORDER BY t.Id DESC"
+        sql: "SELECT t.Id, t.Status, t.OrderId, t.SenderAddresses, t.DestinationAddress, t.CurrencyId, t.Created FROM transactions t JOIN proxywithdrawals p ON p.Id = t.OrderId WHERE t.Type IN (2, 9, 10) AND t.Status IN (5, 3) AND p.Comment LIKE ? AND t.SenderAddresses LIKE ? AND t.Created >= NOW() - INTERVAL 4 HOUR ORDER BY t.Id DESC"
         params:
           - "{{ (function(){ var uid = proxyUidTags?.[activeIndex]; ensure(uid, 'Не найден UID для ожидания статуса 5.'); return '%' + uid + '%'; })() }}"
           - "{{ (function(){ var addr = getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Address'); ensure(addr, 'Не найден адрес источника для ожидания статуса 5.'); return '%' + addr + '%'; })() }}"
@@ -728,18 +751,26 @@ steps:
     type: endpoint
     use: ScenarioHelperController.dbQuery
     saveAs: Db_SourceAddress_RestoreBalance
+    alwaysRun: true
     continueOnError: true
     foreach:
-      items: "{{ proxyCombos }}"
-      itemVar: comboItem
-      indexVar: activeIndex
-      labelTemplate: "{{ 'DB restore source balance [' + comboItem.currencySymbol + ']' }}"
+      items: "{{ (function(){ var out = []; var combos = proxyCombos || []; for (var i = 0; i < combos.length; i += 1) { var src = Db_SourceAddress_Select?.[i]?.Single; if (!src || src.Id === undefined || src.Id === null) continue; out.push({ index: i, id: src.Id, address: src.Address, balance: src.Balance, currencySymbol: combos[i]?.currencySymbol }); } return out; })() }}"
+      itemVar: restoreTarget
+      indexVar: restoreIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'DB restore source balance [' + (restoreTarget.currencySymbol || '') + ']' }}"
+    expect:
+      matched: true
     request:
       body:
-        sql: "UPDATE addresses SET Balance = ? WHERE Id = ?"
+        # Комментарий: cleanup должен выполняться даже после падения основной ветки и подтверждать, что фейковый баланс реально убран.
+        sql: "UPDATE addresses SET Balance = :balance WHERE Id = :id; SELECT Id, Balance FROM addresses WHERE Id = :id AND ABS(COALESCE(Balance, 0) - COALESCE(:balance, 0)) < 0.00000001"
+        splitStatements: true
         params:
-          - "{{ getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Balance') }}"
-          - "{{ ensure(getByPath(Db_SourceAddress_Select[activeIndex], 'Single.Id'), 'Нет Id исходного адреса для восстановления баланса.') }}"
+          id: "{{ ensure(restoreTarget.id, 'Нет Id исходного адреса для восстановления баланса.') }}"
+          balance: "{{ restoreTarget.balance }}"
+        single: true
+        limit: 1
     dependencies: [ProxyWithdrawal_CheckStatusBeforeForce]
 
   # Принудительно запускаем прокси-вывод в текущем состоянии.
@@ -914,7 +945,7 @@ steps:
         limit: 1
         retryAttempts: "{{ (function(){ var maxMs = Number(proxyScenarioMaxDurationMs ?? 600000); if (!isFinite(maxMs) || maxMs <= 0) maxMs = 600000; var steps = Number(proxyWaitStepsCount ?? 4); if (!isFinite(steps) || steps <= 0) steps = 4; var delay = Number(proxyStatusWaitRetryDelayMs ?? 3000); if (!isFinite(delay) || delay <= 0) delay = 3000; var start = Number(proxyScenarioStartMs); if (!isFinite(start) || start <= 0) start = Date.now(); var remaining = Math.max(0, maxMs - (Date.now() - start)); var perStep = Math.floor(maxMs / steps); return Math.max(1, Math.floor(Math.min(remaining, perStep) / delay)); })() }}"
         retryDelayMs: "{{ proxyStatusWaitRetryDelayMs }}"
-    dependencies: [Db_Transactions_ByProxyOrder]
+    dependencies: [Transaction_WaitForTxId, Transaction_ProxyWithdrawal]
 
   Transaction_FinalStatus:
     title: Проверяем итоговое финальное поступление на адрес получателя
@@ -955,6 +986,7 @@ steps:
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: ProxyWithdrawal_SyncTargets
+    alwaysRun: true
     request:
       body:
         Targets: "{{ (function(){ var out = []; var combos = proxyCombos || []; for (var i = 0; i < combos.length; i += 1) { var src = Db_SourceAddress_Select?.[i]?.Single; if (!src) continue; var merchantId = src.MerchantId; var address = src.Address; var currencyId = getByPath(Currency_SelectBySymbol[i], 'MatchedItem.Id'); if (merchantId === undefined || merchantId === null) continue; if (!address) continue; if (currencyId === undefined || currencyId === null) continue; out.push({ index: i, merchantId: merchantId, currencyId: currencyId, address: address, currencySymbol: combos[i]?.currencySymbol }); } return out; })() }}"
@@ -965,6 +997,7 @@ steps:
     type: endpoint
     use: BlockchainSyncController.start
     saveAs: BlockchainSync_StartAfterScenario
+    alwaysRun: true
     continueOnError: true
     foreach:
       items: "{{ ProxyWithdrawal_SyncTargets?.Targets || [] }}"
@@ -994,6 +1027,7 @@ execution_order:
   - Db_PendingSourceTransactions
   - Address_SelectDestination
   - Db_SourceAddress_Select
+  - Db_NormalAddress_Select
   - ProxyWithdrawal_SelectAddresses
   - Db_SourceAddress_BoostBalance
   - ProxyWithdrawal_Prepare
