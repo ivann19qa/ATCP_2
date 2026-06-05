@@ -70,6 +70,9 @@ variables:
   proxySourceAddresses: null
   proxySourceTotalBalances: null
   proxyPreparedAmounts: null
+  proxyRestrictedSourceAddresses: null
+  proxyRestrictedDestinationAddresses: null
+  proxyPendingDestinationSelections: null
 
 steps:
   Scenario_StartTimer:
@@ -242,11 +245,27 @@ steps:
         stopWhenFound: true
     dependencies: [Currency_SelectBySymbol, Merchant_SelectSource]
 
-  Address_SelectDestination:
-    title: Выбираем адрес получателя
+  Aml_CheckRestrictedSourceCandidates:
+    title: "Проверяем restricted-статус кандидатов отправителя"
+    type: endpoint
+    use: AmlController.checkAddressesRestricted
+    saveAs: Aml_CheckRestrictedSourceCandidates
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Restricted source candidates [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Addresses: "{{ (function(){ var items = Address_SelectSource?.[activeIndex]?.Items || []; var seen = {}; var pairs = []; var blockchainOf = function(sym){ var s = String(sym || ''); if (s.indexOf('TRC20') !== -1) return 'Tron'; if (s.indexOf('BEP20') !== -1) return 'BSC'; if (s.indexOf('ERC20') !== -1) return 'Ethereum'; return s || sym; }; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item || !item.Address) continue; if (item.CurrencySymbol && item.CurrencySymbol !== comboItem.currencySymbol) continue; if (item.IsGasStation === true || item.IsOnQuarantine === true || item.isActivated !== true) continue; var key = String(item.Address).toLowerCase(); if (seen[key]) continue; seen[key] = true; pairs.push({ Address: item.Address, Blockchain: item.BlockchainName || blockchainOf(item.CurrencySymbol || comboItem.currencySymbol) }); } ensure(pairs.length > 0, 'Нет кандидатов отправителя для restricted-проверки.'); return pairs; })() }}"
+    dependencies: [Address_SelectSource]
+
+  Address_ListDestinations:
+    title: Получаем кандидатов адресов получателя
     type: endpoint
     use: ScenarioHelperController.paginatedList
-    saveAs: Address_SelectDestination
+    saveAs: Address_ListDestinations
     continueOnError: true
     foreach:
       items: "{{ proxyCombos }}"
@@ -279,8 +298,46 @@ steps:
         startPage: 1
         pageSize: 50
         maxPages: 10
-        stopWhenFound: true
-    dependencies: [Address_SelectSource, Merchant_SelectDestination]
+        stopWhenFound: false
+    dependencies: [Aml_CheckRestrictedSourceCandidates, Merchant_SelectDestination]
+
+  Aml_CheckRestrictedDestinationCandidates:
+    title: "Проверяем restricted-статус кандидатов получателя"
+    type: endpoint
+    use: AmlController.checkAddressesRestricted
+    saveAs: Aml_CheckRestrictedDestinationCandidates
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Restricted destination candidates [' + comboItem.currencySymbol + ']' }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Addresses: "{{ (function(){ var items = Address_ListDestinations?.[activeIndex]?.Items || []; var seen = {}; var pairs = []; var blockchainOf = function(sym){ var s = String(sym || ''); if (s.indexOf('TRC20') !== -1) return 'Tron'; if (s.indexOf('BEP20') !== -1) return 'BSC'; if (s.indexOf('ERC20') !== -1) return 'Ethereum'; return s || sym; }; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item || !item.Address) continue; if (item.CurrencySymbol && item.CurrencySymbol !== comboItem.currencySymbol) continue; if (item.IsGasStation === true || item.IsOnQuarantine === true || item.isActivated !== true) continue; var key = String(item.Address).toLowerCase(); if (seen[key]) continue; seen[key] = true; pairs.push({ Address: item.Address, Blockchain: item.BlockchainName || blockchainOf(item.CurrencySymbol || comboItem.currencySymbol) }); } ensure(pairs.length > 0, 'Нет кандидатов получателя для restricted-проверки.'); return pairs; })() }}"
+    dependencies: [Address_ListDestinations]
+
+  Address_SelectDestination:
+    title: Выбираем нерестриктед адрес получателя
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Address_SelectDestination
+    requireMatch: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Получатель [' + comboItem.currencySymbol + ']' }}"
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден нерестриктед адрес получателя."
+    request:
+      body:
+        # Комментарий: исключаем destination, которые /Aml/CheckAddressesRestricted вернул как restricted.
+        Matched: "{{ (function(){ ensure(String(Aml_CheckRestrictedDestinationCandidates?.[activeIndex]?.Status || '').toLowerCase() === 'success', 'Restricted-проверка получателей не вернула Success.'); var items = Address_ListDestinations?.[activeIndex]?.Items || []; var restrictedItems = Aml_CheckRestrictedDestinationCandidates?.[activeIndex]?.Addresses || []; var restrictedMap = {}; for (var r = 0; r < restrictedItems.length; r += 1) { var restrictedAddress = restrictedItems[r]?.Address; if (restrictedAddress) restrictedMap[String(restrictedAddress).toLowerCase()] = true; } proxyRestrictedDestinationAddresses = proxyRestrictedDestinationAddresses || []; proxyRestrictedDestinationAddresses[activeIndex] = restrictedItems; var getCreated = function(item){ var raw = item?.Created || item?.CreateDate || item?.CreatedAt || item?.CreatedDate || item?.LastTransactionDate; var ts = raw ? new Date(raw).getTime() : NaN; return isFinite(ts) ? ts : 0; }; var picked = null; var pickedTs = -1; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item || !item.Address) continue; if (item.CurrencySymbol && item.CurrencySymbol !== comboItem.currencySymbol) continue; if (String(item.MerchantId) !== String(getByPath(Merchant_SelectDestination, 'MatchedItem.Id'))) continue; if (item.IsGasStation === true || item.IsOnQuarantine === true || item.isActivated !== true) continue; var key = String(item.Address).toLowerCase(); if (restrictedMap[key]) continue; var ts = getCreated(item); if (!picked || ts > pickedTs) { picked = item; pickedTs = ts; } } proxyPendingDestinationSelections = proxyPendingDestinationSelections || []; proxyPendingDestinationSelections[activeIndex] = { Matched: Boolean(picked), MatchedItem: picked, RestrictedCount: restrictedItems.length }; return Boolean(picked); })() }}"
+        MatchedItem: "{{ proxyPendingDestinationSelections?.[activeIndex]?.MatchedItem || null }}"
+        RestrictedDestinationCount: "{{ proxyPendingDestinationSelections?.[activeIndex]?.RestrictedCount || 0 }}"
+    dependencies: [Aml_CheckRestrictedDestinationCandidates]
 
   # Исключаем адреса с активными proxy-транзакциями, чтобы не ловить InsufficientFunds из-за блокировки баланса.
   Db_PendingSourceTransactions:
@@ -314,11 +371,11 @@ steps:
       labelTemplate: "{{ 'Адреса для подготовки [' + comboItem.currencySymbol + ']' }}"
     request:
       body:
-        Matched: "{{ (function(){ var items = (Address_SelectSource?.[activeIndex]?.Items || []); var pendingRows = getByPath(Db_PendingSourceTransactions[activeIndex], 'Rows') || []; var pending = {}; for (var r = 0; r < pendingRows.length; r += 1) { var sender = String(pendingRows[r]?.SenderAddresses || ''); if (!sender) continue; for (var p = 0; p < items.length; p += 1) { var addr = items[p]?.Address; if (addr && sender.indexOf(addr) !== -1) pending[addr] = true; } } var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount <= 0) amount = 0; ensure(amount > 0, 'Некорректная сумма для proxy-вывода.'); var firstEnough = null; var bestPositive = null; for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it) continue; var addr = it.Address; if (!addr || pending[addr]) continue; var isGasStation = it.IsGasStation === true || it.IsGasStation === 1 || it.IsGasStation === '1'; var isOnQuarantine = it.IsOnQuarantine === true || it.IsOnQuarantine === 1 || it.IsOnQuarantine === '1'; var isActivated = !(it.isActivated === false || it.isActivated === 0 || it.isActivated === '0'); if (isGasStation || isOnQuarantine || !isActivated) continue; var balRaw = it.Balance ?? 0; if (typeof balRaw === 'string') balRaw = balRaw.replace(',', '.'); var bal = Number(balRaw); if (!isFinite(bal) || bal <= 0) continue; var candidate = { address: addr, balance: bal }; if (!bestPositive || bal > bestPositive.balance) bestPositive = candidate; if (!firstEnough && bal >= amount) firstEnough = candidate; } var chosen = firstEnough || bestPositive; if (!chosen) { var fallbackItem = getByPath(Address_SelectSource[activeIndex], 'MatchedItem'); var fallbackAddress = fallbackItem?.Address; if (fallbackAddress && !pending[fallbackAddress]) { var fallbackRaw = fallbackItem?.Balance ?? 0; if (typeof fallbackRaw === 'string') fallbackRaw = fallbackRaw.replace(',', '.'); var fallbackBalance = Number(fallbackRaw); if (isFinite(fallbackBalance) && fallbackBalance > 0) chosen = { address: fallbackAddress, balance: fallbackBalance }; } } ensure(chosen && chosen.address && chosen.balance > 0, 'Нет доступных адресов без активных транзакций для proxy-вывода.'); var effectiveAmount = amount; if (chosen.balance < amount) effectiveAmount = Number(chosen.balance.toFixed(8)); /* Сохраняем один выбранный адрес для подготовки, как и в Coverage-сценарии. */ proxySourceAddresses = proxySourceAddresses || []; proxySourceTotalBalances = proxySourceTotalBalances || []; proxyPreparedAmounts = proxyPreparedAmounts || []; proxySourceAddresses[activeIndex] = [chosen.address]; proxySourceTotalBalances[activeIndex] = Number(chosen.balance.toFixed(8)); proxyPreparedAmounts[activeIndex] = effectiveAmount; return true; })() }}"
+        Matched: "{{ (function(){ var items = (Address_SelectSource?.[activeIndex]?.Items || []); var restrictedItems = Aml_CheckRestrictedSourceCandidates?.[activeIndex]?.Addresses || []; var restrictedMap = {}; for (var a = 0; a < restrictedItems.length; a += 1) { var restrictedAddress = restrictedItems[a]?.Address; if (restrictedAddress) restrictedMap[String(restrictedAddress).toLowerCase()] = true; } proxyRestrictedSourceAddresses = proxyRestrictedSourceAddresses || []; proxyRestrictedSourceAddresses[activeIndex] = restrictedItems; var pendingRows = getByPath(Db_PendingSourceTransactions[activeIndex], 'Rows') || []; var pending = {}; for (var r = 0; r < pendingRows.length; r += 1) { var sender = String(pendingRows[r]?.SenderAddresses || ''); if (!sender) continue; for (var p = 0; p < items.length; p += 1) { var addr = items[p]?.Address; if (addr && sender.indexOf(addr) !== -1) pending[addr] = true; } } var amount = Number(comboItem.amount ?? 0); if (!isFinite(amount) || amount <= 0) amount = 0; ensure(amount > 0, 'Некорректная сумма для proxy-вывода.'); var firstEnough = null; var bestPositive = null; for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it) continue; var addr = it.Address; if (!addr || pending[addr]) continue; if (restrictedMap[String(addr).toLowerCase()]) continue; var isGasStation = it.IsGasStation === true || it.IsGasStation === 1 || it.IsGasStation === '1'; var isOnQuarantine = it.IsOnQuarantine === true || it.IsOnQuarantine === 1 || it.IsOnQuarantine === '1'; var isActivated = !(it.isActivated === false || it.isActivated === 0 || it.isActivated === '0'); if (isGasStation || isOnQuarantine || !isActivated) continue; var balRaw = it.Balance ?? 0; if (typeof balRaw === 'string') balRaw = balRaw.replace(',', '.'); var bal = Number(balRaw); if (!isFinite(bal) || bal <= 0) continue; var candidate = { address: addr, balance: bal }; if (!bestPositive || bal > bestPositive.balance) bestPositive = candidate; if (!firstEnough && bal >= amount) firstEnough = candidate; } var chosen = firstEnough || bestPositive; if (!chosen) { var fallbackItem = getByPath(Address_SelectSource[activeIndex], 'MatchedItem'); var fallbackAddress = fallbackItem?.Address; if (fallbackAddress && !pending[fallbackAddress] && !restrictedMap[String(fallbackAddress).toLowerCase()]) { var fallbackRaw = fallbackItem?.Balance ?? 0; if (typeof fallbackRaw === 'string') fallbackRaw = fallbackRaw.replace(',', '.'); var fallbackBalance = Number(fallbackRaw); if (isFinite(fallbackBalance) && fallbackBalance > 0) chosen = { address: fallbackAddress, balance: fallbackBalance }; } } ensure(chosen && chosen.address && chosen.balance > 0, 'Нет доступных нерестриктед адресов без активных транзакций для proxy-вывода.'); var effectiveAmount = amount; if (chosen.balance < amount) effectiveAmount = Number(chosen.balance.toFixed(8)); /* Сохраняем один выбранный нерестриктед адрес для подготовки, как и в Coverage-сценарии. */ proxySourceAddresses = proxySourceAddresses || []; proxySourceTotalBalances = proxySourceTotalBalances || []; proxyPreparedAmounts = proxyPreparedAmounts || []; proxySourceAddresses[activeIndex] = [chosen.address]; proxySourceTotalBalances[activeIndex] = Number(chosen.balance.toFixed(8)); proxyPreparedAmounts[activeIndex] = effectiveAmount; return true; })() }}"
         Addresses: "{{ proxySourceAddresses[activeIndex] }}"
         TotalBalance: "{{ proxySourceTotalBalances[activeIndex] }}"
         EffectiveAmount: "{{ proxyPreparedAmounts[activeIndex] }}"
-    dependencies: [Address_SelectDestination, Db_PendingSourceTransactions]
+    dependencies: [Address_SelectDestination, Db_PendingSourceTransactions, Aml_CheckRestrictedSourceCandidates]
 
   ProxyWithdrawal_Prepare:
     title: Подготавливаем вывод через WithdrawalPrepare
@@ -364,6 +421,27 @@ steps:
       body:
         Matched: "{{ !!getByPath(ProxyWithdrawal_Prepare[activeIndex], 'WithdrawalId') }}"
         PreparedId: "{{ getByPath(ProxyWithdrawal_Prepare[activeIndex], 'WithdrawalId') }}"
+    dependencies: [ProxyWithdrawal_VerifyNotRestricted]
+
+  ProxyWithdrawal_VerifyNotRestricted:
+    title: "Проверяем, что prepare не вернул restricted адреса"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: ProxyWithdrawal_VerifyNotRestricted
+    requireMatch: true
+    foreach:
+      items: "{{ proxyCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Restricted assert [' + comboItem.currencySymbol + ']' }}"
+    expect:
+      matched: true
+      matchedErrorMessage: "ProxyWithdrawal Prepare вернул restricted source/destination адреса. Подтверждение вывода заблокировано."
+    request:
+      body:
+        # Комментарий: ManualWithdrawalPrepare возвращает авторитетные restricted-списки; при их наличии confirm не выполняем.
+        Matched: "{{ (function(){ var prep = ProxyWithdrawal_Prepare?.[activeIndex] || {}; var src = Array.isArray(prep.RestrictedSourceAddresses) ? prep.RestrictedSourceAddresses : []; var dst = Array.isArray(prep.RestrictedDestinationAddresses) ? prep.RestrictedDestinationAddresses : []; return String(prep.Status || '').toLowerCase() === 'success' && Number(prep.WithdrawalId || 0) > 0 && src.length === 0 && dst.length === 0; })() }}"
+        MatchedItem: "{{ (function(){ var prep = ProxyWithdrawal_Prepare?.[activeIndex] || {}; return { WithdrawalId: prep.WithdrawalId || null, Status: prep.Status || null, ErrorCode: prep.ErrorCode || null, RestrictedSourceAddresses: prep.RestrictedSourceAddresses || [], RestrictedDestinationAddresses: prep.RestrictedDestinationAddresses || [] }; })() }}"
     dependencies: [ProxyWithdrawal_Prepare]
 
   ProxyWithdrawal_Confirm:
@@ -785,10 +863,14 @@ execution_order:
   - Withdrawal_GetStrategies
   - Currency_SelectBySymbol
   - Address_SelectSource
+  - Aml_CheckRestrictedSourceCandidates
+  - Address_ListDestinations
+  - Aml_CheckRestrictedDestinationCandidates
   - Address_SelectDestination
   - Db_PendingSourceTransactions
   - ProxyWithdrawal_PrepareContext
   - ProxyWithdrawal_Prepare
+  - ProxyWithdrawal_VerifyNotRestricted
   - ProxyWithdrawal_Prepare_Handoff
   - ProxyWithdrawal_Confirm
   - Db_ProxyWithdrawal_ById

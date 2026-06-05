@@ -1,0 +1,155 @@
+scenario: Public API PaymentPage Invoice E2E
+
+auth:
+  mode: public
+
+variables:
+  publicInvoiceExternalId: null
+
+steps:
+  Db_SelectPublicPaymentProject:
+    title: "DB: выбираем существующий PaymentProject для env API key"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicPaymentProject
+    request:
+      body:
+        # Используем существующий project; создавать и удалять project для InvoiceInfo не требуется.
+        sql: |
+          SELECT p.Id, p.MerchantId, p.ApiKey, p.IsActive
+          FROM wallet.paymentprojects AS p
+          JOIN wallet.merchants AS m ON m.Id = p.MerchantId
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND p.ApiKey = '${env:PUBLIC_API_PAYMENT_PROJECT_API_KEY}'
+            AND p.IsActive = 1
+          ORDER BY p.Id DESC
+        single: true
+        limit: 1
+
+  PublicApi_ValidateInvoiceInputs:
+    title: Проверяем вводные InvoiceInfo
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_ValidateInvoiceInputs
+    expect:
+      matched: true
+      matchedErrorMessage: "Для /PaymentPageApi/InvoiceInfo нужны PUBLIC_API_E2E_ENABLED=true, PUBLIC_API_API_KEY, PUBLIC_API_PAYMENT_PROJECT_API_KEY и PUBLIC_API_E2E_AMOUNT=111."
+    request:
+      body:
+        E2EEnabled: "${env:PUBLIC_API_E2E_ENABLED}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+        PaymentProjectApiKey: "${env:PUBLIC_API_PAYMENT_PROJECT_API_KEY}"
+        Amount: "${env:PUBLIC_API_E2E_AMOUNT}"
+        ProjectId: "{{ Db_SelectPublicPaymentProject?.Single?.Id }}"
+        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && '${env:PUBLIC_API_API_KEY}'.trim().length > 0 && '${env:PUBLIC_API_PAYMENT_PROJECT_API_KEY}'.trim().length > 0 && Number('${env:PUBLIC_API_E2E_AMOUNT}') === 111 && Number(Db_SelectPublicPaymentProject?.Single?.Id) > 0 }}"
+    dependencies: [Db_SelectPublicPaymentProject]
+
+  PublicPaymentPage_InvoiceInfo_Create:
+    title: PublicApi PaymentPageApi.InvoiceInfo создает временный invoice
+    type: endpoint
+    use: PublicPaymentPageApiController.invoiceInfo
+    saveAs: PublicPaymentPage_InvoiceInfo_Create
+    request:
+      body:
+        InvoiceId: "{{ publicInvoiceExternalId = publicInvoiceExternalId || ('public-api-e2e-invoice-' + Date.now()) }}"
+        Amount: "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
+        Blockchain: "Tron"
+        Symbol: "TRX"
+        Label: "PublicApi temporary invoice"
+        ApiKey: "{{ Db_SelectPublicPaymentProject?.Single?.ApiKey }}"
+    dependencies: [PublicApi_ValidateInvoiceInputs]
+
+  PublicPaymentPage_ValidateInvoiceInfo:
+    title: Проверяем ответ PaymentPageApi.InvoiceInfo
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicPaymentPage_ValidateInvoiceInfo
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicPaymentPage_InvoiceInfo_Create?.Status }}"
+        InvoiceId: "{{ PublicPaymentPage_InvoiceInfo_Create?.Invoice?.Id }}"
+        ExternalId: "{{ PublicPaymentPage_InvoiceInfo_Create?.Invoice?.ExternalId }}"
+        Matched: "{{ PublicPaymentPage_InvoiceInfo_Create?.Status === 'Success' && PublicPaymentPage_InvoiceInfo_Create?.ErrorCode === null && PublicPaymentPage_InvoiceInfo_Create?.ErrorMessage === null && PublicPaymentPage_InvoiceInfo_Create?.Error === null && !!PublicPaymentPage_InvoiceInfo_Create?.Invoice && PublicPaymentPage_InvoiceInfo_Create.Invoice.ExternalId === publicInvoiceExternalId }}"
+    dependencies: [PublicPaymentPage_InvoiceInfo_Create]
+
+  Db_SelectCreatedInvoice:
+    title: "DB: находим созданный временный invoice"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectCreatedInvoice
+    request:
+      body:
+        sql: |
+          SELECT Id, ProjectId, ExternalId, Status, CurrentStep
+          FROM wallet.paymentinvoices
+          WHERE ProjectId = ?
+            AND ExternalId = ?
+          ORDER BY Id DESC
+        params:
+          - "{{ Db_SelectPublicPaymentProject?.Single?.Id }}"
+          - "{{ publicInvoiceExternalId }}"
+        single: true
+        limit: 1
+    dependencies: [PublicPaymentPage_ValidateInvoiceInfo]
+
+  Db_DeleteCreatedInvoice:
+    title: "DB: удаляем созданный временный invoice"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_DeleteCreatedInvoice
+    request:
+      body:
+        # Cleanup ограничен ProjectId и ExternalId, созданным в этом запуске.
+        sql: |
+          DELETE FROM wallet.paymentinvoices
+          WHERE ProjectId = ?
+            AND ExternalId = ?
+        params:
+          - "{{ Db_SelectPublicPaymentProject?.Single?.Id }}"
+          - "{{ publicInvoiceExternalId }}"
+    dependencies: [Db_SelectCreatedInvoice]
+
+  Db_VerifyInvoiceDeleted:
+    title: "DB: проверяем удаление временного invoice"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_VerifyInvoiceDeleted
+    request:
+      body:
+        sql: |
+          SELECT COUNT(*) AS Cnt
+          FROM wallet.paymentinvoices
+          WHERE ProjectId = ?
+            AND ExternalId = ?
+        params:
+          - "{{ Db_SelectPublicPaymentProject?.Single?.Id }}"
+          - "{{ publicInvoiceExternalId }}"
+        single: true
+        limit: 1
+    dependencies: [Db_DeleteCreatedInvoice]
+
+  PublicPaymentPage_ValidateCleanup:
+    title: Проверяем cleanup InvoiceInfo
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicPaymentPage_ValidateCleanup
+    expect:
+      matched: true
+    request:
+      body:
+        DeletedRows: "{{ Db_DeleteCreatedInvoice?.Result?.affectedRows }}"
+        RemainingCount: "{{ Db_VerifyInvoiceDeleted?.Single?.Cnt }}"
+        Matched: "{{ Number(Db_DeleteCreatedInvoice?.Result?.affectedRows) >= 1 && Number(Db_VerifyInvoiceDeleted?.Single?.Cnt) === 0 }}"
+    dependencies: [Db_VerifyInvoiceDeleted]
+
+execution_order:
+  - Db_SelectPublicPaymentProject
+  - PublicApi_ValidateInvoiceInputs
+  - PublicPaymentPage_InvoiceInfo_Create
+  - PublicPaymentPage_ValidateInvoiceInfo
+  - Db_SelectCreatedInvoice
+  - Db_DeleteCreatedInvoice
+  - Db_VerifyInvoiceDeleted
+  - PublicPaymentPage_ValidateCleanup

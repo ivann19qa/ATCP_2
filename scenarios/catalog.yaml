@@ -15,22 +15,23 @@ scenarios/CountryEndpoints.yaml | true
 scenarios/BlockchainSmoke.yaml | true
 scenarios/BlockchainSyncLifecycle.yaml | true
 scenarios/BillingLifecycle.yaml | true
+scenarios/LicenseSmoke.yaml | true
 scenarios/PortfolioSmoke.yaml | true
 scenarios/PaymentPageProjectLifecycle.yaml | true
 scenarios/FilesLifecycle.yaml | true
 scenarios/FilesDbCheck.yaml | true
 scenarios/GasStationLifecycle.yaml | true
 scenarios/WithdrawalManual_SL1.yaml | true
-scenarios/WithdrawalManual_SL2.yaml | true
-scenarios/WithdrawalManual_SL3.yaml | true
 scenarios/WithdrawalManual_BTC_SL1.yaml | true
 scenarios/WithdrawalManual_BTC_SL2.yaml | false
 scenarios/WithdrawalManual_ETH.yaml | true
+scenarios/WithdrawalManual_SL2.yaml | true
 scenarios/WithdrawalManual_BNB_SL1.yaml | true
 scenarios/WithdrawalManual_BNB_SL2.yaml | true
 scenarios/WithdrawalManual_USDT-TRC20.yaml | true
 scenarios/WithdrawalManual_USDC-ERC20_SL1.yaml | true
 scenarios/WithdrawalManual_USDC-ERC20_SL2.yaml | true
+scenarios/WithdrawalManual_SL3.yaml | true
 scenarios/WithdrawalManual_USDT-ERC20_SL1_2.yaml | true
 scenarios/WithdrawalManual_USDT-BEP20_SL1_2.yaml | true
 scenarios/WithdrawalManual_USDC-BEP20_SL1_2.yaml | true
@@ -56,7 +57,7 @@ scenarios/RoleEndpoints.yaml | true
 scenarios/UpdateEndpoints.yaml | true
 scenarios/WalletBackupEndpoints.yaml | true
 scenarios/PostConditions/BlockchainSyncBalanceOverrideAddresses.yaml | true
-#scenarios/MerchantArchiveCleanup.yaml | true # Дополнительный сценарий для очистки архивных мерчантов#
+#scenarios/MerchantArchiveCleanup.yaml | true # Additional scenario for cleaning archived merchants
 
 
 

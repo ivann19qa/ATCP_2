@@ -1,0 +1,418 @@
+scenario: Transaction_SendNotificationManually_Live
+UserType: user1
+
+variables:
+  firstExpectedCallbackLink: "https://e9a259ec-505f-4b86-9303-02cab4d0596b.mock.pstmn.io"
+  massExpectedCallbackLink: "https://1b666c2e-b57c-4758-9130-72c42c3bb5b8.mock.pstmn.io"
+
+steps:
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_GetSelf
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Settings_GetServerSettings:
+    title: Settings.GetServerSettings
+    type: endpoint
+    use: SettingsController.getServerSettings
+    saveAs: Settings_GetServerSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Admin_GetSelf]
+
+  Db_SelectCurrentUser:
+    title: "DB: получаем текущего пользователя по Email"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectCurrentUser
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден пользователь текущей user1-сессии в БД."
+    request:
+      body:
+        sql: "SELECT Id, Email, Name, EnableNotifications FROM users WHERE Email = ? LIMIT 1"
+        params:
+          - "{{ ensure(Admin_GetSelf?.Data?.Email, 'Не удалось получить Email текущего пользователя из Admin.GetSelf.') }}"
+        single: true
+    dependencies: [Admin_GetSelf]
+
+  Db_SelectMerchant_First:
+    title: "DB: получаем merchant First"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectMerchant_First
+    expect:
+      matched: true
+      matchedErrorMessage: "Merchant First не найден в БД."
+    request:
+      body:
+        sql: "SELECT Id, Name, Label, CallBackLink, CallBackToken, IsArchive FROM merchants WHERE Name = ? AND IsArchive = 0 LIMIT 1"
+        params:
+          - "First"
+        single: true
+
+  Db_SelectMerchant_Mass:
+    title: "DB: получаем merchant Mass"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectMerchant_Mass
+    expect:
+      matched: true
+      matchedErrorMessage: "Merchant Mass не найден в БД."
+    request:
+      body:
+        sql: "SELECT Id, Name, Label, CallBackLink, CallBackToken, IsArchive FROM merchants WHERE Name = ? AND IsArchive = 0 LIMIT 1"
+        params:
+          - "Mass"
+        single: true
+
+  Combo_AssertLiveContext:
+    title: Проверяем live-контекст сценария
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Combo_AssertLiveContext
+    expect:
+      matched: true
+      matchedErrorMessage: "Текущий live-контекст AUTH_SERVER не соответствует ожидаемым данным для сценария SendNotificationManually."
+    request:
+      body:
+        # Комментарий: фиксируем реальные callback URL и websocket endpoint текущей live-среды.
+        Matched: "{{ (function(){ var first = Db_SelectMerchant_First?.Single; var mass = Db_SelectMerchant_Mass?.Single; var user = Db_SelectCurrentUser?.Single; var ws = Settings_GetServerSettings?.WebSocketEndPoint; var notificationsEnabled = user?.EnableNotifications === 1 || user?.EnableNotifications === true || user?.EnableNotifications === '1'; return Boolean(first && mass && user && notificationsEnabled && String(first.CallBackLink || '') === firstExpectedCallbackLink && String(mass.CallBackLink || '') === massExpectedCallbackLink && typeof ws === 'string' && ws.length > 0); })() }}"
+        CurrentUser: "{{ Db_SelectCurrentUser?.Single || null }}"
+        WebSocketEndPoint: "{{ Settings_GetServerSettings?.WebSocketEndPoint || null }}"
+        FirstMerchant: "{{ Db_SelectMerchant_First?.Single || null }}"
+        MassMerchant: "{{ Db_SelectMerchant_Mass?.Single || null }}"
+    dependencies: [Settings_GetServerSettings, Db_SelectCurrentUser, Db_SelectMerchant_First, Db_SelectMerchant_Mass]
+
+  Db_SelectTx_First_Pending:
+    title: "DB: выбираем First transaction без отправленного callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectTx_First_Pending
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найдена transaction пользователя user1 для merchant First со статусом CallbackConfirmationStatus=0."
+    request:
+      body:
+        sql: "SELECT Id, MerchantId, UserId, Status, CallbackConfirmationStatus, TxId, Created, Modified, LEFT(Comment, 200) AS Comment FROM transactions WHERE MerchantId = ? AND UserId = ? AND Status = 2 AND CallbackConfirmationStatus = 0 ORDER BY Id DESC LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectMerchant_First?.Single?.Id, 'Не удалось определить Id merchant First.') }}"
+          - "{{ ensure(Db_SelectCurrentUser?.Single?.Id, 'Не удалось определить Id текущего пользователя.') }}"
+        single: true
+    dependencies: [Combo_AssertLiveContext]
+
+  Transaction_SendNotification_First_NoPin:
+    title: Transaction.SendNotificationManually | First | без PinCode
+    type: endpoint
+    use: TransactionController.sendNotificationManually
+    saveAs: Transaction_SendNotification_First_NoPin
+    request:
+      endpoint: /SendNotificationManually
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Db_SelectTx_First_Pending?.Single?.Id, 'Не удалось определить transaction Id для merchant First.') }}"
+    dependencies: [Db_SelectTx_First_Pending]
+
+  Db_Check_First_Pending_StillNotConfirmed:
+    title: "DB: First transaction остается с CallbackConfirmationStatus=0 сразу после ручного вызова"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_First_Pending_StillNotConfirmed
+    expect:
+      matched: true
+      matchedErrorMessage: "В текущей live-среде First transaction неожиданно перестала иметь CallbackConfirmationStatus=0 сразу после ручного вызова."
+    request:
+      body:
+        # Комментарий: для First фиксируем именно текущее immediate-состояние live-среды после ручного вызова.
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = 0 LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_First_Pending?.Single?.Id, 'Не удалось определить transaction Id merchant First для post-check.') }}"
+        single: true
+    dependencies: [Transaction_SendNotification_First_NoPin]
+
+  Db_SelectTx_Mass_Pending:
+    title: "DB: выбираем Mass transaction без отправленного callback для обычного withdrawal-case"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectTx_Mass_Pending
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найдена обычная Mass transaction пользователя user1 со статусом CallbackConfirmationStatus=0 для live-наблюдения."
+    request:
+      body:
+        # Комментарий: берём обычный Mass withdrawal без proxy/requestDetails, чтобы не смешивать live-наблюдение с proxy-кейсами.
+        sql: "SELECT Id, MerchantId, UserId, Status, CallbackConfirmationStatus, Type, OrderType, CurrencyId, TxId, Created, Modified, LEFT(Comment, 200) AS Comment FROM transactions WHERE MerchantId = ? AND UserId = ? AND Status = 2 AND CallbackConfirmationStatus = 0 AND Type = 1 AND OrderType = 1 AND RequestDetails IS NULL ORDER BY Id DESC LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectMerchant_Mass?.Single?.Id, 'Не удалось определить Id merchant Mass.') }}"
+          - "{{ ensure(Db_SelectCurrentUser?.Single?.Id, 'Не удалось определить Id текущего пользователя.') }}"
+        single: true
+    dependencies: [Combo_AssertLiveContext]
+
+  Db_SelectTx_Mass_Confirmed:
+    title: "DB: выбираем Mass transaction с уже подтверждённым callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectTx_Mass_Confirmed
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найдена Mass transaction пользователя user1 со статусом CallbackConfirmationStatus=1 для repeated resend."
+    request:
+      body:
+        # Комментарий: для repeated resend берём уже подтверждённую transaction, чтобы исключить нестабильность pending-case текущего live-стенда.
+        sql: "SELECT Id, MerchantId, UserId, Status, CallbackConfirmationStatus, Type, OrderType, CurrencyId, TxId, Created, Modified, LEFT(Comment, 200) AS Comment FROM transactions WHERE MerchantId = ? AND UserId = ? AND Status = 2 AND CallbackConfirmationStatus = 1 ORDER BY Id DESC LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectMerchant_Mass?.Single?.Id, 'Не удалось определить Id merchant Mass для confirmed-case.') }}"
+          - "{{ ensure(Db_SelectCurrentUser?.Single?.Id, 'Не удалось определить Id текущего пользователя для confirmed-case.') }}"
+        single: true
+    dependencies: [Combo_AssertLiveContext]
+
+  Transaction_SendNotification_Mass_FirstManual_NoPin:
+    title: Transaction.SendNotificationManually | Mass | первый ручной вызов без PinCode
+    type: endpoint
+    use: TransactionController.sendNotificationManually
+    saveAs: Transaction_SendNotification_Mass_FirstManual_NoPin
+    request:
+      endpoint: /SendNotificationManually
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Db_SelectTx_Mass_Pending?.Single?.Id, 'Не удалось определить transaction Id для merchant Mass.') }}"
+    dependencies: [Db_SelectTx_Mass_Pending]
+
+  Db_Wait_Mass_Confirmed_AfterFirstManual:
+    title: "DB: Mass pending transaction переходит в CallbackConfirmationStatus=1 после первого ручного вызова"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Wait_Mass_Confirmed_AfterFirstManual
+    expect:
+      matched: true
+      matchedErrorMessage: "После первого ручного вызова Mass pending transaction не перешла в CallbackConfirmationStatus=1."
+    request:
+      body:
+        # Комментарий: ждём асинхронное подтверждение callback для обычного Mass withdrawal-case на текущем live AUTH_SERVER.
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = 1 LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_Mass_Pending?.Single?.Id, 'Не удалось определить transaction Id merchant Mass для ожидания post-check pending-case.') }}"
+        single: true
+        retryAttempts: 8
+        retryDelayMs: 2000
+    dependencies: [Transaction_SendNotification_Mass_FirstManual_NoPin]
+
+  Transaction_SendNotification_Mass_AlreadySent_NoPin:
+    title: Transaction.SendNotificationManually | Mass | повторный вызов по уже отправленной transaction
+    type: endpoint
+    use: TransactionController.sendNotificationManually
+    saveAs: Transaction_SendNotification_Mass_AlreadySent_NoPin
+    request:
+      endpoint: /SendNotificationManually
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id merchant Mass для проверки already-sent case.') }}"
+    dependencies: [Db_SelectTx_Mass_Confirmed]
+
+  Db_Check_Mass_StillConfirmed_AfterAlreadySent:
+    title: "DB: Mass transaction остается в CallbackConfirmationStatus=1 после повторного ручного вызова"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_Mass_StillConfirmed_AfterAlreadySent
+    expect:
+      matched: true
+      matchedErrorMessage: "После повторного ручного вызова Mass transaction перестала иметь CallbackConfirmationStatus=1."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = 1 LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id merchant Mass для контроля already-sent state.') }}"
+        single: true
+    dependencies: [Transaction_SendNotification_Mass_AlreadySent_NoPin]
+
+  Transaction_SendNotification_Mass_Repeat_1:
+    title: Transaction.SendNotificationManually | Mass | многократная ручная переотправка 1
+    type: endpoint
+    use: TransactionController.sendNotificationManually
+    saveAs: Transaction_SendNotification_Mass_Repeat_1
+    request:
+      endpoint: /SendNotificationManually
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id merchant Mass для повторной переотправки #1.') }}"
+    dependencies: [Db_Check_Mass_StillConfirmed_AfterAlreadySent]
+
+  Transaction_SendNotification_Mass_Repeat_2:
+    title: Transaction.SendNotificationManually | Mass | многократная ручная переотправка 2
+    type: endpoint
+    use: TransactionController.sendNotificationManually
+    saveAs: Transaction_SendNotification_Mass_Repeat_2
+    request:
+      endpoint: /SendNotificationManually
+      body:
+        Token: "{{sessionToken}}"
+        Ids:
+          - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id merchant Mass для повторной переотправки #2.') }}"
+    dependencies: [Transaction_SendNotification_Mass_Repeat_1]
+
+  Db_Check_Mass_StillConfirmed_AfterMultiResend:
+    title: "DB: Mass transaction остается в CallbackConfirmationStatus=1 после серии ручных переотправок"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_Mass_StillConfirmed_AfterMultiResend
+    expect:
+      matched: true
+      matchedErrorMessage: "После серии ручных переотправок Mass transaction перестала иметь CallbackConfirmationStatus=1."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? AND CallbackConfirmationStatus = 1 LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id merchant Mass для контроля multi-resend state.') }}"
+        single: true
+    dependencies: [Transaction_SendNotification_Mass_Repeat_2]
+
+  Combo_AssertManualSendResponses:
+    title: Проверяем успешные ответы ручных вызовов без PinCode
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Combo_AssertManualSendResponses
+    expect:
+      matched: true
+      matchedErrorMessage: "Один или несколько ручных вызовов SendNotificationManually без PinCode вернули неожиданный ответ."
+    request:
+      body:
+        # Комментарий: current live endpoint принимает только Ids и Token, поэтому все успешные ручные вызовы должны иметь чистый Success response.
+        Matched: "{{ (function(){ var list = [Transaction_SendNotification_First_NoPin, Transaction_SendNotification_Mass_FirstManual_NoPin, Transaction_SendNotification_Mass_AlreadySent_NoPin, Transaction_SendNotification_Mass_Repeat_1, Transaction_SendNotification_Mass_Repeat_2]; return list.every(function(item){ return item && item.Status === 'Success' && item.ErrorCode === null && item.ErrorMessage === null && item.Error === null; }); })() }}"
+        Responses:
+          FirstNoPin: "{{ Transaction_SendNotification_First_NoPin || null }}"
+          MassFirstNoPin: "{{ Transaction_SendNotification_Mass_FirstManual_NoPin || null }}"
+          MassAlreadySentNoPin: "{{ Transaction_SendNotification_Mass_AlreadySent_NoPin || null }}"
+          MassRepeat1: "{{ Transaction_SendNotification_Mass_Repeat_1 || null }}"
+          MassRepeat2: "{{ Transaction_SendNotification_Mass_Repeat_2 || null }}"
+    dependencies:
+      - Transaction_SendNotification_First_NoPin
+      - Transaction_SendNotification_Mass_FirstManual_NoPin
+      - Transaction_SendNotification_Mass_AlreadySent_NoPin
+      - Transaction_SendNotification_Mass_Repeat_1
+      - Transaction_SendNotification_Mass_Repeat_2
+
+  Transaction_SendNotification_PinCode_ContractError_Correct:
+    title: Live contract check | explicit correct PinCode | ожидаем ошибку об отсутствии PinCode в Swagger
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    request:
+      body:
+        # Комментарий: оборачиваем вызов через helper, чтобы runner корректно зафиксировал ожидаемую контрактную ошибку.
+        controller: "TransactionController"
+        method: "sendNotificationManually"
+        retryAttempts: 1
+        retryDelayMs: 0
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id для проверки contract error с корректным PinCode.') }}"
+          PinCode: "${env:PINCODE}"
+    expect:
+      requireError: true
+      errorContains:
+        - "PinCode отсутствует в Swagger contract"
+    dependencies: [Db_SelectTx_Mass_Confirmed]
+
+  Transaction_SendNotification_PinCode_ContractError_Empty:
+    title: Live contract check | explicit empty PinCode | ожидаем ошибку об отсутствии PinCode в Swagger
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    request:
+      body:
+        # Комментарий: шаг нужен именно для отображения в отчёте факта, что live endpoint не принимает поле PinCode вообще.
+        controller: "TransactionController"
+        method: "sendNotificationManually"
+        retryAttempts: 1
+        retryDelayMs: 0
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id для проверки contract error с пустым PinCode.') }}"
+          PinCode: ""
+    expect:
+      requireError: true
+      errorContains:
+        - "PinCode отсутствует в Swagger contract"
+    dependencies: [Db_SelectTx_Mass_Confirmed]
+
+  Transaction_SendNotification_PinCode_ContractError_Wrong:
+    title: Live contract check | explicit wrong PinCode | ожидаем ошибку об отсутствии PinCode в Swagger
+    type: endpoint
+    use: ScenarioHelperController.callWithRetry
+    request:
+      body:
+        controller: "TransactionController"
+        method: "sendNotificationManually"
+        retryAttempts: 1
+        retryDelayMs: 0
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить transaction Id для проверки contract error с невалидным PinCode.') }}"
+          PinCode: "0000"
+    expect:
+      requireError: true
+      errorContains:
+        - "PinCode отсутствует в Swagger contract"
+    dependencies: [Db_SelectTx_Mass_Confirmed]
+
+  Combo_LiveSummary:
+    title: Сводка наблюдаемого live-поведения SendNotificationManually
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Combo_LiveSummary
+    expect:
+      matched: true
+      matchedErrorMessage: "Итоговая сводка live-поведения SendNotificationManually не собрана."
+    request:
+      body:
+        # Комментарий: сводим факты текущего AUTH_SERVER в один артефакт для последующего анализа.
+        Matched: "{{ Boolean(Db_Check_First_Pending_StillNotConfirmed?.Single?.Id && Db_Wait_Mass_Confirmed_AfterFirstManual?.Single?.Id && Db_SelectTx_Mass_Confirmed?.Single?.Id && Db_Check_Mass_StillConfirmed_AfterMultiResend?.Single?.Id && Combo_AssertManualSendResponses?.Matched === true) }}"
+        CurrentUserId: "{{ Db_SelectCurrentUser?.Single?.Id || null }}"
+        FirstTransactionId: "{{ Db_SelectTx_First_Pending?.Single?.Id || null }}"
+        FirstStatusAfterManualSend: "{{ Db_Check_First_Pending_StillNotConfirmed?.Single?.CallbackConfirmationStatus ?? null }}"
+        MassPendingTransactionId: "{{ Db_SelectTx_Mass_Pending?.Single?.Id || null }}"
+        MassPendingStatusAfterFirstManualSend: "{{ Db_Wait_Mass_Confirmed_AfterFirstManual?.Single?.CallbackConfirmationStatus ?? null }}"
+        MassConfirmedTransactionId: "{{ Db_SelectTx_Mass_Confirmed?.Single?.Id || null }}"
+        MassConfirmedStatusAfterMultiResend: "{{ Db_Check_Mass_StillConfirmed_AfterMultiResend?.Single?.CallbackConfirmationStatus ?? null }}"
+        WebSocketEndPoint: "{{ Settings_GetServerSettings?.WebSocketEndPoint || null }}"
+    dependencies:
+      - Db_Check_First_Pending_StillNotConfirmed
+      - Db_Wait_Mass_Confirmed_AfterFirstManual
+      - Db_SelectTx_Mass_Confirmed
+      - Db_Check_Mass_StillConfirmed_AfterMultiResend
+      - Combo_AssertManualSendResponses
+
+execution_order:
+  - Admin_GetSelf
+  - Settings_GetServerSettings
+  - Db_SelectCurrentUser
+  - Db_SelectMerchant_First
+  - Db_SelectMerchant_Mass
+  - Combo_AssertLiveContext
+  - Db_SelectTx_First_Pending
+  - Transaction_SendNotification_First_NoPin
+  - Db_Check_First_Pending_StillNotConfirmed
+  - Db_SelectTx_Mass_Pending
+  - Db_SelectTx_Mass_Confirmed
+  - Transaction_SendNotification_Mass_FirstManual_NoPin
+  - Db_Wait_Mass_Confirmed_AfterFirstManual
+  - Transaction_SendNotification_Mass_AlreadySent_NoPin
+  - Db_Check_Mass_StillConfirmed_AfterAlreadySent
+  - Transaction_SendNotification_Mass_Repeat_1
+  - Transaction_SendNotification_Mass_Repeat_2
+  - Db_Check_Mass_StillConfirmed_AfterMultiResend
+  - Combo_AssertManualSendResponses
+  - Transaction_SendNotification_PinCode_ContractError_Correct
+  - Transaction_SendNotification_PinCode_ContractError_Empty
+  - Transaction_SendNotification_PinCode_ContractError_Wrong
+  - Combo_LiveSummary

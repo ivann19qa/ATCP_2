@@ -1,0 +1,172 @@
+﻿scenario: Public API Transaction Withdraw E2E
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicWriteMerchant:
+    title: "DB: выбираем PublicApi merchant с разрешенным withdrawal"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicWriteMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey, m.PublicWithdrawalAllowed
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+            AND m.PublicWithdrawalAllowed = 1
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  Db_SelectPublicWriteSourceAddress:
+    title: "DB: выбираем source address с балансом"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicWriteSourceAddress
+    request:
+      body:
+        # Используем выбранный TRX source из env.txt и проверяем баланс перед write-вызовами.
+        sql: |
+          SELECT v.Id, v.Address, v.CurrencyId, v.CurrencySymbol, v.Balance
+          FROM addressesview AS v
+          WHERE v.MerchantId = ?
+            AND v.Address = '${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}'
+            AND v.CurrencySymbol = 'TRX'
+            AND v.Address IS NOT NULL
+            AND v.Address <> ''
+            AND v.IsGasStation = 0
+            AND v.IsOnQuarantine = 0
+            AND v.isActivated = 1
+            AND v.IsHidden = 0
+            AND IFNULL(v.Balance, 0) > ?
+          ORDER BY IFNULL(v.Balance, 0) ASC, v.Id ASC
+        params:
+          - "{{ Db_SelectPublicWriteMerchant?.Single?.Id }}"
+          - "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
+        single: true
+        limit: 1
+    dependencies: [Db_SelectPublicWriteMerchant]
+
+  Db_SelectPublicWriteDestinationAddress:
+    title: "DB: выбираем destination address той же валюты"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicWriteDestinationAddress
+    request:
+      body:
+        sql: |
+          SELECT v.Id, v.Address, v.CurrencyId, v.CurrencySymbol
+          FROM addressesview AS v
+          WHERE v.Address IS NOT NULL
+            AND v.Address <> ''
+            AND v.Address = '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'
+            AND v.CurrencyId = ?
+            AND v.Address <> ?
+            AND v.IsGasStation = 0
+            AND v.IsOnQuarantine = 0
+            AND v.isActivated = 1
+            AND v.IsHidden = 0
+          ORDER BY v.Id ASC
+        params:
+          - "{{ Db_SelectPublicWriteSourceAddress?.Single?.CurrencyId }}"
+          - "{{ Db_SelectPublicWriteSourceAddress?.Single?.Address }}"
+        single: true
+        limit: 1
+    dependencies: [Db_SelectPublicWriteSourceAddress]
+
+  PublicApi_ValidateTransactionWriteInputs:
+    title: Проверяем вводные Transaction withdraw
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_ValidateTransactionWriteInputs
+    expect:
+      matched: true
+      matchedErrorMessage: "Для /Transaction/Withdraw и /Transaction/SafetyWithdraw нужны PUBLIC_API_E2E_ENABLED=true, PUBLIC_API_E2E_AMOUNT=111 и выбранные TRX source/destination адреса в БД."
+    request:
+      body:
+        E2EEnabled: "${env:PUBLIC_API_E2E_ENABLED}"
+        Amount: "${env:PUBLIC_API_E2E_AMOUNT}"
+        SourceAddress: "{{ Db_SelectPublicWriteSourceAddress?.Single?.Address }}"
+        DestinationAddress: "{{ Db_SelectPublicWriteDestinationAddress?.Single?.Address }}"
+        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && Number('${env:PUBLIC_API_E2E_AMOUNT}') === 111 && Number(Db_SelectPublicWriteMerchant?.Single?.Id) > 0 && Db_SelectPublicWriteSourceAddress?.Single?.Address === '${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}' && Db_SelectPublicWriteDestinationAddress?.Single?.Address === '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}' && Db_SelectPublicWriteSourceAddress?.Single?.CurrencySymbol === 'TRX' && Db_SelectPublicWriteDestinationAddress?.Single?.CurrencySymbol === 'TRX' }}"
+    dependencies: [Db_SelectPublicWriteMerchant, Db_SelectPublicWriteSourceAddress, Db_SelectPublicWriteDestinationAddress]
+
+  PublicTransaction_Withdraw:
+    title: PublicApi Transaction.Withdraw
+    type: endpoint
+    use: PublicTransactionController.withdraw
+    saveAs: PublicTransaction_Withdraw
+    request:
+      body:
+        RequestId: "{{ 'public-api-e2e-withdraw-' + Date.now() }}"
+        SourceAddress: "{{ Db_SelectPublicWriteSourceAddress?.Single?.Address }}"
+        DestinationAddress: "{{ Db_SelectPublicWriteDestinationAddress?.Single?.Address }}"
+        Amount: "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
+        Currency: "{{ Db_SelectPublicWriteSourceAddress?.Single?.CurrencySymbol }}"
+        CommissionType: "Blockchain"
+        IsSenderCommission: true
+        Comment: "PublicApi E2E withdraw"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicApi_ValidateTransactionWriteInputs]
+
+  PublicTransaction_ValidateWithdraw:
+    title: Проверяем ответ Transaction.Withdraw
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicTransaction_ValidateWithdraw
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicTransaction_Withdraw?.Status }}"
+        Matched: "{{ PublicTransaction_Withdraw?.Status === 'Success' && PublicTransaction_Withdraw?.ErrorCode === null && PublicTransaction_Withdraw?.ErrorMessage === null && PublicTransaction_Withdraw?.Error === null }}"
+    dependencies: [PublicTransaction_Withdraw]
+
+  PublicTransaction_SafetyWithdraw:
+    title: PublicApi Transaction.SafetyWithdraw
+    type: endpoint
+    use: PublicTransactionController.safetyWithdraw
+    saveAs: PublicTransaction_SafetyWithdraw
+    request:
+      body:
+        RequestId: "{{ 'public-api-e2e-safety-withdraw-' + Date.now() }}"
+        SourceAddress: "{{ Db_SelectPublicWriteSourceAddress?.Single?.Address }}"
+        DestinationAddress: "{{ Db_SelectPublicWriteDestinationAddress?.Single?.Address }}"
+        Amount: "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
+        Currency: "{{ Db_SelectPublicWriteSourceAddress?.Single?.CurrencySymbol }}"
+        CurrencySymbol: "{{ Db_SelectPublicWriteSourceAddress?.Single?.CurrencySymbol }}"
+        BlockchainName: "{{ (function(){ var symbol = String(Db_SelectPublicWriteSourceAddress?.Single?.CurrencySymbol || ''); if (symbol === 'TRX' || symbol.indexOf('TRC20') !== -1) return 'Tron'; if (symbol === 'BNB' || symbol.indexOf('BEP20') !== -1) return 'BSC'; if (symbol === 'ETH' || symbol.indexOf('ERC20') !== -1) return 'Ethereum'; if (symbol === 'BTC') return 'Bitcoin'; return symbol; })() }}"
+        SafetyLevel: 2
+        CommissionType: "Blockchain"
+        IsSenderCommission: true
+        Comment: "PublicApi E2E safety withdraw"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicTransaction_ValidateWithdraw]
+
+  PublicTransaction_ValidateSafetyWithdraw:
+    title: Проверяем ответ Transaction.SafetyWithdraw
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicTransaction_ValidateSafetyWithdraw
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicTransaction_SafetyWithdraw?.Status }}"
+        Matched: "{{ PublicTransaction_SafetyWithdraw?.Status === 'Success' && PublicTransaction_SafetyWithdraw?.ErrorCode === null && PublicTransaction_SafetyWithdraw?.ErrorMessage === null && PublicTransaction_SafetyWithdraw?.Error === null }}"
+    dependencies: [PublicTransaction_SafetyWithdraw]
+
+execution_order:
+  - Db_SelectPublicWriteMerchant
+  - Db_SelectPublicWriteSourceAddress
+  - Db_SelectPublicWriteDestinationAddress
+  - PublicApi_ValidateTransactionWriteInputs
+  - PublicTransaction_Withdraw
+  - PublicTransaction_ValidateWithdraw
+  - PublicTransaction_SafetyWithdraw
+  - PublicTransaction_ValidateSafetyWithdraw
+

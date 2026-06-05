@@ -1,0 +1,119 @@
+﻿scenario: Public API BlockchainSync E2E
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  Db_SelectPublicAddress:
+    title: "DB: выбираем адрес для BlockchainSync"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicAddress
+    request:
+      body:
+        sql: |
+          SELECT v.Address, v.CurrencySymbol
+          FROM addressesview AS v
+          WHERE v.MerchantId = ?
+            AND v.CurrencySymbol = 'TRX'
+            AND v.Address IS NOT NULL
+            AND v.Address <> ''
+          ORDER BY v.Id ASC
+        params:
+          - "{{ Db_SelectPublicMerchant?.Single?.Id }}"
+        single: true
+        limit: 1
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicApi_ValidateBlockchainSyncInputs:
+    title: Проверяем вводные BlockchainSync
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_ValidateBlockchainSyncInputs
+    expect:
+      matched: true
+      matchedErrorMessage: "Для /BlockchainSync/Start и /BlockchainSync/Stop нужен PUBLIC_API_E2E_ENABLED=true и адрес merchant в БД."
+    request:
+      body:
+        E2EEnabled: "${env:PUBLIC_API_E2E_ENABLED}"
+        Address: "{{ Db_SelectPublicAddress?.Single?.Address }}"
+        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && typeof Db_SelectPublicAddress?.Single?.Address === 'string' && Db_SelectPublicAddress.Single.Address.length > 0 }}"
+    dependencies: [Db_SelectPublicAddress]
+
+  PublicBlockchainSync_Start:
+    title: PublicApi BlockchainSync.Start
+    type: endpoint
+    use: PublicBlockchainSyncController.start
+    saveAs: PublicBlockchainSync_Start
+    request:
+      body:
+        Addresses:
+          - "{{ Db_SelectPublicAddress?.Single?.Address }}"
+        Blockchain: "{{ (function(){ var symbol = String(Db_SelectPublicAddress?.Single?.CurrencySymbol || ''); if (symbol === 'TRX' || symbol.indexOf('TRC20') !== -1) return 'Tron'; if (symbol === 'BNB' || symbol.indexOf('BEP20') !== -1) return 'BSC'; if (symbol === 'ETH' || symbol.indexOf('ERC20') !== -1) return 'Ethereum'; if (symbol === 'BTC') return 'Bitcoin'; return symbol; })() }}"
+        Symbol: "{{ Db_SelectPublicAddress?.Single?.CurrencySymbol }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicApi_ValidateBlockchainSyncInputs]
+
+  PublicBlockchainSync_ValidateStart:
+    title: Проверяем ответ BlockchainSync.Start
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicBlockchainSync_ValidateStart
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicBlockchainSync_Start?.Status }}"
+        Matched: "{{ PublicBlockchainSync_Start?.Status === 'Success' && PublicBlockchainSync_Start?.ErrorCode === null && PublicBlockchainSync_Start?.ErrorMessage === null && PublicBlockchainSync_Start?.Error === null && Array.isArray(PublicBlockchainSync_Start?.SyncIds) && PublicBlockchainSync_Start.SyncIds.length > 0 }}"
+    dependencies: [PublicBlockchainSync_Start]
+
+  PublicBlockchainSync_Stop:
+    title: PublicApi BlockchainSync.Stop
+    type: endpoint
+    use: PublicBlockchainSyncController.stop
+    saveAs: PublicBlockchainSync_Stop
+    request:
+      body:
+        SyncId: "{{ PublicBlockchainSync_Start?.SyncIds?.[0] }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicBlockchainSync_ValidateStart]
+
+  PublicBlockchainSync_ValidateStop:
+    title: Проверяем ответ BlockchainSync.Stop
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicBlockchainSync_ValidateStop
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicBlockchainSync_Stop?.Status }}"
+        Matched: "{{ PublicBlockchainSync_Stop?.Status === 'Success' && PublicBlockchainSync_Stop?.ErrorCode === null && PublicBlockchainSync_Stop?.ErrorMessage === null && PublicBlockchainSync_Stop?.Error === null && typeof PublicBlockchainSync_Stop?.StopResult === 'boolean' }}"
+    dependencies: [PublicBlockchainSync_Stop]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - Db_SelectPublicAddress
+  - PublicApi_ValidateBlockchainSyncInputs
+  - PublicBlockchainSync_Start
+  - PublicBlockchainSync_ValidateStart
+  - PublicBlockchainSync_Stop
+  - PublicBlockchainSync_ValidateStop
+

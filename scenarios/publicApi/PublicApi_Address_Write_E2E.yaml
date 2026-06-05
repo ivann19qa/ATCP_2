@@ -1,0 +1,128 @@
+﻿scenario: Public API Address Write E2E
+
+auth:
+  mode: public
+
+variables:
+  publicAddressExternalId: null
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  Db_SelectPublicCurrency:
+    title: "DB: выбираем валюту для Address.GetAddress"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicCurrency
+    request:
+      body:
+        # Для PublicApi E2E фиксируем валюту TRX по вводным пользователя.
+        sql: |
+          SELECT v.CurrencySymbol
+          FROM addressesview AS v
+          WHERE v.MerchantId = ?
+            AND v.CurrencySymbol = 'TRX'
+            AND v.CurrencySymbol IS NOT NULL
+            AND v.CurrencySymbol <> ''
+          ORDER BY v.Id ASC
+        params:
+          - "{{ Db_SelectPublicMerchant?.Single?.Id }}"
+        single: true
+        limit: 1
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicApi_ValidateAddressWriteInputs:
+    title: Проверяем вводные Address write
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_ValidateAddressWriteInputs
+    expect:
+      matched: true
+      matchedErrorMessage: "Для /Address/GetAddress нужен PUBLIC_API_E2E_ENABLED=true, PUBLIC_API_PAYMENT_PROJECT_API_KEY и TRX-адрес merchant в БД."
+    request:
+      body:
+        E2EEnabled: "${env:PUBLIC_API_E2E_ENABLED}"
+        PaymentProjectApiKey: "${env:PUBLIC_API_PAYMENT_PROJECT_API_KEY}"
+        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && '${env:PUBLIC_API_PAYMENT_PROJECT_API_KEY}'.trim().length > 0 && Number(Db_SelectPublicMerchant?.Single?.Id) > 0 && Db_SelectPublicCurrency?.Single?.CurrencySymbol === 'TRX' }}"
+    dependencies: [Db_SelectPublicMerchant, Db_SelectPublicCurrency]
+
+  PublicAddress_GetAddress_New:
+    title: PublicApi Address.GetAddress New=true
+    type: endpoint
+    use: PublicAddressController.getAddress
+    saveAs: PublicAddress_GetAddress_New
+    request:
+      body:
+        ExternalId: "{{ publicAddressExternalId = publicAddressExternalId || ('public-api-e2e-address-' + Date.now()) }}"
+        Currency: "{{ Db_SelectPublicCurrency?.Single?.CurrencySymbol }}"
+        New: true
+        Comment: "PublicApi Address Write E2E"
+        Label: "{{ publicAddressExternalId }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicApi_ValidateAddressWriteInputs]
+
+  PublicAddress_ValidateGetAddressNew:
+    title: Проверяем ответ Address.GetAddress
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAddress_ValidateGetAddressNew
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAddress_GetAddress_New?.Status }}"
+        Matched: "{{ PublicAddress_GetAddress_New?.Status === 'Success' && PublicAddress_GetAddress_New?.ErrorCode === null && PublicAddress_GetAddress_New?.ErrorMessage === null && PublicAddress_GetAddress_New?.Error === null && typeof PublicAddress_GetAddress_New?.Id === 'number' && typeof PublicAddress_GetAddress_New?.Address === 'string' && PublicAddress_GetAddress_New.Address.length > 0 }}"
+    dependencies: [PublicAddress_GetAddress_New]
+
+  PublicAddress_Edit:
+    title: PublicApi Address.Edit
+    type: endpoint
+    use: PublicAddressController.edit
+    saveAs: PublicAddress_Edit
+    request:
+      body:
+        Id: "{{ Number(PublicAddress_GetAddress_New?.Id) }}"
+        Address: "{{ PublicAddress_GetAddress_New?.Address }}"
+        Symbol: "{{ Db_SelectPublicCurrency?.Single?.CurrencySymbol }}"
+        Comment: "{{ 'PublicApi Address Edit ' + Date.now() }}"
+        Label: "PublicApi E2E edited"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicAddress_ValidateGetAddressNew]
+
+  PublicAddress_ValidateEdit:
+    title: Проверяем ответ Address.Edit
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAddress_ValidateEdit
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAddress_Edit?.Status }}"
+        Matched: "{{ PublicAddress_Edit?.Status === 'Success' && PublicAddress_Edit?.ErrorCode === null && PublicAddress_Edit?.ErrorMessage === null && PublicAddress_Edit?.Error === null && Number(PublicAddress_Edit?.Id) === Number(PublicAddress_GetAddress_New?.Id) }}"
+    dependencies: [PublicAddress_Edit]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - Db_SelectPublicCurrency
+  - PublicApi_ValidateAddressWriteInputs
+  - PublicAddress_GetAddress_New
+  - PublicAddress_ValidateGetAddressNew
+  - PublicAddress_Edit
+  - PublicAddress_ValidateEdit
+

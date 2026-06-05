@@ -1,0 +1,53 @@
+﻿scenario: Public API Merchant Read
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        # PublicApi ApiKey для merchant endpoint берется из wallet.merchants.PublicKey.
+        sql: |
+          SELECT m.Id, m.Name, m.PublicKey, m.IsArchive, m.IsDeleted
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  PublicMerchant_Get:
+    title: PublicApi Merchant.Get
+    type: endpoint
+    use: PublicMerchantController.get
+    saveAs: PublicMerchant_Get
+    request:
+      body:
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicMerchant_ValidateGet:
+    title: Проверяем ответ Merchant.Get
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicMerchant_ValidateGet
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicMerchant_Get?.Status }}"
+        MerchantId: "{{ PublicMerchant_Get?.Merchant?.Id }}"
+        Matched: "{{ PublicMerchant_Get?.Status === 'Success' && PublicMerchant_Get?.ErrorCode === null && PublicMerchant_Get?.ErrorMessage === null && PublicMerchant_Get?.Error === null && Number(PublicMerchant_Get?.Merchant?.Id) === Number(Db_SelectPublicMerchant?.Single?.Id) && PublicMerchant_Get?.Merchant?.PublicKey === Db_SelectPublicMerchant?.Single?.PublicKey }}"
+    dependencies: [PublicMerchant_Get]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - PublicMerchant_Get
+  - PublicMerchant_ValidateGet
+

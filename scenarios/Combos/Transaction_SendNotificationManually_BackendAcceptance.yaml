@@ -1,0 +1,892 @@
+scenario: Transaction_SendNotificationManually_BackendAcceptance
+UserType: user1
+
+variables:
+  firstExpectedCallbackLink: "https://e9a259ec-505f-4b86-9303-02cab4d0596b.mock.pstmn.io"
+  massExpectedCallbackLink: "https://1b666c2e-b57c-4758-9130-72c42c3bb5b8.mock.pstmn.io"
+  wsWaitMs: 8000
+  wsNegativeWaitMs: 5000
+
+steps:
+  Admin_GetSelf:
+    title: Admin.GetSelf
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_GetSelf
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  Settings_GetServerSettings:
+    title: Settings.GetServerSettings
+    type: endpoint
+    use: SettingsController.getServerSettings
+    saveAs: Settings_GetServerSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Admin_GetSelf]
+
+  Db_SelectCurrentUser:
+    title: "DB: получаем текущего пользователя"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectCurrentUser
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден пользователь текущей user1-сессии в БД."
+    request:
+      body:
+        sql: "SELECT Id, Email, Name, EnableNotifications FROM users WHERE Email = ? LIMIT 1"
+        params:
+          - "{{ ensure(Admin_GetSelf?.Data?.Email, 'Не удалось получить Email текущего пользователя из Admin.GetSelf.') }}"
+        single: true
+    dependencies: [Admin_GetSelf]
+
+  Db_SelectMerchant_First:
+    title: "DB: получаем merchant First"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectMerchant_First
+    expect:
+      matched: true
+      matchedErrorMessage: "Merchant First не найден в БД."
+    request:
+      body:
+        sql: "SELECT Id, Name, Label, CallBackLink, CallBackToken, IsArchive FROM merchants WHERE Name = ? AND IsArchive = 0 LIMIT 1"
+        params: ["First"]
+        single: true
+
+  Db_SelectMerchant_Mass:
+    title: "DB: получаем merchant Mass"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectMerchant_Mass
+    expect:
+      matched: true
+      matchedErrorMessage: "Merchant Mass не найден в БД."
+    request:
+      body:
+        sql: "SELECT Id, Name, Label, CallBackLink, CallBackToken, IsArchive FROM merchants WHERE Name = ? AND IsArchive = 0 LIMIT 1"
+        params: ["Mass"]
+        single: true
+
+  Db_SelectTx_First_Pending_List:
+    title: "DB: выбираем пул First transaction без отправленного callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectTx_First_Pending_List
+    request:
+      body:
+        # Комментарий: берём несколько разных pending transaction, чтобы не смешивать позитивный и негативные кейсы на одном Id.
+        sql: "SELECT Id, MerchantId, UserId, Status, CallbackConfirmationStatus, TxId, Created, Modified FROM transactions WHERE MerchantId = ? AND UserId = ? AND Status = 2 AND CallbackConfirmationStatus = 0 ORDER BY Id DESC LIMIT 4"
+        params:
+          - "{{ ensure(Db_SelectMerchant_First?.Single?.Id, 'Не удалось определить Id merchant First.') }}"
+          - "{{ ensure(Db_SelectCurrentUser?.Single?.Id, 'Не удалось определить Id текущего пользователя.') }}"
+    dependencies: [Db_SelectMerchant_First, Db_SelectCurrentUser]
+
+  Db_SelectTx_First_Confirmed:
+    title: "DB: выбираем First transaction с уже подтвержденным callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectTx_First_Confirmed
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найдена First transaction со статусом CallbackConfirmationStatus=1."
+    request:
+      body:
+        sql: "SELECT Id, MerchantId, UserId, Status, CallbackConfirmationStatus, TxId, Created, Modified FROM transactions WHERE MerchantId = ? AND UserId = ? AND Status = 2 AND CallbackConfirmationStatus = 1 ORDER BY Id DESC LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectMerchant_First?.Single?.Id, 'Не удалось определить Id merchant First.') }}"
+          - "{{ ensure(Db_SelectCurrentUser?.Single?.Id, 'Не удалось определить Id текущего пользователя.') }}"
+        single: true
+    dependencies: [Db_SelectMerchant_First, Db_SelectCurrentUser]
+
+  Db_SelectTx_Mass_Confirmed:
+    title: "DB: выбираем Mass transaction с уже подтвержденным callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectTx_Mass_Confirmed
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найдена Mass transaction со статусом CallbackConfirmationStatus=1."
+    request:
+      body:
+        sql: "SELECT Id, MerchantId, UserId, Status, CallbackConfirmationStatus, TxId, Created, Modified FROM transactions WHERE MerchantId = ? AND UserId = ? AND Status = 2 AND CallbackConfirmationStatus = 1 ORDER BY Id DESC LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectMerchant_Mass?.Single?.Id, 'Не удалось определить Id merchant Mass.') }}"
+          - "{{ ensure(Db_SelectCurrentUser?.Single?.Id, 'Не удалось определить Id текущего пользователя.') }}"
+        single: true
+    dependencies: [Db_SelectMerchant_Mass, Db_SelectCurrentUser]
+
+  Combo_ResolveRuntimeContext:
+    title: "Фиксируем runtime-контекст сценария"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Combo_ResolveRuntimeContext
+    expect:
+      matched: true
+      matchedErrorMessage: "Live-контекст AUTH_SERVER не соответствует ожидаемым данным для сценария."
+    request:
+      body:
+        # Комментарий: WS endpoint в live settings приходит с localhost, поэтому подменяем host на AUTH_SERVER host для реального подключения.
+        Matched: "{{ (function(){ var user = Db_SelectCurrentUser?.Single; var first = Db_SelectMerchant_First?.Single; var mass = Db_SelectMerchant_Mass?.Single; var pendingRows = Db_SelectTx_First_Pending_List?.Rows || []; var ws = Settings_GetServerSettings?.WebSocketEndPoint || ''; var notificationsEnabled = user?.EnableNotifications === 1 || user?.EnableNotifications === true || user?.EnableNotifications === '1'; return Boolean(user && first && mass && notificationsEnabled && pendingRows.length >= 4 && String(first.CallBackLink || '') === firstExpectedCallbackLink && String(mass.CallBackLink || '') === massExpectedCallbackLink && String(ws).length > 0); })() }}"
+        WsConnectUrl: "{{ (function(){ var rawAuth = '${env:AUTH_SERVER}'; var hostMatch = String(rawAuth || '').match(/^https?:\\/\\/([^/:?#]+)/i); var host = hostMatch ? hostMatch[1] : ''; var ws = String(Settings_GetServerSettings?.WebSocketEndPoint || ''); ensure(host, 'Не удалось определить host из AUTH_SERVER.'); ensure(ws, 'Settings.GetServerSettings не вернул WebSocketEndPoint.'); return ws.replace('localhost', host); })() }}"
+        FirstPendingTxIds: "{{ (Db_SelectTx_First_Pending_List?.Rows || []).map(function(item){ return item.Id; }) }}"
+        FirstConfirmedTxId: "{{ Db_SelectTx_First_Confirmed?.Single?.Id || null }}"
+        MassConfirmedTxId: "{{ Db_SelectTx_Mass_Confirmed?.Single?.Id || null }}"
+        CurrentUser: "{{ Db_SelectCurrentUser?.Single || null }}"
+        WebSocketEndPoint: "{{ Settings_GetServerSettings?.WebSocketEndPoint || null }}"
+    dependencies:
+      - Settings_GetServerSettings
+      - Db_SelectCurrentUser
+      - Db_SelectMerchant_First
+      - Db_SelectMerchant_Mass
+      - Db_SelectTx_First_Pending_List
+      - Db_SelectTx_First_Confirmed
+      - Db_SelectTx_Mass_Confirmed
+
+  Raw_SendNotification_First_Pending_ValidPin:
+    title: "Raw HTTP: SendNotificationManually | First pending | корректный PinCode"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_First_Pending_ValidPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[0]?.Id, 'Не удалось определить First pending tx для позитивного кейса.') }}"
+          PinCode: "${env:PINCODE}"
+    dependencies: [Combo_ResolveRuntimeContext]
+
+  Db_Check_First_Pending_AfterValidPin:
+    title: "DB: читаем First pending transaction после ручного вызова с корректным PinCode"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_First_Pending_AfterValidPin
+    expect:
+      matched: true
+      matchedErrorMessage: "Не удалось перечитать First pending transaction после ручного вызова."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[0]?.Id, 'Не удалось определить First pending tx для post-check.') }}"
+        single: true
+        retryAttempts: 4
+        retryDelayMs: 2000
+    dependencies: [Raw_SendNotification_First_Pending_ValidPin]
+
+  Assert_Check_01_FirstPending_ValidPin:
+    title: "Проверка 01: корректный PinCode для transaction без ранее отправленного callback"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_01_FirstPending_ValidPin
+    requireMatch: false
+    request:
+      body:
+        # Комментарий: acceptance ожидает успешный ручной вызов и факт отправки callback для ранее неотправленной transaction.
+        Matched: "{{ Raw_SendNotification_First_Pending_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Pending_ValidPin?.ApiStatus === 'Success' && Number(Db_Check_First_Pending_AfterValidPin?.Single?.CallbackConfirmationStatus) === 1 }}"
+        Expected: "HTTP 200, ApiStatus=Success, CallbackConfirmationStatus=1."
+        Actual: "{{ 'HTTP=' + Raw_SendNotification_First_Pending_ValidPin?.HttpStatus + '; ApiStatus=' + Raw_SendNotification_First_Pending_ValidPin?.ApiStatus + '; CallbackConfirmationStatus=' + Db_Check_First_Pending_AfterValidPin?.Single?.CallbackConfirmationStatus }}"
+        FailureReason: "{{ Raw_SendNotification_First_Pending_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Pending_ValidPin?.ApiStatus === 'Success' && Number(Db_Check_First_Pending_AfterValidPin?.Single?.CallbackConfirmationStatus) === 1 ? null : 'API/Backend: ручной вызов с корректным PinCode не подтвердил отправку callback для First pending transaction.' }}"
+        TransactionId: "{{ Db_SelectTx_First_Pending_List?.Rows?.[0]?.Id || null }}"
+        Response: "{{ Raw_SendNotification_First_Pending_ValidPin || null }}"
+        DbState: "{{ Db_Check_First_Pending_AfterValidPin?.Single || null }}"
+    dependencies: [Db_Check_First_Pending_AfterValidPin]
+
+  Ws_Connect_First_ManualResend:
+    title: "WS: открываем активную сессию для проверки manual resend"
+    type: endpoint
+    use: ScenarioHelperController.webSocketConnect
+    saveAs: Ws_Connect_First_ManualResend
+    request:
+      body:
+        connectionId: first-manual
+        url: "{{ Combo_ResolveRuntimeContext?.WsConnectUrl }}"
+        ignoreTlsErrors: true
+        timeoutMs: 10000
+    dependencies: [Combo_ResolveRuntimeContext]
+
+  Ws_Clear_First_Repeat_1:
+    title: "WS: очищаем буфер перед первой ручной переотправкой"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClearBuffer
+    saveAs: Ws_Clear_First_Repeat_1
+    request:
+      body:
+        connectionId: first-manual
+    dependencies: [Ws_Connect_First_ManualResend]
+
+  Raw_SendNotification_First_Repeat_1_ValidPin:
+    title: "Raw HTTP: SendNotificationManually | First confirmed | manual resend #1"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_First_Repeat_1_ValidPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Confirmed?.Single?.Id, 'Не удалось определить First confirmed tx для resend #1.') }}"
+          PinCode: "${env:PINCODE}"
+    dependencies: [Ws_Clear_First_Repeat_1]
+
+  Ws_Wait_First_Repeat_1_Event:
+    title: "WS: ждём success-событие после первой manual resend"
+    type: endpoint
+    use: ScenarioHelperController.webSocketWaitForMessage
+    saveAs: Ws_Wait_First_Repeat_1_Event
+    requireMatch: false
+    request:
+      body:
+        connectionId: first-manual
+        timeoutMs: "{{ wsWaitMs }}"
+        excludeHeartbeat: true
+    dependencies: [Raw_SendNotification_First_Repeat_1_ValidPin]
+
+  Db_Check_First_Confirmed_AfterRepeat1:
+    title: "DB: читаем First confirmed transaction после manual resend #1"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_First_Confirmed_AfterRepeat1
+    expect:
+      matched: true
+      matchedErrorMessage: "Не удалось перечитать First confirmed transaction после resend #1."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_First_Confirmed?.Single?.Id, 'Не удалось определить First confirmed tx для post-check #1.') }}"
+        single: true
+    dependencies: [Raw_SendNotification_First_Repeat_1_ValidPin]
+
+  Assert_Check_02_FirstAlreadySent_ValidPin:
+    title: "Проверка 02: корректный PinCode для transaction с уже отправленным callback"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_02_FirstAlreadySent_ValidPin
+    requireMatch: false
+    request:
+      body:
+        Matched: "{{ Raw_SendNotification_First_Repeat_1_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_1_ValidPin?.ApiStatus === 'Success' && Number(Db_Check_First_Confirmed_AfterRepeat1?.Single?.CallbackConfirmationStatus) === 1 }}"
+        Expected: "HTTP 200, ApiStatus=Success, CallbackConfirmationStatus остаётся 1 для уже подтвержденной transaction."
+        Actual: "{{ 'HTTP=' + Raw_SendNotification_First_Repeat_1_ValidPin?.HttpStatus + '; ApiStatus=' + Raw_SendNotification_First_Repeat_1_ValidPin?.ApiStatus + '; CallbackConfirmationStatus=' + Db_Check_First_Confirmed_AfterRepeat1?.Single?.CallbackConfirmationStatus }}"
+        FailureReason: "{{ Raw_SendNotification_First_Repeat_1_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_1_ValidPin?.ApiStatus === 'Success' && Number(Db_Check_First_Confirmed_AfterRepeat1?.Single?.CallbackConfirmationStatus) === 1 ? null : 'API/Backend: ручной вызов с корректным PinCode для already-sent transaction не прошёл ожидаемо.' }}"
+        TransactionId: "{{ Db_SelectTx_First_Confirmed?.Single?.Id || null }}"
+        Response: "{{ Raw_SendNotification_First_Repeat_1_ValidPin || null }}"
+        DbState: "{{ Db_Check_First_Confirmed_AfterRepeat1?.Single || null }}"
+    dependencies: [Db_Check_First_Confirmed_AfterRepeat1]
+
+  Assert_Check_08_SuccessWsNotification:
+    title: "Проверка 08: после успешной ручной отправки в активную WS-сессию приходит уведомление"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_08_SuccessWsNotification
+    requireMatch: false
+    request:
+      body:
+        Matched: "{{ Ws_Wait_First_Repeat_1_Event?.Matched === true }}"
+        Expected: "После успешной manual resend приходит не-heartbeat WebSocket-событие."
+        Actual: "{{ 'WsMatched=' + Ws_Wait_First_Repeat_1_Event?.Matched + '; MessagesCount=' + Ws_Wait_First_Repeat_1_Event?.MessagesCount }}"
+        FailureReason: "{{ Ws_Wait_First_Repeat_1_Event?.Matched === true ? null : 'API/WebSocket: success-уведомление manual resend в активную WS-сессию не пришло.' }}"
+        Event: "{{ Ws_Wait_First_Repeat_1_Event?.Message || null }}"
+    dependencies: [Ws_Wait_First_Repeat_1_Event]
+
+  Assert_Check_09_WsEventShape:
+    title: "Проверка 09: WS-событие содержит достаточно данных для UI"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_09_WsEventShape
+    requireMatch: false
+    request:
+      body:
+        # Комментарий: для UI ожидаем не heartbeat, а событие с типом, transaction id, merchant и статусом/кодом/сообщением.
+        Matched: "{{ (function(){ var msg = Ws_Wait_First_Repeat_1_Event?.Message?.Parsed; if (!msg || typeof msg !== 'object') return false; var type = msg.type || msg.Type || null; var hasType = typeof type === 'string' && String(type).toLowerCase() !== 'heartbeat'; var hasTransaction = ['transactionId', 'TransactionId', 'id', 'Id'].some(function(key){ return msg[key] !== undefined && msg[key] !== null; }); var hasMerchant = ['merchant', 'Merchant', 'merchantName', 'MerchantName'].some(function(key){ return msg[key] !== undefined && msg[key] !== null; }); var hasUiResult = ['success', 'Success', 'result', 'Result', 'status', 'Status', 'code', 'Code', 'message', 'Message'].some(function(key){ return msg[key] !== undefined && msg[key] !== null; }); return hasType && hasTransaction && hasMerchant && hasUiResult; })() }}"
+        Expected: "WS-событие содержит type, transaction id, merchant и результат/код/сообщение для UI."
+        Actual: "{{ Ws_Wait_First_Repeat_1_Event?.Message?.Parsed || null }}"
+        FailureReason: "{{ (function(){ var msg = Ws_Wait_First_Repeat_1_Event?.Message?.Parsed; if (!msg || typeof msg !== 'object') return 'API/WebSocket: событие отсутствует, проверить shape невозможно.'; var type = msg.type || msg.Type || null; var hasType = typeof type === 'string' && String(type).toLowerCase() !== 'heartbeat'; var hasTransaction = ['transactionId', 'TransactionId', 'id', 'Id'].some(function(key){ return msg[key] !== undefined && msg[key] !== null; }); var hasMerchant = ['merchant', 'Merchant', 'merchantName', 'MerchantName'].some(function(key){ return msg[key] !== undefined && msg[key] !== null; }); var hasUiResult = ['success', 'Success', 'result', 'Result', 'status', 'Status', 'code', 'Code', 'message', 'Message'].some(function(key){ return msg[key] !== undefined && msg[key] !== null; }); return hasType && hasTransaction && hasMerchant && hasUiResult ? null : 'API/WebSocket: событие пришло, но не содержит полного набора данных для UI.'; })() }}"
+        Event: "{{ Ws_Wait_First_Repeat_1_Event?.Message || null }}"
+    dependencies: [Ws_Wait_First_Repeat_1_Event]
+
+  Ws_Clear_First_Repeat_2:
+    title: "WS: очищаем буфер перед manual resend #2"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClearBuffer
+    saveAs: Ws_Clear_First_Repeat_2
+    request:
+      body:
+        connectionId: first-manual
+    dependencies: [Assert_Check_09_WsEventShape]
+
+  Raw_SendNotification_First_Repeat_2_ValidPin:
+    title: "Raw HTTP: SendNotificationManually | First confirmed | manual resend #2"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_First_Repeat_2_ValidPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Confirmed?.Single?.Id, 'Не удалось определить First confirmed tx для resend #2.') }}"
+          PinCode: "${env:PINCODE}"
+    dependencies: [Ws_Clear_First_Repeat_2]
+
+  Ws_Wait_First_Repeat_2_Event:
+    title: "WS: ждём success-событие после manual resend #2"
+    type: endpoint
+    use: ScenarioHelperController.webSocketWaitForMessage
+    saveAs: Ws_Wait_First_Repeat_2_Event
+    requireMatch: false
+    request:
+      body:
+        connectionId: first-manual
+        timeoutMs: "{{ wsWaitMs }}"
+        excludeHeartbeat: true
+    dependencies: [Raw_SendNotification_First_Repeat_2_ValidPin]
+
+  Ws_Clear_First_Repeat_3:
+    title: "WS: очищаем буфер перед manual resend #3"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClearBuffer
+    saveAs: Ws_Clear_First_Repeat_3
+    request:
+      body:
+        connectionId: first-manual
+    dependencies: [Ws_Wait_First_Repeat_2_Event]
+
+  Raw_SendNotification_First_Repeat_3_ValidPin:
+    title: "Raw HTTP: SendNotificationManually | First confirmed | manual resend #3"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_First_Repeat_3_ValidPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Confirmed?.Single?.Id, 'Не удалось определить First confirmed tx для resend #3.') }}"
+          PinCode: "${env:PINCODE}"
+    dependencies: [Ws_Clear_First_Repeat_3]
+
+  Ws_Wait_First_Repeat_3_Event:
+    title: "WS: ждём success-событие после manual resend #3"
+    type: endpoint
+    use: ScenarioHelperController.webSocketWaitForMessage
+    saveAs: Ws_Wait_First_Repeat_3_Event
+    requireMatch: false
+    request:
+      body:
+        connectionId: first-manual
+        timeoutMs: "{{ wsWaitMs }}"
+        excludeHeartbeat: true
+    dependencies: [Raw_SendNotification_First_Repeat_3_ValidPin]
+
+  Assert_Check_03_MultipleResend:
+    title: "Проверка 03: многократная ручная переотправка callback по одной transaction"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_03_MultipleResend
+    requireMatch: false
+    request:
+      body:
+        # Комментарий: как внешний backend-факт используем success-событие в активной WS-сессии на каждый manual resend.
+        Matched: "{{ Raw_SendNotification_First_Repeat_1_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_1_ValidPin?.ApiStatus === 'Success' && Ws_Wait_First_Repeat_1_Event?.Matched === true && Raw_SendNotification_First_Repeat_2_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_2_ValidPin?.ApiStatus === 'Success' && Ws_Wait_First_Repeat_2_Event?.Matched === true && Raw_SendNotification_First_Repeat_3_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_3_ValidPin?.ApiStatus === 'Success' && Ws_Wait_First_Repeat_3_Event?.Matched === true }}"
+        Expected: "Каждый из 3 ручных resend возвращает HTTP 200/ApiStatus=Success и даёт отдельное не-heartbeat WS-событие."
+        Actual: "{{ 'r1=' + Raw_SendNotification_First_Repeat_1_ValidPin?.ApiStatus + '/ws=' + Ws_Wait_First_Repeat_1_Event?.Matched + '; r2=' + Raw_SendNotification_First_Repeat_2_ValidPin?.ApiStatus + '/ws=' + Ws_Wait_First_Repeat_2_Event?.Matched + '; r3=' + Raw_SendNotification_First_Repeat_3_ValidPin?.ApiStatus + '/ws=' + Ws_Wait_First_Repeat_3_Event?.Matched }}"
+        FailureReason: "{{ Raw_SendNotification_First_Repeat_1_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_1_ValidPin?.ApiStatus === 'Success' && Ws_Wait_First_Repeat_1_Event?.Matched === true && Raw_SendNotification_First_Repeat_2_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_2_ValidPin?.ApiStatus === 'Success' && Ws_Wait_First_Repeat_2_Event?.Matched === true && Raw_SendNotification_First_Repeat_3_ValidPin?.HttpStatus === 200 && Raw_SendNotification_First_Repeat_3_ValidPin?.ApiStatus === 'Success' && Ws_Wait_First_Repeat_3_Event?.Matched === true ? null : 'API/WebSocket: не подтверждено, что каждый повторный manual resend инициирует отдельную отправку/уведомление.' }}"
+        Repeat1Response: "{{ Raw_SendNotification_First_Repeat_1_ValidPin || null }}"
+        Repeat1Event: "{{ Ws_Wait_First_Repeat_1_Event || null }}"
+        Repeat2Response: "{{ Raw_SendNotification_First_Repeat_2_ValidPin || null }}"
+        Repeat2Event: "{{ Ws_Wait_First_Repeat_2_Event || null }}"
+        Repeat3Response: "{{ Raw_SendNotification_First_Repeat_3_ValidPin || null }}"
+        Repeat3Event: "{{ Ws_Wait_First_Repeat_3_Event || null }}"
+    dependencies:
+      - Ws_Wait_First_Repeat_1_Event
+      - Ws_Wait_First_Repeat_2_Event
+      - Ws_Wait_First_Repeat_3_Event
+
+  Ws_Close_First_ManualResend:
+    title: "WS: закрываем сессию manual resend"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClose
+    saveAs: Ws_Close_First_ManualResend
+    request:
+      body:
+        connectionId: first-manual
+    dependencies: [Assert_Check_03_MultipleResend]
+
+  Raw_SendNotification_NoPin:
+    title: "Raw HTTP: SendNotificationManually | без PinCode"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_NoPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[1]?.Id, 'Не удалось определить First pending tx для no-pin кейса.') }}"
+    dependencies: [Combo_ResolveRuntimeContext]
+
+  Db_Check_NoPin_NoSideEffect:
+    title: "DB: проверяем, что no-pin вызов не отправил callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_NoPin_NoSideEffect
+    expect:
+      matched: true
+      matchedErrorMessage: "Не удалось перечитать First pending tx после no-pin вызова."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[1]?.Id, 'Не удалось определить First pending tx для no-pin post-check.') }}"
+        single: true
+        retryAttempts: 3
+        retryDelayMs: 2000
+    dependencies: [Raw_SendNotification_NoPin]
+
+  Assert_Check_04_NoPin_Error:
+    title: "Проверка 04: без PinCode endpoint не выполняет отправку callback и возвращает ошибку"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_04_NoPin_Error
+    requireMatch: false
+    request:
+      body:
+        Matched: "{{ Raw_SendNotification_NoPin?.HttpStatus === 400 && Number(Raw_SendNotification_NoPin?.ApiStatus) === 400 && typeof Raw_SendNotification_NoPin?.ApiPayload?.title === 'string' && String(Raw_SendNotification_NoPin?.ApiPayload?.title).toLowerCase().indexOf('validation errors') !== -1 && Array.isArray(Raw_SendNotification_NoPin?.ApiPayload?.errors?.PinCode) && String(Raw_SendNotification_NoPin?.ApiPayload?.errors?.PinCode?.[0] || '').indexOf('PinCode') !== -1 && Number(Db_Check_NoPin_NoSideEffect?.Single?.CallbackConfirmationStatus) === 0 }}"
+        Expected: "HTTP 400 validation error по PinCode, callback не отправлен."
+        Actual: "{{ 'HTTP=' + Raw_SendNotification_NoPin?.HttpStatus + '; ApiStatus=' + Raw_SendNotification_NoPin?.ApiStatus + '; PinCodeError=' + (Raw_SendNotification_NoPin?.ApiPayload?.errors?.PinCode?.[0] || '') + '; CallbackConfirmationStatus=' + Db_Check_NoPin_NoSideEffect?.Single?.CallbackConfirmationStatus }}"
+        FailureReason: "{{ Raw_SendNotification_NoPin?.HttpStatus === 400 && Number(Raw_SendNotification_NoPin?.ApiStatus) === 400 && Array.isArray(Raw_SendNotification_NoPin?.ApiPayload?.errors?.PinCode) && Number(Db_Check_NoPin_NoSideEffect?.Single?.CallbackConfirmationStatus) === 0 ? null : 'API/Backend: no-pin case не вернул ожидаемую validation error или изменил состояние callback.' }}"
+        Response: "{{ Raw_SendNotification_NoPin || null }}"
+        DbState: "{{ Db_Check_NoPin_NoSideEffect?.Single || null }}"
+    dependencies: [Db_Check_NoPin_NoSideEffect]
+
+  Raw_SendNotification_EmptyPin:
+    title: "Raw HTTP: SendNotificationManually | пустой PinCode"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_EmptyPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[2]?.Id, 'Не удалось определить First pending tx для empty-pin кейса.') }}"
+          PinCode: ""
+    dependencies: [Combo_ResolveRuntimeContext]
+
+  Db_Check_EmptyPin_NoSideEffect:
+    title: "DB: проверяем, что empty-pin вызов не отправил callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_EmptyPin_NoSideEffect
+    expect:
+      matched: true
+      matchedErrorMessage: "Не удалось перечитать First pending tx после empty-pin вызова."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[2]?.Id, 'Не удалось определить First pending tx для empty-pin post-check.') }}"
+        single: true
+        retryAttempts: 3
+        retryDelayMs: 2000
+    dependencies: [Raw_SendNotification_EmptyPin]
+
+  Assert_Check_05_EmptyPin_Error:
+    title: "Проверка 05: с пустым PinCode endpoint не выполняет отправку callback и возвращает ошибку"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_05_EmptyPin_Error
+    requireMatch: false
+    request:
+      body:
+        # Комментарий: live pin-validator для пустого pin возвращает logical error WrongPinCodeError при HTTP 200.
+        Matched: "{{ Raw_SendNotification_EmptyPin?.HttpStatus === 200 && Raw_SendNotification_EmptyPin?.ApiStatus === 'Error' && Raw_SendNotification_EmptyPin?.ApiErrorCode === 'WrongPinCodeError' && Raw_SendNotification_EmptyPin?.ApiError?.Code === 'WrongPinCodeError' && String(Raw_SendNotification_EmptyPin?.ApiErrorMessage || '').indexOf('WrongPinCodeError') !== -1 && Number(Db_Check_EmptyPin_NoSideEffect?.Single?.CallbackConfirmationStatus) === 0 }}"
+        Expected: "HTTP 200 logical error WrongPinCodeError, callback не отправлен."
+        Actual: "{{ 'HTTP=' + Raw_SendNotification_EmptyPin?.HttpStatus + '; ApiStatus=' + Raw_SendNotification_EmptyPin?.ApiStatus + '; ApiErrorCode=' + Raw_SendNotification_EmptyPin?.ApiErrorCode + '; CallbackConfirmationStatus=' + Db_Check_EmptyPin_NoSideEffect?.Single?.CallbackConfirmationStatus }}"
+        FailureReason: "{{ Raw_SendNotification_EmptyPin?.HttpStatus === 200 && Raw_SendNotification_EmptyPin?.ApiStatus === 'Error' && Raw_SendNotification_EmptyPin?.ApiErrorCode === 'WrongPinCodeError' && Number(Db_Check_EmptyPin_NoSideEffect?.Single?.CallbackConfirmationStatus) === 0 ? null : 'API/Backend: empty-pin case не вернул ожидаемый WrongPinCodeError или изменил состояние callback.' }}"
+        Response: "{{ Raw_SendNotification_EmptyPin || null }}"
+        DbState: "{{ Db_Check_EmptyPin_NoSideEffect?.Single || null }}"
+    dependencies: [Db_Check_EmptyPin_NoSideEffect]
+
+  Raw_SendNotification_WrongPin:
+    title: "Raw HTTP: SendNotificationManually | некорректный PinCode"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_WrongPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[3]?.Id, 'Не удалось определить First pending tx для wrong-pin кейса.') }}"
+          PinCode: "0000"
+    dependencies: [Combo_ResolveRuntimeContext]
+
+  Db_Check_WrongPin_NoSideEffect:
+    title: "DB: проверяем, что wrong-pin вызов не отправил callback"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_Check_WrongPin_NoSideEffect
+    expect:
+      matched: true
+      matchedErrorMessage: "Не удалось перечитать First pending tx после wrong-pin вызова."
+    request:
+      body:
+        sql: "SELECT Id, CallbackConfirmationStatus, Modified FROM transactions WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ ensure(Db_SelectTx_First_Pending_List?.Rows?.[3]?.Id, 'Не удалось определить First pending tx для wrong-pin post-check.') }}"
+        single: true
+        retryAttempts: 3
+        retryDelayMs: 2000
+    dependencies: [Raw_SendNotification_WrongPin]
+
+  Assert_Check_06_WrongPin_Error:
+    title: "Проверка 06: с некорректным PinCode endpoint не выполняет отправку callback и возвращает ошибку"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_06_WrongPin_Error
+    requireMatch: false
+    request:
+      body:
+        Matched: "{{ Raw_SendNotification_WrongPin?.HttpStatus === 200 && Raw_SendNotification_WrongPin?.ApiStatus === 'Error' && Raw_SendNotification_WrongPin?.ApiErrorCode === 'WrongPinCodeError' && Raw_SendNotification_WrongPin?.ApiError?.Code === 'WrongPinCodeError' && String(Raw_SendNotification_WrongPin?.ApiErrorMessage || '').indexOf('WrongPinCodeError') !== -1 && Number(Db_Check_WrongPin_NoSideEffect?.Single?.CallbackConfirmationStatus) === 0 }}"
+        Expected: "HTTP 200 logical error WrongPinCodeError, callback не отправлен."
+        Actual: "{{ 'HTTP=' + Raw_SendNotification_WrongPin?.HttpStatus + '; ApiStatus=' + Raw_SendNotification_WrongPin?.ApiStatus + '; ApiErrorCode=' + Raw_SendNotification_WrongPin?.ApiErrorCode + '; CallbackConfirmationStatus=' + Db_Check_WrongPin_NoSideEffect?.Single?.CallbackConfirmationStatus }}"
+        FailureReason: "{{ Raw_SendNotification_WrongPin?.HttpStatus === 200 && Raw_SendNotification_WrongPin?.ApiStatus === 'Error' && Raw_SendNotification_WrongPin?.ApiErrorCode === 'WrongPinCodeError' && Number(Db_Check_WrongPin_NoSideEffect?.Single?.CallbackConfirmationStatus) === 0 ? null : 'API/Backend: wrong-pin case не вернул ожидаемый WrongPinCodeError или изменил состояние callback.' }}"
+        Response: "{{ Raw_SendNotification_WrongPin || null }}"
+        DbState: "{{ Db_Check_WrongPin_NoSideEffect?.Single || null }}"
+    dependencies: [Db_Check_WrongPin_NoSideEffect]
+
+  Assert_Check_07_ErrorCodeAndText:
+    title: "Проверка 07: корректность кода ответа и текста ошибки для отсутствующего/невалидного PinCode"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_07_ErrorCodeAndText
+    requireMatch: false
+    request:
+      body:
+        Matched: "{{ Assert_Check_04_NoPin_Error?.Matched === true && Assert_Check_05_EmptyPin_Error?.Matched === true && Assert_Check_06_WrongPin_Error?.Matched === true }}"
+        Expected: "NoPin, EmptyPin и WrongPin возвращают ожидаемые коды/тексты ошибок."
+        Actual: "{{ 'NoPin=' + Assert_Check_04_NoPin_Error?.Matched + '; EmptyPin=' + Assert_Check_05_EmptyPin_Error?.Matched + '; WrongPin=' + Assert_Check_06_WrongPin_Error?.Matched }}"
+        FailureReason: "{{ Assert_Check_04_NoPin_Error?.Matched === true && Assert_Check_05_EmptyPin_Error?.Matched === true && Assert_Check_06_WrongPin_Error?.Matched === true ? null : 'API/Backend: минимум один pin-error case не соответствует ожидаемому коду/тексту ошибки.' }}"
+        NoPin: "{{ Raw_SendNotification_NoPin || null }}"
+        EmptyPin: "{{ Raw_SendNotification_EmptyPin || null }}"
+        WrongPin: "{{ Raw_SendNotification_WrongPin || null }}"
+    dependencies:
+      - Assert_Check_04_NoPin_Error
+      - Assert_Check_05_EmptyPin_Error
+      - Assert_Check_06_WrongPin_Error
+
+  Ws_Connect_NoPin:
+    title: "WS: открываем сессию для negative-check по отсутствующему PinCode"
+    type: endpoint
+    use: ScenarioHelperController.webSocketConnect
+    saveAs: Ws_Connect_NoPin
+    request:
+      body:
+        connectionId: no-pin-check
+        url: "{{ Combo_ResolveRuntimeContext?.WsConnectUrl }}"
+        ignoreTlsErrors: true
+        timeoutMs: 10000
+    dependencies: [Combo_ResolveRuntimeContext]
+
+  Ws_Clear_NoPin:
+    title: "WS: очищаем буфер перед no-pin negative-check"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClearBuffer
+    saveAs: Ws_Clear_NoPin
+    request:
+      body:
+        connectionId: no-pin-check
+    dependencies: [Ws_Connect_NoPin]
+
+  Raw_SendNotification_NoPin_ForWs:
+    title: "Raw HTTP: SendNotificationManually | без PinCode | WS-negative"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_NoPin_ForWs
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_First_Confirmed?.Single?.Id, 'Не удалось определить First confirmed tx для WS no-pin case.') }}"
+    dependencies: [Ws_Clear_NoPin]
+
+  Ws_Assert_NoSuccess_NoPin:
+    title: "WS: проверяем отсутствие success-уведомления при no-pin ошибке"
+    type: endpoint
+    use: ScenarioHelperController.webSocketAssertNoMessage
+    saveAs: Ws_Assert_NoSuccess_NoPin
+    request:
+      body:
+        connectionId: no-pin-check
+        timeoutMs: "{{ wsNegativeWaitMs }}"
+        excludeHeartbeat: true
+    dependencies: [Raw_SendNotification_NoPin_ForWs]
+
+  Ws_Close_NoPin:
+    title: "WS: закрываем сессию no-pin negative-check"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClose
+    saveAs: Ws_Close_NoPin
+    request:
+      body:
+        connectionId: no-pin-check
+    dependencies: [Ws_Assert_NoSuccess_NoPin]
+
+  Ws_Connect_Mass_NoResponse:
+    title: "WS: открываем сессию для кейса с callback mock без ответа"
+    type: endpoint
+    use: ScenarioHelperController.webSocketConnect
+    saveAs: Ws_Connect_Mass_NoResponse
+    request:
+      body:
+        connectionId: mass-no-response
+        url: "{{ Combo_ResolveRuntimeContext?.WsConnectUrl }}"
+        ignoreTlsErrors: true
+        timeoutMs: 10000
+    dependencies: [Combo_ResolveRuntimeContext]
+
+  Ws_Clear_Mass_NoResponse:
+    title: "WS: очищаем буфер перед manual resend в Mass mock без ответа"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClearBuffer
+    saveAs: Ws_Clear_Mass_NoResponse
+    request:
+      body:
+        connectionId: mass-no-response
+    dependencies: [Ws_Connect_Mass_NoResponse]
+
+  Raw_SendNotification_Mass_Confirmed_ValidPin:
+    title: "Raw HTTP: SendNotificationManually | Mass confirmed | корректный PinCode"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: Raw_SendNotification_Mass_Confirmed_ValidPin
+    continueOnError: true
+    request:
+      body:
+        baseUrl: "${env:AUTH_SERVER}"
+        endpoint: /Transaction/SendNotificationManually
+        method: POST
+        ignoreTlsErrors: true
+        failOnHttpError: false
+        suppressStatusError: true
+        body:
+          Token: "{{sessionToken}}"
+          Ids:
+            - "{{ ensure(Db_SelectTx_Mass_Confirmed?.Single?.Id, 'Не удалось определить Mass confirmed tx для callback-error кейса.') }}"
+          PinCode: "${env:PINCODE}"
+    dependencies: [Ws_Clear_Mass_NoResponse]
+
+  Ws_Assert_NoSuccess_Mass_NoResponse:
+    title: "WS: проверяем отсутствие success-уведомления при callback-error/no-response"
+    type: endpoint
+    use: ScenarioHelperController.webSocketAssertNoMessage
+    saveAs: Ws_Assert_NoSuccess_Mass_NoResponse
+    request:
+      body:
+        connectionId: mass-no-response
+        timeoutMs: "{{ wsNegativeWaitMs }}"
+        excludeHeartbeat: true
+    dependencies: [Raw_SendNotification_Mass_Confirmed_ValidPin]
+
+  Ws_Close_Mass_NoResponse:
+    title: "WS: закрываем сессию Mass no-response"
+    type: endpoint
+    use: ScenarioHelperController.webSocketClose
+    saveAs: Ws_Close_Mass_NoResponse
+    request:
+      body:
+        connectionId: mass-no-response
+    dependencies: [Ws_Assert_NoSuccess_Mass_NoResponse]
+
+  Assert_Check_10_NoSuccessWsOnErrors:
+    title: "Проверка 10: при callback-error или pin-error success-уведомление по WS не приходит"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_10_NoSuccessWsOnErrors
+    requireMatch: false
+    request:
+      body:
+        Matched: "{{ Ws_Assert_NoSuccess_NoPin?.Matched === true && Ws_Assert_NoSuccess_Mass_NoResponse?.Matched === true }}"
+        Expected: "При pin-error и callback-error/no-response success-уведомление по WS не приходит."
+        Actual: "{{ 'NoPinNoSuccess=' + Ws_Assert_NoSuccess_NoPin?.Matched + '; MassNoResponseNoSuccess=' + Ws_Assert_NoSuccess_Mass_NoResponse?.Matched }}"
+        FailureReason: "{{ Ws_Assert_NoSuccess_NoPin?.Matched === true && Ws_Assert_NoSuccess_Mass_NoResponse?.Matched === true ? null : 'API/WebSocket: success-уведомление пришло в negative-case, где его быть не должно.' }}"
+        NoPinWsCheck: "{{ Ws_Assert_NoSuccess_NoPin || null }}"
+        MassNoResponseWsCheck: "{{ Ws_Assert_NoSuccess_Mass_NoResponse || null }}"
+    dependencies:
+      - Ws_Assert_NoSuccess_NoPin
+      - Ws_Assert_NoSuccess_Mass_NoResponse
+
+  Assert_Check_11_AutoVsManual_NotAutomated:
+    title: "Проверка 11: WS-уведомление отправляется только для ручной переотправки callback, а не для автоматической"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Assert_Check_11_AutoVsManual_NotAutomated
+    requireMatch: false
+    request:
+      body:
+        # Комментарий: в текущем live-наборе нет безопасного детерминированного auto-callback trigger без изменения бизнес-состояния.
+        Matched: false
+        Expected: "Manual-resend WS event не должен приходить на автоматическую callback-отправку."
+        Actual: "Проверка не выполнена: автоматический callback-trigger не запускался."
+        FailureReason: "Coverage gap сценария: нет безопасного детерминированного способа инициировать automatic callback в live-сценарии."
+        Reason: "Не автоматизировано: отсутствует безопасный и детерминированный способ инициировать автоматическую отправку callback в рамках этого combo-сценария без изменения бизнес-состояния live-стенда."
+
+  Acceptance_Summary:
+    title: "Сводка acceptance-проверок SendNotificationManually"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Acceptance_Summary
+    expect:
+      matched: true
+      matchedErrorMessage: "Одна или несколько реализованных acceptance-проверок SendNotificationManually не выполняются на текущем live backend."
+    request:
+      body:
+        # Комментарий: итоговый verdict строим по реализованным проверкам 01-10; check 11 выводим отдельно как coverage gap.
+        ImplementedChecksPassed: "{{ [Assert_Check_01_FirstPending_ValidPin?.Matched, Assert_Check_02_FirstAlreadySent_ValidPin?.Matched, Assert_Check_03_MultipleResend?.Matched, Assert_Check_04_NoPin_Error?.Matched, Assert_Check_05_EmptyPin_Error?.Matched, Assert_Check_06_WrongPin_Error?.Matched, Assert_Check_07_ErrorCodeAndText?.Matched, Assert_Check_08_SuccessWsNotification?.Matched, Assert_Check_09_WsEventShape?.Matched, Assert_Check_10_NoSuccessWsOnErrors?.Matched].every(function(item){ return item === true; }) }}"
+        CoverageComplete: "{{ Assert_Check_11_AutoVsManual_NotAutomated?.Matched === true }}"
+        Matched: "{{ [Assert_Check_01_FirstPending_ValidPin?.Matched, Assert_Check_02_FirstAlreadySent_ValidPin?.Matched, Assert_Check_03_MultipleResend?.Matched, Assert_Check_04_NoPin_Error?.Matched, Assert_Check_05_EmptyPin_Error?.Matched, Assert_Check_06_WrongPin_Error?.Matched, Assert_Check_07_ErrorCodeAndText?.Matched, Assert_Check_08_SuccessWsNotification?.Matched, Assert_Check_09_WsEventShape?.Matched, Assert_Check_10_NoSuccessWsOnErrors?.Matched].every(function(item){ return item === true; }) }}"
+        Verdict: "{{ [Assert_Check_01_FirstPending_ValidPin?.Matched, Assert_Check_02_FirstAlreadySent_ValidPin?.Matched, Assert_Check_03_MultipleResend?.Matched, Assert_Check_04_NoPin_Error?.Matched, Assert_Check_05_EmptyPin_Error?.Matched, Assert_Check_06_WrongPin_Error?.Matched, Assert_Check_07_ErrorCodeAndText?.Matched, Assert_Check_08_SuccessWsNotification?.Matched, Assert_Check_09_WsEventShape?.Matched, Assert_Check_10_NoSuccessWsOnErrors?.Matched].every(function(item){ return item === true; }) ? 'PASS' : 'FAIL' }}"
+        FailedChecks: "{{ (function(){ var checks = { Check01_FirstPending_ValidPin: Assert_Check_01_FirstPending_ValidPin, Check02_FirstAlreadySent_ValidPin: Assert_Check_02_FirstAlreadySent_ValidPin, Check03_MultipleResend: Assert_Check_03_MultipleResend, Check04_NoPin_Error: Assert_Check_04_NoPin_Error, Check05_EmptyPin_Error: Assert_Check_05_EmptyPin_Error, Check06_WrongPin_Error: Assert_Check_06_WrongPin_Error, Check07_ErrorCodeAndText: Assert_Check_07_ErrorCodeAndText, Check08_SuccessWsNotification: Assert_Check_08_SuccessWsNotification, Check09_WsEventShape: Assert_Check_09_WsEventShape, Check10_NoSuccessWsOnErrors: Assert_Check_10_NoSuccessWsOnErrors }; return Object.keys(checks).filter(function(name){ return checks[name]?.Matched !== true; }).map(function(name){ return { Check: name, Reason: checks[name]?.FailureReason || 'Matched=false' }; }); })() }}"
+        CoverageGap: "{{ Assert_Check_11_AutoVsManual_NotAutomated || null }}"
+        Checks:
+          Check01_FirstPending_ValidPin: "{{ Assert_Check_01_FirstPending_ValidPin || null }}"
+          Check02_FirstAlreadySent_ValidPin: "{{ Assert_Check_02_FirstAlreadySent_ValidPin || null }}"
+          Check03_MultipleResend: "{{ Assert_Check_03_MultipleResend || null }}"
+          Check04_NoPin_Error: "{{ Assert_Check_04_NoPin_Error || null }}"
+          Check05_EmptyPin_Error: "{{ Assert_Check_05_EmptyPin_Error || null }}"
+          Check06_WrongPin_Error: "{{ Assert_Check_06_WrongPin_Error || null }}"
+          Check07_ErrorCodeAndText: "{{ Assert_Check_07_ErrorCodeAndText || null }}"
+          Check08_SuccessWsNotification: "{{ Assert_Check_08_SuccessWsNotification || null }}"
+          Check09_WsEventShape: "{{ Assert_Check_09_WsEventShape || null }}"
+          Check10_NoSuccessWsOnErrors: "{{ Assert_Check_10_NoSuccessWsOnErrors || null }}"
+          Check11_AutoVsManual_CoverageGap: "{{ Assert_Check_11_AutoVsManual_NotAutomated || null }}"
+        RuntimeContext: "{{ Combo_ResolveRuntimeContext || null }}"
+    dependencies:
+      - Assert_Check_01_FirstPending_ValidPin
+      - Assert_Check_02_FirstAlreadySent_ValidPin
+      - Assert_Check_03_MultipleResend
+      - Assert_Check_04_NoPin_Error
+      - Assert_Check_05_EmptyPin_Error
+      - Assert_Check_06_WrongPin_Error
+      - Assert_Check_07_ErrorCodeAndText
+      - Assert_Check_08_SuccessWsNotification
+      - Assert_Check_09_WsEventShape
+      - Assert_Check_10_NoSuccessWsOnErrors
+      - Assert_Check_11_AutoVsManual_NotAutomated
+
+execution_order:
+  - Admin_GetSelf
+  - Settings_GetServerSettings
+  - Db_SelectCurrentUser
+  - Db_SelectMerchant_First
+  - Db_SelectMerchant_Mass
+  - Db_SelectTx_First_Pending_List
+  - Db_SelectTx_First_Confirmed
+  - Db_SelectTx_Mass_Confirmed
+  - Combo_ResolveRuntimeContext
+  - Raw_SendNotification_First_Pending_ValidPin
+  - Db_Check_First_Pending_AfterValidPin
+  - Assert_Check_01_FirstPending_ValidPin
+  - Ws_Connect_First_ManualResend
+  - Ws_Clear_First_Repeat_1
+  - Raw_SendNotification_First_Repeat_1_ValidPin
+  - Ws_Wait_First_Repeat_1_Event
+  - Db_Check_First_Confirmed_AfterRepeat1
+  - Assert_Check_02_FirstAlreadySent_ValidPin
+  - Assert_Check_08_SuccessWsNotification
+  - Assert_Check_09_WsEventShape
+  - Ws_Clear_First_Repeat_2
+  - Raw_SendNotification_First_Repeat_2_ValidPin
+  - Ws_Wait_First_Repeat_2_Event
+  - Ws_Clear_First_Repeat_3
+  - Raw_SendNotification_First_Repeat_3_ValidPin
+  - Ws_Wait_First_Repeat_3_Event
+  - Assert_Check_03_MultipleResend
+  - Ws_Close_First_ManualResend
+  - Raw_SendNotification_NoPin
+  - Db_Check_NoPin_NoSideEffect
+  - Assert_Check_04_NoPin_Error
+  - Raw_SendNotification_EmptyPin
+  - Db_Check_EmptyPin_NoSideEffect
+  - Assert_Check_05_EmptyPin_Error
+  - Raw_SendNotification_WrongPin
+  - Db_Check_WrongPin_NoSideEffect
+  - Assert_Check_06_WrongPin_Error
+  - Assert_Check_07_ErrorCodeAndText
+  - Ws_Connect_NoPin
+  - Ws_Clear_NoPin
+  - Raw_SendNotification_NoPin_ForWs
+  - Ws_Assert_NoSuccess_NoPin
+  - Ws_Close_NoPin
+  - Ws_Connect_Mass_NoResponse
+  - Ws_Clear_Mass_NoResponse
+  - Raw_SendNotification_Mass_Confirmed_ValidPin
+  - Ws_Assert_NoSuccess_Mass_NoResponse
+  - Ws_Close_Mass_NoResponse
+  - Assert_Check_10_NoSuccessWsOnErrors
+  - Assert_Check_11_AutoVsManual_NotAutomated
+  - Acceptance_Summary

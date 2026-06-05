@@ -1,0 +1,78 @@
+﻿scenario: Public API Exchanger Read
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  PublicExchanger_List:
+    title: PublicApi Exchanger.List
+    type: endpoint
+    use: PublicExchangerController.list
+    saveAs: PublicExchanger_List
+    request:
+      body:
+        Page: 1
+        Count: 10
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicExchanger_ValidateList:
+    title: Проверяем ответ Exchanger.List
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicExchanger_ValidateList
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicExchanger_List?.Status }}"
+        Matched: "{{ PublicExchanger_List?.Status === 'Success' && PublicExchanger_List?.ErrorCode === null && PublicExchanger_List?.ErrorMessage === null && PublicExchanger_List?.Error === null && Array.isArray(PublicExchanger_List?.Steps) && typeof PublicExchanger_List?.Total === 'number' }}"
+    dependencies: [PublicExchanger_List]
+
+  PublicExchanger_FeeAndTerms:
+    title: PublicApi Exchanger.FeeAndTerms
+    type: endpoint
+    use: PublicExchangerController.feeAndTerms
+    saveAs: PublicExchanger_FeeAndTerms
+    request:
+      body:
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicExchanger_ValidateList]
+
+  PublicExchanger_ValidateFeeAndTerms:
+    title: Проверяем ответ Exchanger.FeeAndTerms
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicExchanger_ValidateFeeAndTerms
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicExchanger_FeeAndTerms?.Status }}"
+        Matched: "{{ PublicExchanger_FeeAndTerms?.Status === 'Success' && PublicExchanger_FeeAndTerms?.ErrorCode === null && PublicExchanger_FeeAndTerms?.ErrorMessage === null && PublicExchanger_FeeAndTerms?.Error === null }}"
+    dependencies: [PublicExchanger_FeeAndTerms]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - PublicExchanger_List
+  - PublicExchanger_ValidateList
+  - PublicExchanger_FeeAndTerms
+  - PublicExchanger_ValidateFeeAndTerms
+

@@ -1,0 +1,55 @@
+﻿scenario: Public API PaymentPage Read
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicPaymentProject:
+    title: "DB: выбираем активный PaymentProject с ApiKey"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicPaymentProject
+    request:
+      body:
+        # ProjectInfo ищет PaymentProject по ApiKey, поэтому нужен ApiKey проекта.
+        sql: |
+          SELECT p.Id, p.MerchantId, p.ApiKey, p.IsActive
+          FROM wallet.paymentprojects AS p
+          JOIN wallet.merchants AS m ON m.Id = p.MerchantId
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND p.ApiKey IS NOT NULL
+            AND p.ApiKey <> ''
+            AND p.ApiKey = '${env:PUBLIC_API_PAYMENT_PROJECT_API_KEY}'
+            AND p.IsActive = 1
+          ORDER BY p.Id ASC
+        single: true
+        limit: 1
+
+  PublicPaymentPage_ProjectInfo:
+    title: PublicApi PaymentPageApi.ProjectInfo
+    type: endpoint
+    use: PublicPaymentPageApiController.projectInfo
+    saveAs: PublicPaymentPage_ProjectInfo
+    request:
+      body:
+        ApiKey: "{{ Db_SelectPublicPaymentProject?.Single?.ApiKey }}"
+    dependencies: [Db_SelectPublicPaymentProject]
+
+  PublicPaymentPage_ValidateProjectInfo:
+    title: Проверяем ответ PaymentPageApi.ProjectInfo
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicPaymentPage_ValidateProjectInfo
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicPaymentPage_ProjectInfo?.Status }}"
+        Matched: "{{ PublicPaymentPage_ProjectInfo?.Status === 'Success' && PublicPaymentPage_ProjectInfo?.ErrorCode === null && PublicPaymentPage_ProjectInfo?.ErrorMessage === null && PublicPaymentPage_ProjectInfo?.Error === null && !!PublicPaymentPage_ProjectInfo?.Data }}"
+    dependencies: [PublicPaymentPage_ProjectInfo]
+
+execution_order:
+  - Db_SelectPublicPaymentProject
+  - PublicPaymentPage_ProjectInfo
+  - PublicPaymentPage_ValidateProjectInfo
+

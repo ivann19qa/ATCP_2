@@ -1,0 +1,81 @@
+﻿scenario: Public API Merchant Write E2E
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  PublicApi_ValidateMerchantWriteInputs:
+    title: Проверяем вводные Merchant write
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_ValidateMerchantWriteInputs
+    expect:
+      matched: true
+      matchedErrorMessage: "Для /Merchant/SetFavoriteMerchant нужен PUBLIC_API_E2E_ENABLED=true и активный merchant в БД."
+    request:
+      body:
+        E2EEnabled: "${env:PUBLIC_API_E2E_ENABLED}"
+        MerchantId: "{{ Db_SelectPublicMerchant?.Single?.Id }}"
+        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && Number(Db_SelectPublicMerchant?.Single?.Id) > 0 }}"
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicMerchant_SetFavoriteMerchant_On:
+    title: PublicApi Merchant.SetFavoriteMerchant IsFavorite=true
+    type: endpoint
+    use: PublicMerchantController.setFavoriteMerchant
+    saveAs: PublicMerchant_SetFavoriteMerchant_On
+    request:
+      body:
+        MerchantId: "{{ Number(Db_SelectPublicMerchant?.Single?.Id) }}"
+        IsFavorite: true
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicApi_ValidateMerchantWriteInputs]
+
+  PublicMerchant_SetFavoriteMerchant_Off:
+    title: PublicApi Merchant.SetFavoriteMerchant IsFavorite=false
+    type: endpoint
+    use: PublicMerchantController.setFavoriteMerchant
+    saveAs: PublicMerchant_SetFavoriteMerchant_Off
+    request:
+      body:
+        MerchantId: "{{ Number(Db_SelectPublicMerchant?.Single?.Id) }}"
+        IsFavorite: false
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicMerchant_SetFavoriteMerchant_On]
+
+  PublicMerchant_ValidateFavoriteRestore:
+    title: Проверяем SetFavoriteMerchant
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicMerchant_ValidateFavoriteRestore
+    expect:
+      matched: true
+    request:
+      body:
+        Matched: "{{ PublicMerchant_SetFavoriteMerchant_On?.Status === 'Success' && PublicMerchant_SetFavoriteMerchant_Off?.Status === 'Success' && PublicMerchant_SetFavoriteMerchant_On?.ErrorCode === null && PublicMerchant_SetFavoriteMerchant_Off?.ErrorCode === null }}"
+    dependencies: [PublicMerchant_SetFavoriteMerchant_Off]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - PublicApi_ValidateMerchantWriteInputs
+  - PublicMerchant_SetFavoriteMerchant_On
+  - PublicMerchant_SetFavoriteMerchant_Off
+  - PublicMerchant_ValidateFavoriteRestore
+

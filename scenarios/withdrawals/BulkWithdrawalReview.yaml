@@ -3,12 +3,16 @@ UserType: user1  # Запуск от user1
 
 variables:
   reviewRiskLevels: [0, 4, 1, 2, 3]
+  # Комментарий: минимум reviewable заявок нужен, чтобы отклонить SL1/SL2 даже если SL3 выявил API-дефект и не попал в reviews.
   reviewWithdrawalCount: 2
+  reviewExpectedRequestCount: null
   reviewTag: null
   reviewStartDate: null
   reviewFinishDate: null
   reviewOrderIds: null
   reviewRequestIds: null
+  reviewRequestIdCandidates: null
+  reviewNonReviewableRequestIds: null
   bulkReviewFilePath: "Precondition/3 adresses TRX - Test1First to Mass.xlsx"
   bulkReviewFilePathSl3: "Precondition/3 adresses TRX - Test1First to Mass _SL3.xlsx"
   bulkReviewWithdrawals:
@@ -43,6 +47,7 @@ variables:
       CryptoCurrency: "TRX"
       Amount: 111
       Comment: "SL3_111"
+  # Комментарий: SL3 остается в покрытии; если API не создаст review record, сценарий должен выявить дефект, а не обходить его.
   bulkReviewSafetyLevels: [1, 2, 3]
   bulkReviewFileId: null
   bulkReviewFileIdSl3: null
@@ -50,7 +55,13 @@ variables:
   bulkReviewBulkSets: null
   bulkReviewTxTargets: null
   bulkReviewTxTargetsEffective: null
+  bulkReviewPreparedForConfirm: null
   bulkReviewPrepareErrors: null
+  bulkReviewSourceMerchantName: null
+  bulkReviewSourceMerchantId: null
+  reviewApproverUserId: null
+  reviewApprovalWindowStart: "00:00"
+  reviewApprovalWindowEnd: "00:01"
   bulkReviewActiveStatuses: [1, 4, 5, 7, 8, 9, 3, 6, 10, 2]
   bulkReviewStatusRetryAttempts: 20
   bulkReviewStatusRetryDelayMs: 5000
@@ -67,6 +78,36 @@ steps:
         # Комментарий: формируем тег и диапазон дат для фильтра PaymentRequests.
         Meta: "{{ (function(){ var now = new Date(); var iso = now.toISOString(); reviewTag = reviewTag || ('ReviewWithdrawal_' + iso); reviewRunAt = iso; var date = iso.split('T')[0]; reviewStartDate = reviewStartDate || date; reviewFinishDate = reviewFinishDate || (date + 'T23:59:59.99999'); return { ReviewTag: reviewTag, ReviewRunAt: reviewRunAt, ReviewStartDate: reviewStartDate, ReviewFinishDate: reviewFinishDate }; })() }}"
 
+  BulkReview_GetActorSelf:
+    title: Получаем Id пользователя bulk-вывода
+    UserType: user2
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: BulkReview_GetActorSelf
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [Review_SetTag]
+
+  BulkReview_SelectCleanSourceMerchant:
+    title: Выбираем source merchant с низким AML-risk
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: BulkReview_SelectCleanSourceMerchant
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден доступный user2 merchant с чистым TRX-source для bulk review."
+    request:
+      body:
+        # Комментарий: выбираем merchant с доступным user2 TRX-адресом, подтвержденным низким AML-risk и достаточным балансом.
+        sql: "SELECT ranked.Id, ranked.Name, ranked.Address AS TopSourceAddress, ranked.Balance AS TopSourceBalance, ranked.RiskScore AS TopSourceRiskScore, ranked.HighRisk AS TopSourceHighRisk FROM (SELECT m.Id, m.Name, a.Address, a.Balance, a.RiskScore, a.HighRisk, ROW_NUMBER() OVER (PARTITION BY m.Id ORDER BY a.Balance DESC) AS rn FROM merchants m JOIN merchantmodelusermodel mu ON mu.AvailableMerchantsId = m.Id AND mu.UsersId = ? JOIN addresses a ON a.MerchantId = m.Id WHERE m.IsArchive = 0 AND m.IsProxy = 0 AND a.CurrencyId = 2 AND a.Balance >= 500 AND a.IsOnQuarantine = 0 AND a.isActivated = 1 AND a.RiskScore IS NOT NULL AND a.HighRisk IS NOT NULL) ranked WHERE ranked.rn = 1 AND ranked.RiskScore <= 20 AND ranked.HighRisk <= 10 ORDER BY ranked.Balance DESC LIMIT 1"
+        params:
+          - "{{ getByPath(BulkReview_GetActorSelf, 'Data.Id') }}"
+        match:
+          Id:
+            $ne: null
+    dependencies: [BulkReview_GetActorSelf]
+
   BulkReview_SetContext:
     title: Подготавливаем данные bulk-вывода (review)
     UserType: user2
@@ -76,8 +117,97 @@ steps:
     request:
       body:
         # Комментарий: формируем уникальные комментарии для поиска транзакций bulk-вывода.
-        BulkReviewContext: "{{ (function(){ var levels = bulkReviewSafetyLevels || []; if (!Array.isArray(levels) || levels.length === 0) levels = [1]; var uid = bulkReviewUidPrefix || (reviewTag ? (reviewTag + '_bulk') : ('BulkReview_' + Date.now())); bulkReviewUidPrefix = uid; var sets = []; var txTargets = []; for (var l = 0; l < levels.length; l += 1) { var level = levels[l]; var rows = (Number(level) === 3 ? (bulkReviewWithdrawalsSl3 || []) : (bulkReviewWithdrawals || [])); ensure(Array.isArray(rows) && rows.length > 0, 'Нет данных bulkReviewWithdrawals для SafetyLevel ' + level + '.'); var list = []; for (var i = 0; i < rows.length; i += 1) { var r = rows[i] || {}; var entry = { Merchant: r.Merchant, DestinationAddress: r.DestinationAddress, CryptoCurrency: r.CryptoCurrency || r.Currency || r.Symbol, Amount: r.Amount }; if (r.ExternalId !== undefined && r.ExternalId !== null && r.ExternalId !== '') entry.ExternalId = r.ExternalId; var tag = uid + '_' + level + '_' + (i + 1); var comment = r.Comment; if (comment === undefined || comment === null || comment === '') comment = tag; else comment = comment + ' | ' + tag; entry.Comment = comment; list.push(entry); txTargets.push({ Comment: comment, DestinationAddress: entry.DestinationAddress, CryptoCurrency: entry.CryptoCurrency, SafetyLevel: level }); } sets.push({ SafetyLevel: level, Withdrawals: list }); } ensure(sets.length > 0, 'Не удалось сформировать наборы bulk-вывода.'); bulkReviewBulkSets = sets; bulkReviewTxTargets = txTargets; return { UidPrefix: uid, Sets: sets, TxTargets: txTargets }; })() }}"
-    dependencies: [Review_SetTag]
+        BulkReviewContext: "{{ (function(){ var selected = BulkReview_SelectCleanSourceMerchant?.Single || (BulkReview_SelectCleanSourceMerchant?.Rows || [])[0] || {}; var sourceMerchant = bulkReviewSourceMerchantName || selected.Name || null; ensure(sourceMerchant, 'Не выбран source merchant для bulk review.'); bulkReviewSourceMerchantName = sourceMerchant; if (selected.Id !== undefined && selected.Id !== null) bulkReviewSourceMerchantId = Number(selected.Id); var levels = bulkReviewSafetyLevels || []; if (!Array.isArray(levels) || levels.length === 0) levels = [1]; reviewExpectedRequestCount = levels.length; var uid = bulkReviewUidPrefix || (reviewTag ? (reviewTag + '_bulk') : ('BulkReview_' + Date.now())); bulkReviewUidPrefix = uid; var sets = []; var txTargets = []; for (var l = 0; l < levels.length; l += 1) { var level = levels[l]; var rows = (Number(level) === 3 ? (bulkReviewWithdrawalsSl3 || []) : (bulkReviewWithdrawals || [])); ensure(Array.isArray(rows) && rows.length > 0, 'Нет данных bulkReviewWithdrawals для SafetyLevel ' + level + '.'); var list = []; for (var i = 0; i < rows.length; i += 1) { var r = rows[i] || {}; var entry = { Merchant: sourceMerchant, DestinationAddress: r.DestinationAddress, CryptoCurrency: r.CryptoCurrency || r.Currency || r.Symbol, Amount: r.Amount }; if (r.ExternalId !== undefined && r.ExternalId !== null && r.ExternalId !== '') entry.ExternalId = r.ExternalId; var tag = uid + '_' + level + '_' + (i + 1); var comment = r.Comment; if (comment === undefined || comment === null || comment === '') comment = tag; else comment = comment + ' | ' + tag; entry.Comment = comment; list.push(entry); txTargets.push({ Comment: comment, DestinationAddress: entry.DestinationAddress, CryptoCurrency: entry.CryptoCurrency, SafetyLevel: level }); } sets.push({ SafetyLevel: level, Withdrawals: list }); } ensure(sets.length > 0, 'Не удалось сформировать наборы bulk-вывода.'); bulkReviewBulkSets = sets; bulkReviewTxTargets = txTargets; return { SourceMerchant: sourceMerchant, SourceMerchantId: bulkReviewSourceMerchantId, UidPrefix: uid, Sets: sets, TxTargets: txTargets }; })() }}"
+    dependencies: [BulkReview_SelectCleanSourceMerchant]
+
+  BulkReview_SetSourceMerchant:
+    title: Фиксируем source merchant для review approval
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: BulkReview_SetSourceMerchant
+    request:
+      body:
+        # Комментарий: bulk review настраивает approver только для одного source merchant, который указан во всех строках.
+        SourceMerchant: "{{ (function(){ var sets = bulkReviewBulkSets || []; var map = {}; for (var i = 0; i < sets.length; i += 1) { var rows = sets[i]?.Withdrawals || []; for (var j = 0; j < rows.length; j += 1) { var name = rows[j]?.Merchant; ensure(name, 'В строке bulk-вывода не указан Merchant.'); map[String(name)] = true; } } var names = Object.keys(map); ensure(names.length === 1, 'Bulk review поддерживает один source merchant за прогон. Найдено: ' + names.join(', ')); bulkReviewSourceMerchantName = names[0]; return { Name: bulkReviewSourceMerchantName }; })() }}"
+    dependencies: [BulkReview_SetContext]
+
+  BulkReview_SelectSourceMerchant:
+    title: Находим source merchant для review approval
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.paginatedList
+    saveAs: BulkReview_SelectSourceMerchant
+    requireMatch: true
+    request:
+      body:
+        controller: "MerchantController"
+        method: "get"
+        listPath: "Merchants"
+        baseBody:
+          Token: "{{sessionToken}}"
+          IsArchive: false
+          Search: "{{ bulkReviewSourceMerchantName }}"
+          Page: 1
+          Count: 50
+        match:
+          Name: "{{ bulkReviewSourceMerchantName }}"
+          IsArchive: false
+          IsProxy: false
+        startPage: 1
+        pageSize: 50
+        maxPages: 5
+        stopWhenFound: true
+    dependencies: [BulkReview_SetSourceMerchant]
+
+  BulkReview_SourceMerchantContext:
+    title: Фиксируем Id source merchant
+    UserType: user2
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: BulkReview_SourceMerchantContext
+    request:
+      body:
+        # Комментарий: Id нужен root-шагам, которые временно включают wallet approval и approver level.
+        SourceMerchant: "{{ (function(){ var item = BulkReview_SelectSourceMerchant?.MatchedItem || null; ensure(item?.Id, 'Не найден Id source merchant для review approval.'); bulkReviewSourceMerchantId = Number(item.Id); return { Id: bulkReviewSourceMerchantId, Name: item.Name }; })() }}"
+    dependencies: [BulkReview_SelectSourceMerchant]
+
+  Admin_GetSelf_ReviewApprover:
+    title: Получаем Id approver user1
+    type: endpoint
+    use: AdminController.getSelf
+    saveAs: Admin_GetSelf_ReviewApprover
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [BulkReview_SourceMerchantContext]
+
+  Review_GetSourceMerchant_BeforeSettings:
+    title: Читаем source merchant до review settings
+    UserType: root
+    type: endpoint
+    use: MerchantController.getMerchant
+    saveAs: Review_GetSourceMerchant_BeforeSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ bulkReviewSourceMerchantId }}"
+    dependencies: [BulkReview_SourceMerchantContext]
+
+  Review_GetSourceWalletApprovalSettings_Before:
+    title: "DB: читаем wallet approval settings source merchant"
+    UserType: root
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_GetSourceWalletApprovalSettings_Before
+    request:
+      body:
+        # Комментарий: API GetWalletApprovalSettings падает на null, поэтому baseline для cleanup читаем напрямую из merchants.
+        sql: "SELECT Id, ApproveWithdrawalsSettings FROM merchants WHERE Id = ? LIMIT 1"
+        params:
+          - "{{ Number(bulkReviewSourceMerchantId) }}"
+        single: true
+    dependencies: [BulkReview_SourceMerchantContext]
 
   BulkReview_UploadFile:
     title: Загружаем файл для bulk-вывода (review)
@@ -115,6 +245,8 @@ steps:
     type: endpoint
     use: WithdrawalController.bulkWithdrawalPrepare
     saveAs: BulkReview_Prepare_FromFile
+    statusCheckIgnorePaths:
+      - Withdrawals
     foreach:
       items: "{{ bulkReviewSafetyLevels }}"
       itemVar: bulkReviewSafetyLevel
@@ -134,6 +266,107 @@ steps:
         Comment: ""
     dependencies: [BulkReview_UploadFile, BulkReview_UploadFile_SL3]
 
+  BulkReview_FilterTargets:
+    title: Проверяем prepare и отбираем bulk-выводы для confirm
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: BulkReview_FilterTargets
+    expect:
+      matched: true
+      matchedErrorMessage: "Bulk prepare вернул item-level ошибки или не все строки подготовлены."
+    request:
+      body:
+        # Комментарий: анализируем item-level статусы до Confirm, чтобы не подтверждать контейнеры с ошибочной подготовкой.
+        Matched: "{{ (function(){ var preps = BulkReview_Prepare_FromFile || []; var successComments = []; var errors = []; var prepared = []; for (var i = 0; i < preps.length; i += 1) { var prep = preps[i] || {}; var withdrawals = prep?.Withdrawals || []; var successCount = 0; for (var j = 0; j < withdrawals.length; j += 1) { var w = withdrawals[j] || {}; var comment = w?.Comment || null; if (w?.Status === 'Success') { successCount += 1; if (comment) successComments.push(comment); } else { errors.push({ SafetyLevel: (bulkReviewSafetyLevels || [])[i] || null, Comment: comment, Status: w?.Status || null, Error: w?.Error || null }); } } if (successCount > 0) prepared.push(prep); } var targets = (bulkReviewTxTargets || []).filter(function(t){ return successComments.indexOf(t?.Comment) >= 0; }); bulkReviewPreparedForConfirm = prepared; bulkReviewTxTargetsEffective = targets; bulkReviewPrepareErrors = errors; return errors.length === 0 && prepared.length > 0 && targets.length === (bulkReviewTxTargets || []).length; })() }}"
+        MatchedErrorMessage: "{{ (function(){ var errors = bulkReviewPrepareErrors || []; if (errors.length) return 'Prepare вернул item-level ошибки: ' + JSON.stringify(errors); if (!(bulkReviewPreparedForConfirm || []).length) return 'Нет подготовленных bulk-контейнеров для confirm.'; if ((bulkReviewTxTargetsEffective || []).length !== (bulkReviewTxTargets || []).length) return 'Количество успешных prepare-строк не совпало с ожидаемым.'; return ''; })() }}"
+        PreparedForConfirm: "{{ (bulkReviewPreparedForConfirm || []).length }}"
+        Targets: "{{ bulkReviewTxTargetsEffective || [] }}"
+        Errors: "{{ bulkReviewPrepareErrors || [] }}"
+    dependencies: [BulkReview_Prepare_FromFile]
+
+  Review_SetSourceWalletApprovalSettings:
+    title: Включаем обязательный approval window source merchant
+    UserType: root
+    type: endpoint
+    use: SettingsController.setWalletApprovalSettings
+    saveAs: Review_SetSourceWalletApprovalSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        MerchantId: "{{ Number(bulkReviewSourceMerchantId) }}"
+        Enabled: true
+        # Комментарий: ставим узкое окно без approval вне текущего времени, чтобы Confirm создал review-заявки.
+        StartTimeAllowedWithoutApproval: "{{ reviewApprovalWindowStart }}"
+        EndTimeAllowedWithoutApproval: "{{ reviewApprovalWindowEnd }}"
+        AmountByUsdAllowedWithoutApproval: 0
+    dependencies: [BulkReview_FilterTargets, Review_GetSourceWalletApprovalSettings_Before]
+
+  Review_SetSourceMerchantReviewSettings:
+    title: Выставляем approver source merchant через EditMerchant
+    UserType: root
+    type: endpoint
+    use: MerchantController.editMerchant
+    saveAs: Review_SetSourceMerchantReviewSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.Id') }}"
+        Name: "{{ getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.Name') }}"
+        Label: "{{ getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.Label') || '' }}"
+        IsReusableMode: "{{ Boolean(getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.IsReusableMode')) }}"
+        PublicWithdrawalAllowed: "{{ Boolean(getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.PublicWithdrawalAllowed')) }}"
+        PublicWithdrawalIPs: "{{ getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.PublicWithdrawalIPs') || '' }}"
+        IsReviewPublicApi: "{{ Boolean(getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.IsReviewPublicApi')) }}"
+        CallBackLink: "{{ getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.CallBackLink') || '' }}"
+        AmlAllow: "{{ Boolean(getByPath(Review_GetSourceMerchant_BeforeSettings, 'Merchant.AmlAllow')) }}"
+        UsersId: "{{ (function(){ var m = Review_GetSourceMerchant_BeforeSettings?.Merchant || {}; return Array.isArray(m.UsersId) ? m.UsersId : (Array.isArray(m.Users) ? m.Users : []); })() }}"
+        # Комментарий: Logo/CallBackToken не отправляем, потому что GetMerchant маскирует их как [hidden], а EditMerchant на таком payload падает.
+        ReviewSettings: "{{ (function(){ var id = Number(Admin_GetSelf_ReviewApprover?.Data?.Id || 0); ensure(id > 0, 'Не удалось определить Id approver user1.'); reviewApproverUserId = id; return { Levels: [{ FromAmountUsd: 0, ApproverUserIds: [id] }] }; })() }}"
+    dependencies: [BulkReview_FilterTargets, Review_GetSourceMerchant_BeforeSettings, Admin_GetSelf_ReviewApprover]
+
+  Review_GetSourceMerchant_AfterSettings:
+    title: Читаем source merchant после review settings
+    UserType: root
+    type: endpoint
+    use: MerchantController.getMerchant
+    saveAs: Review_GetSourceMerchant_AfterSettings
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Id: "{{ bulkReviewSourceMerchantId }}"
+    dependencies: [Review_SetSourceMerchantReviewSettings]
+
+  Review_GetSourceWalletApprovalSettings_After:
+    title: Читаем wallet approval settings после изменения
+    UserType: root
+    type: endpoint
+    use: SettingsController.getWalletApprovalSettings
+    saveAs: Review_GetSourceWalletApprovalSettings_After
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        MerchantId: "{{ Number(bulkReviewSourceMerchantId) }}"
+    dependencies: [Review_SetSourceWalletApprovalSettings]
+
+  Review_CheckSourceApprovalSetup:
+    title: Проверяем settings для создания review
+    UserType: root
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Review_CheckSourceApprovalSetup
+    expect:
+      matched: true
+      matchedErrorMessage: "Настройки wallet approval/review approver не применились."
+    request:
+      body:
+        # Комментарий: подтверждаем обе необходимые настройки перед Confirm: wallet approval threshold и approver level source merchant.
+        Matched: "{{ (function(){ var wallet = Review_GetSourceWalletApprovalSettings_After?.Setting || {}; var levels = Review_GetSourceMerchant_AfterSettings?.ReviewSettings?.Levels || []; var level = levels[0] || {}; var approvers = (level.ApproverUserIds || []).map(Number); return wallet.Enabled === true && String(wallet.StartTimeAllowedWithoutApproval || '').indexOf(reviewApprovalWindowStart) === 0 && String(wallet.EndTimeAllowedWithoutApproval || '').indexOf(reviewApprovalWindowEnd) === 0 && Number(wallet.AmountByUsdAllowedWithoutApproval || 0) === 0 && levels.length > 0 && Number(level.FromAmountUsd || 0) === 0 && approvers.indexOf(Number(reviewApproverUserId)) !== -1; })() }}"
+        MatchedErrorMessage: "Wallet approval settings или ReviewSettings source merchant не совпали с ожидаемыми."
+        Verified: "{{ { MerchantId: bulkReviewSourceMerchantId, ApproverUserId: reviewApproverUserId } }}"
+    dependencies: [Review_GetSourceMerchant_AfterSettings, Review_GetSourceWalletApprovalSettings_After]
+
   BulkReview_Confirm:
     title: Подтверждаем bulk-выводы (review)
     UserType: user2
@@ -141,7 +374,7 @@ steps:
     use: WithdrawalController.bulkWithdrawal
     saveAs: BulkReview_Confirm
     foreach:
-      items: "{{ BulkReview_Prepare_FromFile }}"
+      items: "{{ bulkReviewPreparedForConfirm || [] }}"
       itemVar: bulkReviewPrepare
       indexVar: bulkReviewPrepareIndex
       labelTemplate: "{{ 'Confirm bulk #' + (bulkReviewPrepareIndex + 1) }}"
@@ -149,20 +382,34 @@ steps:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
-        # Комментарий: для confirm используем Ids/Id из ответа подготовки.
+        # Комментарий: для confirm используем Ids/Id только из успешно подготовленных контейнеров.
         Ids: "{{ (function(){ var ids = bulkReviewPrepare?.Ids; if (Array.isArray(ids) && ids.length) return ids; var id = bulkReviewPrepare?.Id || (bulkReviewPrepare?.Withdrawals || [])[0]?.BulkInfoContainerId; id = Number(id); ensure(!Number.isNaN(id) && id !== 0, 'Не получили Id bulk-подготовки для confirm.'); return [id]; })() }}"
-    dependencies: [BulkReview_Prepare_FromFile]
+    dependencies: [BulkReview_FilterTargets, Review_CheckSourceApprovalSetup]
 
-  BulkReview_FilterTargets:
-    title: Отбираем успешные bulk-выводы для проверок
+  Review_RestoreSourceWalletApprovalSettings:
+    title: Восстанавливаем wallet approval settings source merchant
+    UserType: root
     type: endpoint
-    use: ScenarioHelperController.echo
-    saveAs: BulkReview_FilterTargets
+    use: SettingsController.setWalletApprovalSettings
+    saveAs: Review_RestoreSourceWalletApprovalSettings
+    alwaysRun: true
+    foreach:
+      items: "{{ (function(){ var before = Review_GetSourceWalletApprovalSettings_Before?.Single || null; var id = Number(bulkReviewSourceMerchantId || before?.Id || 0); return before && id ? [before] : []; })() }}"
+      itemVar: walletApprovalBefore
+      indexVar: walletApprovalRestoreIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Merchant ' + (walletApprovalBefore?.Id || bulkReviewSourceMerchantId) }}"
     request:
       body:
-        # Комментарий: исключаем элементы с Status != Success, чтобы не ждать транзакции, которых не будет.
-        Targets: "{{ (function(){ var preps = BulkReview_Prepare_FromFile || []; var successComments = []; var errors = []; for (var i = 0; i < preps.length; i += 1) { var prep = preps[i] || {}; var withdrawals = prep?.Withdrawals || []; for (var j = 0; j < withdrawals.length; j += 1) { var w = withdrawals[j] || {}; var comment = w?.Comment || null; if (w?.Status === 'Success') { if (comment) successComments.push(comment); } else if (comment) { errors.push({ Comment: comment, Status: w?.Status || null, Error: w?.Error || null }); } } } var targets = (bulkReviewTxTargets || []).filter(function(t){ return successComments.indexOf(t?.Comment) >= 0; }); bulkReviewTxTargetsEffective = targets; bulkReviewPrepareErrors = errors; ensure(targets.length > 0, 'После фильтрации нет успешных bulk-выводов для проверок.'); return { Targets: targets, Errors: errors }; })() }}"
-    dependencies: [BulkReview_Prepare_FromFile]
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        MerchantId: "{{ Number(walletApprovalBefore?.Id || bulkReviewSourceMerchantId) }}"
+        # Комментарий: wallet approval нужен только до Confirm; после создания request возвращаем исходные настройки кошелька.
+        Enabled: "{{ (function(){ var raw = walletApprovalBefore?.ApproveWithdrawalsSettings; if (!raw) return false; try { return Boolean(JSON.parse(raw).Enabled); } catch (e) { return false; } })() }}"
+        StartTimeAllowedWithoutApproval: "{{ (function(){ var raw = walletApprovalBefore?.ApproveWithdrawalsSettings; if (!raw) return '00:00'; try { return JSON.parse(raw).StartTimeAllowedWithoutApproval || '00:00'; } catch (e) { return '00:00'; } })() }}"
+        EndTimeAllowedWithoutApproval: "{{ (function(){ var raw = walletApprovalBefore?.ApproveWithdrawalsSettings; if (!raw) return '23:59'; try { return JSON.parse(raw).EndTimeAllowedWithoutApproval || '23:59'; } catch (e) { return '23:59'; } })() }}"
+        AmountByUsdAllowedWithoutApproval: "{{ (function(){ var raw = walletApprovalBefore?.ApproveWithdrawalsSettings; if (!raw) return 0; try { return Number(JSON.parse(raw).AmountByUsdAllowedWithoutApproval ?? 0); } catch (e) { return 0; } })() }}"
+    dependencies: [BulkReview_Confirm]
 
   BulkReview_Transactions_Created:
     title: Проверяем, что bulk-выводы созданы
@@ -199,7 +446,7 @@ steps:
         stopWhenFound: true
         retryAttempts: "{{ bulkReviewStatusRetryAttempts }}"
         retryDelayMs: "{{ bulkReviewStatusRetryDelayMs }}"
-    dependencies: [BulkReview_Confirm, BulkReview_FilterTargets]
+    dependencies: [Review_RestoreSourceWalletApprovalSettings]
 
   BulkReview_Transactions_Status:
     title: Проверяем статусы bulk-выводов
@@ -267,6 +514,8 @@ steps:
         match:
           Comment:
             $contains: "{{ reviewTag }}"
+          Status: 2
+          IsRestricted: false
         pluckField: "Id"
         pageField: "Page"
         countField: "Count"
@@ -277,7 +526,7 @@ steps:
         stopWhenFound: false
         retryAttempts: 12
         retryDelayMs: 5000
-    dependencies: [BulkReview_Confirm]
+    dependencies: [Review_RestoreSourceWalletApprovalSettings]
 
   Review_PaymentRequests_RequestIds:
     title: Находим RequestId для ревью user1
@@ -308,6 +557,8 @@ steps:
         match:
           Comment:
             $contains: "{{ reviewTag }}"
+          Status: 2
+          IsRestricted: false
         pluckField: "RequestId"
         pageField: "Page"
         countField: "Count"
@@ -325,41 +576,17 @@ steps:
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: Review_SetIds
-    request:
-      body:
-        # Комментарий: detail-методы остаются на Id, а новый review-контур использует RequestIds из PaymentRequests.
-        OrderIds: "{{ (reviewOrderIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []), ensure(reviewOrderIds.length >= reviewWithdrawalCount, 'Не нашли достаточно Id для ревью.'), reviewOrderIds) }}"
-        RequestIds: "{{ (reviewRequestIds = (Review_PaymentRequests_RequestIds?.PluckedItems || []), ensure(reviewRequestIds.length >= reviewWithdrawalCount, 'Не нашли достаточно RequestId для ревью.'), reviewRequestIds) }}"
-    dependencies: [Review_PaymentRequests_RequestIds]
-
-  Withdrawal_ReviewDetails_Bulk:
-    title: Получаем детали ревью по списку выводов
-    type: endpoint
-    use: WithdrawalController.bulkWithdrawalReviewDetails
-    saveAs: Withdrawal_ReviewDetails_Bulk
     expect:
-      # Комментарий: на стенде фиксируем известную ошибку backend (cast IWithdrawalOrder).
-      errorContains:
-        - "Unable to cast object of type"
+      matched: true
+      matchedErrorMessage: "Не найдены все Id/RequestId для bulk review."
     request:
-      
       body:
-        Token: "{{sessionToken}}"
-        # Комментарий: используем Id (withdrawalorders.Id) из PaymentRequests.
-        Ids: "{{ reviewOrderIds }}"
-    dependencies: [Review_SetIds]
-
-  Withdrawal_ReviewRequestDetails_Bulk:
-    title: Получаем детали ревью по списку RequestId
-    type: endpoint
-    use: WithdrawalController.bulkWithdrawalReviewRequestDetails
-    saveAs: Withdrawal_ReviewRequestDetails_Bulk
-    request:
-      
-      body:
-        Token: "{{sessionToken}}"
-        Ids: "{{ reviewRequestIds }}"
-    dependencies: [Review_SetIds]
+        # Комментарий: PaymentRequests может включать request без строки reviews (например частичный SL3), поэтому здесь сохраняем кандидатов; финальный набор сузим через Review/GetStatus.
+        Matched: "{{ (function(){ reviewOrderIds = (Review_PaymentRequests_OrderIds?.PluckedItems || []); var rawRequestIds = Review_PaymentRequests_RequestIds?.PluckedItems || []; var seen = {}; reviewRequestIdCandidates = []; for (var i = 0; i < rawRequestIds.length; i += 1) { var id = Number(rawRequestIds[i]); if (!id || seen[id]) continue; seen[id] = true; reviewRequestIdCandidates.push(id); } reviewRequestIds = reviewRequestIdCandidates.slice(); var expectedCount = Number(reviewExpectedRequestCount || (bulkReviewSafetyLevels || []).length || reviewWithdrawalCount || 0); return reviewOrderIds.length >= expectedCount && reviewRequestIds.length >= expectedCount; })() }}"
+        MatchedErrorMessage: "{{ (function(){ var expectedCount = Number(reviewExpectedRequestCount || (bulkReviewSafetyLevels || []).length || reviewWithdrawalCount || 0); return 'Ожидали минимум ' + expectedCount + ' Id/RequestId, получили Id=' + (reviewOrderIds || []).length + ', уникальных RequestId=' + (reviewRequestIds || []).length + '.'; })() }}"
+        OrderIds: "{{ reviewOrderIds || [] }}"
+        RequestIds: "{{ reviewRequestIds || [] }}"
+    dependencies: [Review_PaymentRequests_RequestIds]
 
   Review_Status_Bulk_InProgress:
     title: Получаем статусы ревью до отклонения
@@ -369,19 +596,24 @@ steps:
     request:
       body:
         Token: "{{sessionToken}}"
-        # Комментарий: новый review-контур работает по WithdrawalRequestIds.
+        # Комментарий: отправляем все найденные кандидаты; API вернет только request, реально находящиеся в review.
         WithdrawalRequestIds: "{{ reviewRequestIds }}"
-    dependencies: [Withdrawal_ReviewRequestDetails_Bulk]
+    dependencies: [Review_SetIds]
 
   Review_CheckStatus_Bulk_InProgress:
-    title: Проверяем что все заявки находятся в InProgress
+    title: Проверяем reviewable заявки перед отклонением
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: Review_CheckStatus_Bulk_InProgress
+    expect:
+      matched: true
+      matchedErrorMessage: "Не все bulk review заявки находятся в InProgress."
     request:
       body:
-        # Комментарий: до bulk-отклонения весь набор должен оставаться в review.
-        Verified: "{{ (function(){ var items = Review_Status_Bulk_InProgress?.Data || []; var expected = reviewRequestIds || []; ensure(items.length === expected.length, 'GetStatus вернул не все элементы до bulk-отклонения.'); for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } ensure(found, 'Не нашли статус для RequestId ' + requestId + '.'); ensure(Number(found.Status) === 1, 'RequestId ' + requestId + ' должен быть в статусе InProgress.'); } return expected.length; })() }}"
+        # Комментарий: отделяем request без review-записи, но не скрываем их; после cleanup reviewable заявок отдельная проверка должна упасть по non-reviewable списку.
+        Matched: "{{ (function(){ var items = Review_Status_Bulk_InProgress?.Data || []; var candidates = reviewRequestIds || []; var candidateMap = {}; for (var c = 0; c < candidates.length; c += 1) candidateMap[Number(candidates[c])] = true; var activeIds = []; var seen = {}; for (var i = 0; i < items.length; i += 1) { var item = items[i] || {}; var requestId = Number(item.RequestId); if (!requestId || !candidateMap[requestId] || seen[requestId] || Number(item.Status) !== 1) return false; seen[requestId] = true; activeIds.push(requestId); } var nonReviewable = []; for (var j = 0; j < candidates.length; j += 1) { var candidateId = Number(candidates[j]); if (candidateId && !seen[candidateId]) nonReviewable.push(candidateId); } reviewNonReviewableRequestIds = nonReviewable; reviewRequestIds = activeIds; return activeIds.length >= Number(reviewWithdrawalCount || 0); })() }}"
+        MatchedErrorMessage: "{{ (function(){ var returned = (Review_Status_Bulk_InProgress?.Data || []).map(function(x){ return { RequestId: x?.RequestId, Status: x?.Status }; }); return 'GetStatus до bulk-отклонения вернул недостаточный/неожиданный набор. candidates=' + JSON.stringify(reviewRequestIdCandidates || []) + ', returned=' + JSON.stringify(returned); })() }}"
+        Verified: "{{ (reviewRequestIds || []).length }}"
     dependencies: [Review_Status_Bulk_InProgress]
 
   Review_Reject_Bulk:
@@ -393,7 +625,7 @@ steps:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
-        # Комментарий: bulk-отклонение выполняем по RequestIds из PaymentRequests.
+        # Комментарий: bulk-отклонение выполняем только по reviewable RequestIds, подтвержденным Review/GetStatus.
         WithdrawalRequestIds: "{{ reviewRequestIds }}"
         IsApproved: false
         Comment: ""
@@ -415,29 +647,143 @@ steps:
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: Review_CheckStatus_Bulk_Declined
+    expect:
+      matched: true
+      matchedErrorMessage: "Не все bulk review заявки перешли в Declined."
     request:
       body:
         # Комментарий: после ReviewController.review весь набор RequestId должен перейти в Declined.
-        Verified: "{{ (function(){ var items = Review_Status_Bulk_Declined?.Data || []; var expected = reviewRequestIds || []; ensure(items.length === expected.length, 'GetStatus вернул не все элементы после bulk-отклонения.'); for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } ensure(found, 'Не нашли итоговый статус для RequestId ' + requestId + '.'); ensure(Number(found.Status) === 3, 'RequestId ' + requestId + ' должен быть в статусе Declined после bulk-отклонения.'); } return expected.length; })() }}"
+        Matched: "{{ (function(){ var items = Review_Status_Bulk_Declined?.Data || []; var expected = reviewRequestIds || []; if (items.length !== expected.length) return false; for (var i = 0; i < expected.length; i += 1) { var requestId = Number(expected[i]); var found = null; for (var j = 0; j < items.length; j += 1) { var item = items[j] || {}; if (Number(item.RequestId) === requestId) { found = item; break; } } if (!found || Number(found.Status) !== 3) return false; } return true; })() }}"
+        MatchedErrorMessage: "{{ 'GetStatus после bulk-отклонения вернул неожиданный набор/статусы: ' + JSON.stringify(Review_Status_Bulk_Declined?.Data || []) }}"
+        Verified: "{{ (reviewRequestIds || []).length }}"
     dependencies: [Review_Status_Bulk_Declined]
+
+  Review_CheckNonReviewableClosedDb:
+    title: "DB: проверяем что все bulk request попали в review"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_CheckNonReviewableClosedDb
+    alwaysRun: true
+    expect:
+      matched: true
+      matchedErrorMessage: "Есть bulk PaymentRequest без review record. См. NonReviewableCount/OpenCount в ответе шага."
+    request:
+      body:
+        # Комментарий: только проверяем БД; статусы платежей не исправляем. Любой RequestId без строки reviews считается дефектом bulk review, отдельно показываем сколько order осталось в Status=2.
+        sql: "{{ (function(){ var ids = reviewNonReviewableRequestIds || []; if (!ids.length) return 'SELECT 0 AS NonReviewableCount, 0 AS OpenCount'; return 'SELECT COUNT(DISTINCT wo.RequestId) AS NonReviewableCount, COALESCE(SUM(CASE WHEN wo.Status = 2 THEN 1 ELSE 0 END), 0) AS OpenCount FROM withdrawalorders wo LEFT JOIN reviews r ON r.RequestId = wo.RequestId WHERE wo.RequestId IN (' + ids.map(function(){ return '?'; }).join(',') + ') AND r.RequestId IS NULL'; })() }}"
+        params: "{{ reviewNonReviewableRequestIds || [] }}"
+        single: true
+        match:
+          NonReviewableCount:
+            $in: [0, "0"]
+          OpenCount:
+            $in: [0, "0"]
+    dependencies: [Review_CheckStatus_Bulk_Declined]
+
+  Review_RestoreSourceMerchantReviewSettings:
+    title: Восстанавливаем review settings source merchant
+    UserType: root
+    type: endpoint
+    use: MerchantController.editMerchant
+    saveAs: Review_RestoreSourceMerchantReviewSettings
+    alwaysRun: true
+    foreach:
+      items: "{{ (function(){ var m = Review_GetSourceMerchant_BeforeSettings?.Merchant || null; return m?.Id ? [m] : []; })() }}"
+      itemVar: reviewRestoreMerchant
+      indexVar: reviewRestoreMerchantIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Merchant ' + (reviewRestoreMerchant?.Id || bulkReviewSourceMerchantId) }}"
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        PinCode: "${env:PINCODE}"
+        Id: "{{ reviewRestoreMerchant?.Id }}"
+        Name: "{{ reviewRestoreMerchant?.Name }}"
+        Label: "{{ reviewRestoreMerchant?.Label || '' }}"
+        IsReusableMode: "{{ Boolean(reviewRestoreMerchant?.IsReusableMode) }}"
+        PublicWithdrawalAllowed: "{{ Boolean(reviewRestoreMerchant?.PublicWithdrawalAllowed) }}"
+        PublicWithdrawalIPs: "{{ reviewRestoreMerchant?.PublicWithdrawalIPs || '' }}"
+        IsReviewPublicApi: "{{ Boolean(reviewRestoreMerchant?.IsReviewPublicApi) }}"
+        CallBackLink: "{{ reviewRestoreMerchant?.CallBackLink || '' }}"
+        AmlAllow: "{{ Boolean(reviewRestoreMerchant?.AmlAllow) }}"
+        UsersId: "{{ (function(){ var m = reviewRestoreMerchant || {}; return Array.isArray(m.UsersId) ? m.UsersId : (Array.isArray(m.Users) ? m.Users : []); })() }}"
+        # Комментарий: ReviewSettings восстанавливаем только после Review/Review, иначе approver теряет права на созданные заявки.
+        ReviewSettings: "{{ Review_GetSourceMerchant_BeforeSettings?.ReviewSettings ?? null }}"
+    dependencies: [Review_CheckNonReviewableClosedDb]
+
+  Review_RestoreSourceWalletApprovalSettings_NullDb:
+    title: "DB: восстанавливаем null wallet approval settings"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_RestoreSourceWalletApprovalSettings_NullDb
+    alwaysRun: true
+    foreach:
+      items: "{{ (function(){ var before = Review_GetSourceWalletApprovalSettings_Before?.Single || null; var id = Number(bulkReviewSourceMerchantId || before?.Id || 0); if (!before || !id) return []; return before.ApproveWithdrawalsSettings ? [] : [id]; })() }}"
+      itemVar: walletApprovalRestoreMerchantId
+      indexVar: walletApprovalRestoreIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Merchant ' + walletApprovalRestoreMerchantId }}"
+    request:
+      body:
+        # Комментарий: SetWalletApprovalSettings не умеет вернуть физический null, поэтому точечно восстанавливаем исходный null baseline через БД.
+        sql: "UPDATE merchants SET ApproveWithdrawalsSettings = NULL WHERE Id = ?"
+        params:
+          - "{{ Number(walletApprovalRestoreMerchantId) }}"
+    dependencies: [Review_RestoreSourceMerchantReviewSettings]
+
+  Review_RestoreSourceMerchantReviewSettings_NullDb:
+    title: "DB: восстанавливаем null review settings"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Review_RestoreSourceMerchantReviewSettings_NullDb
+    alwaysRun: true
+    foreach:
+      items: "{{ (function(){ var m = Review_GetSourceMerchant_BeforeSettings?.Merchant || null; if (!m?.Id || Review_GetSourceMerchant_BeforeSettings?.ReviewSettings !== null) return []; return [m.Id]; })() }}"
+      itemVar: reviewSettingsRestoreMerchantId
+      indexVar: reviewSettingsRestoreIndex
+      allowEmpty: true
+      labelTemplate: "{{ 'Merchant ' + reviewSettingsRestoreMerchantId }}"
+    request:
+      body:
+        # Комментарий: EditMerchant с ReviewSettings=null оставляет строку со значением 'null'; удаляем ее, чтобы вернуть исходный baseline без reviewsettings.
+        sql: "DELETE FROM reviewsettings WHERE EntityType = 2 AND EntityId = ? AND Value = 'null'"
+        params:
+          - "{{ Number(reviewSettingsRestoreMerchantId) }}"
+    dependencies: [Review_RestoreSourceMerchantReviewSettings]
 
 execution_order:
   - Review_SetTag
+  - BulkReview_GetActorSelf
+  - BulkReview_SelectCleanSourceMerchant
   - BulkReview_SetContext
+  - BulkReview_SetSourceMerchant
+  - BulkReview_SelectSourceMerchant
+  - BulkReview_SourceMerchantContext
+  - Admin_GetSelf_ReviewApprover
+  - Review_GetSourceMerchant_BeforeSettings
+  - Review_GetSourceWalletApprovalSettings_Before
   - BulkReview_UploadFile
   - BulkReview_UploadFile_SL3
   - BulkReview_Prepare_FromFile
-  - BulkReview_Confirm
   - BulkReview_FilterTargets
+  - Review_SetSourceWalletApprovalSettings
+  - Review_SetSourceMerchantReviewSettings
+  - Review_GetSourceMerchant_AfterSettings
+  - Review_GetSourceWalletApprovalSettings_After
+  - Review_CheckSourceApprovalSetup
+  - BulkReview_Confirm
+  - Review_RestoreSourceWalletApprovalSettings
   - BulkReview_Transactions_Created
   - BulkReview_Transactions_Status
   - Review_PaymentRequests_OrderIds
   - Review_PaymentRequests_RequestIds
   - Review_SetIds
-  - Withdrawal_ReviewDetails_Bulk
-  - Withdrawal_ReviewRequestDetails_Bulk
   - Review_Status_Bulk_InProgress
   - Review_CheckStatus_Bulk_InProgress
   - Review_Reject_Bulk
   - Review_Status_Bulk_Declined
   - Review_CheckStatus_Bulk_Declined
+  - Review_CheckNonReviewableClosedDb
+  - Review_RestoreSourceMerchantReviewSettings
+  - Review_RestoreSourceMerchantReviewSettings_NullDb
+  - Review_RestoreSourceWalletApprovalSettings_NullDb

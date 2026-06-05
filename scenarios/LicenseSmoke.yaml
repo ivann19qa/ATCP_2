@@ -1,0 +1,221 @@
+scenario: License smoke
+UserType: root
+
+variables:
+  licensePdfDownloadsChecked: false
+
+steps:
+  License_GetPrivacyNotice:
+    title: License.GetPrivacyNotice
+    type: endpoint
+    use: LicenseController.getPrivacyNotice
+    saveAs: License_GetPrivacyNotice
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  License_CheckPrivacyNotice:
+    title: Проверяем ответ License.GetPrivacyNotice
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckPrivacyNotice
+    request:
+      body:
+        # Комментарий: проверяем только фактический успешный контракт и наличие содержимого, не фиксируя нестабильную структуру документа.
+        Verified: "{{ (function(){ var response = License_GetPrivacyNotice || {}; var status = String(response.Status || '').toLowerCase(); if (status) ensure(status === 'success', 'GetPrivacyNotice вернул Status=' + response.Status + '.'); var keys = Object.keys(response || {}).filter(function(key){ return ['Status','Request','request','HttpStatus','ResponseHeaders'].indexOf(key) < 0; }); ensure(keys.length > 0, 'GetPrivacyNotice вернул пустой payload документа.'); return keys; })() }}"
+    dependencies: [License_GetPrivacyNotice]
+
+  License_GetFirstLoginPrivacyNotice:
+    title: License.GetFirstLoginPrivacyNotice
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: License_GetFirstLoginPrivacyNotice
+    request:
+      body:
+        # Комментарий: raw-вызов нужен для negative first-login контракта: runner не должен падать на ожидаемом Status=Error.
+        endpoint: "/api/v1/License/GetFirstLoginPrivacyNotice"
+        method: "POST"
+        body: {}
+        failOnHttpError: false
+        suppressStatusError: true
+
+  License_CheckFirstLoginPrivacyNotice:
+    title: Проверяем ответ License.GetFirstLoginPrivacyNotice
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckFirstLoginPrivacyNotice
+    request:
+      body:
+        # Комментарий: без first-login контекста backend должен вернуть FirstLoginMSAError, что соответствует фактическому GUI/API состоянию текущего пользователя.
+        Verified: "{{ (function(){ var response = License_GetFirstLoginPrivacyNotice || {}; ensure(String(response.ApiErrorCode || '') === 'FirstLoginMSAError', 'GetFirstLoginPrivacyNotice вернул неожиданный error code.'); ensure(Number(response.HttpStatus) === 200, 'GetFirstLoginPrivacyNotice вернул неожиданный HTTP status.'); return true; })() }}"
+    dependencies: [License_GetFirstLoginPrivacyNotice]
+
+  License_CreatePrivacyNoticeAcceptance:
+    title: License.CreatePrivacyNoticeAcceptance
+    type: endpoint
+    use: LicenseController.createPrivacyNoticeAcceptance
+    saveAs: License_CreatePrivacyNoticeAcceptance
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [License_CheckPrivacyNotice]
+
+  License_CheckPrivacyNoticeAcceptance:
+    title: Проверяем ответ License.CreatePrivacyNoticeAcceptance
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckPrivacyNoticeAcceptance
+    request:
+      body:
+        # Комментарий: acceptance endpoint должен завершаться успешным статусом и не возвращать бизнес-ошибку.
+        Verified: "{{ (function(){ var response = License_CreatePrivacyNoticeAcceptance || {}; var status = String(response.Status || '').toLowerCase(); ensure(!status || status === 'success', 'CreatePrivacyNoticeAcceptance вернул Status=' + response.Status + '.'); return true; })() }}"
+    dependencies: [License_CreatePrivacyNoticeAcceptance]
+
+  License_CreateFirstLoginPNAcceptance:
+    title: License.CreateFirstLoginPNAcceptance
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: License_CreateFirstLoginPNAcceptance
+    request:
+      body:
+        # Комментарий: raw-вызов фиксирует ожидаемый business-error без остановки сценария.
+        endpoint: "/api/v1/License/CreateFirstLoginPNAcceptance"
+        method: "POST"
+        body: {}
+        failOnHttpError: false
+        suppressStatusError: true
+    dependencies: [License_CheckFirstLoginPrivacyNotice]
+
+  License_CheckFirstLoginPNAcceptance:
+    title: Проверяем ответ License.CreateFirstLoginPNAcceptance
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckFirstLoginPNAcceptance
+    request:
+      body:
+        # Комментарий: фиксируем ожидаемый business-error для запуска вне первого входа.
+        Verified: "{{ (function(){ var response = License_CreateFirstLoginPNAcceptance || {}; ensure(String(response.ApiErrorCode || '') === 'FirstLoginMSAError', 'CreateFirstLoginPNAcceptance вернул неожиданный error code.'); ensure(Number(response.HttpStatus) === 200, 'CreateFirstLoginPNAcceptance вернул неожиданный HTTP status.'); return true; })() }}"
+    dependencies: [License_CreateFirstLoginPNAcceptance]
+
+  License_SendMSAPdf:
+    title: License.SendMSAPdf
+    type: endpoint
+    use: LicenseController.sendMSAPdf
+    saveAs: License_SendMSAPdf
+    skipOnTimeout:
+      enabled: true
+      timeoutMs: 120000
+      reason: "SendMSAPdf превысил лимит ожидания отправки письма."
+    request:
+      body:
+        Token: "{{sessionToken}}"
+
+  License_CheckSendMSAPdf:
+    title: Проверяем ответ License.SendMSAPdf
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckSendMSAPdf
+    request:
+      body:
+        # Комментарий: send endpoint должен завершаться без error status; факт доставки письма вне зоны контроля API-ответа.
+        Verified: "{{ (function(){ var response = License_SendMSAPdf || {}; var status = String(response.Status || '').toLowerCase(); ensure(!status || status === 'success', 'SendMSAPdf вернул Status=' + response.Status + '.'); return true; })() }}"
+    dependencies: [License_SendMSAPdf]
+
+  License_GetMSAPdf:
+    title: License.GetMSAPdf
+    type: endpoint
+    use: LicenseController.getMSAPdf
+    saveAs: License_GetMSAPdf
+    responseFile:
+      name: "{order}_license_msa_{datetime}.pdf"
+      encoding: binary
+      responseType: arraybuffer
+    request:
+      body:
+        Token: "{{sessionToken}}"
+    dependencies: [License_CheckSendMSAPdf]
+
+  License_CheckGetMSAPdf:
+    title: Проверяем ответ License.GetMSAPdf
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckGetMSAPdf
+    request:
+      body:
+        # Комментарий: PDF может прийти как binary/arraybuffer или как объект-обертка; проверяем непустой ответ, файл сохраняет runner.
+        Verified: "{{ (function(){ var raw = License_GetMSAPdf; ensure(raw !== undefined && raw !== null, 'GetMSAPdf вернул пустой ответ.'); if (raw && typeof raw === 'object' && !Buffer.isBuffer(raw)) { var status = String(raw.Status || '').toLowerCase(); ensure(!status || status === 'success', 'GetMSAPdf вернул Status=' + raw.Status + '.'); } return true; })() }}"
+    dependencies: [License_GetMSAPdf]
+
+  License_SendFirstLoginMSAPdf:
+    title: License.SendFirstLoginMSAPdf
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: License_SendFirstLoginMSAPdf
+    skipOnTimeout:
+      enabled: true
+      timeoutMs: 120000
+      reason: "SendFirstLoginMSAPdf превысил лимит ожидания отправки письма."
+    request:
+      body:
+        # Комментарий: raw-вызов фиксирует ожидаемый business-error без остановки сценария.
+        endpoint: "/api/v1/License/SendFirstLoginMSAPdf"
+        method: "POST"
+        body: {}
+        failOnHttpError: false
+        suppressStatusError: true
+    dependencies: [License_CheckFirstLoginPNAcceptance]
+
+  License_CheckSendFirstLoginMSAPdf:
+    title: Проверяем ответ License.SendFirstLoginMSAPdf
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckSendFirstLoginMSAPdf
+    request:
+      body:
+        # Комментарий: фиксируем ожидаемый business-error для запуска вне первого входа.
+        Verified: "{{ (function(){ var response = License_SendFirstLoginMSAPdf || {}; ensure(String(response.ApiErrorCode || '') === 'FirstLoginMSAError', 'SendFirstLoginMSAPdf вернул неожиданный error code.'); ensure(Number(response.HttpStatus) === 200, 'SendFirstLoginMSAPdf вернул неожиданный HTTP status.'); return true; })() }}"
+    dependencies: [License_SendFirstLoginMSAPdf]
+
+  License_GetFirstLoginMSAPdf:
+    title: License.GetFirstLoginMSAPdf
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: License_GetFirstLoginMSAPdf
+    request:
+      body:
+        # Комментарий: raw-вызов фиксирует ожидаемый business-error без остановки сценария.
+        endpoint: "/api/v1/License/GetFirstLoginMSAPdf"
+        method: "POST"
+        body: {}
+        failOnHttpError: false
+        suppressStatusError: true
+    dependencies: [License_CheckSendFirstLoginMSAPdf]
+
+  License_CheckGetFirstLoginMSAPdf:
+    title: Проверяем ответ License.GetFirstLoginMSAPdf
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: License_CheckGetFirstLoginMSAPdf
+    request:
+      body:
+        # Комментарий: фиксируем ожидаемый business-error для запуска вне первого входа.
+        Verified: "{{ (function(){ var response = License_GetFirstLoginMSAPdf || {}; ensure(String(response.ApiErrorCode || '') === 'FirstLoginMSAError', 'GetFirstLoginMSAPdf вернул неожиданный error code.'); ensure(Number(response.HttpStatus) === 200, 'GetFirstLoginMSAPdf вернул неожиданный HTTP status.'); licensePdfDownloadsChecked = true; return true; })() }}"
+    dependencies: [License_GetFirstLoginMSAPdf]
+
+execution_order:
+  - License_GetPrivacyNotice
+  - License_CheckPrivacyNotice
+  - License_GetFirstLoginPrivacyNotice
+  - License_CheckFirstLoginPrivacyNotice
+  - License_CreatePrivacyNoticeAcceptance
+  - License_CheckPrivacyNoticeAcceptance
+  - License_CreateFirstLoginPNAcceptance
+  - License_CheckFirstLoginPNAcceptance
+  - License_SendMSAPdf
+  - License_CheckSendMSAPdf
+  - License_GetMSAPdf
+  - License_CheckGetMSAPdf
+  - License_SendFirstLoginMSAPdf
+  - License_CheckSendFirstLoginMSAPdf
+  - License_GetFirstLoginMSAPdf
+  - License_CheckGetFirstLoginMSAPdf

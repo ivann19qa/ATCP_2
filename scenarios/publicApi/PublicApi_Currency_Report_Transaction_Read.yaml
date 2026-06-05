@@ -1,0 +1,128 @@
+﻿scenario: Public API Currency Report Transaction Read
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  PublicCurrency_List:
+    title: PublicApi Currency.List
+    type: endpoint
+    use: PublicCurrencyController.list
+    saveAs: PublicCurrency_List
+    request:
+      body:
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicCurrency_ValidateList:
+    title: Проверяем ответ Currency.List
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicCurrency_ValidateList
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicCurrency_List?.Status }}"
+        Matched: "{{ PublicCurrency_List?.Status === 'Success' && PublicCurrency_List?.ErrorCode === null && PublicCurrency_List?.ErrorMessage === null && PublicCurrency_List?.Error === null && Array.isArray(PublicCurrency_List?.Cryptocurrencies) && PublicCurrency_List.Cryptocurrencies.length > 0 }}"
+    dependencies: [PublicCurrency_List]
+
+  PublicReport_WalletBalance:
+    title: PublicApi Report.WalletBalance
+    type: endpoint
+    use: PublicReportController.walletBalance
+    saveAs: PublicReport_WalletBalance
+    request:
+      body:
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicCurrency_ValidateList]
+
+  PublicReport_ValidateWalletBalance:
+    title: Проверяем ответ Report.WalletBalance
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicReport_ValidateWalletBalance
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicReport_WalletBalance?.Status }}"
+        Matched: "{{ PublicReport_WalletBalance?.Status === 'Success' && PublicReport_WalletBalance?.ErrorCode === null && PublicReport_WalletBalance?.ErrorMessage === null && PublicReport_WalletBalance?.Error === null && Array.isArray(PublicReport_WalletBalance?.Wallets) }}"
+    dependencies: [PublicReport_WalletBalance]
+
+  PublicTransaction_QueuedTotalCount:
+    title: PublicApi Transaction.QueuedTotalCount
+    type: endpoint
+    use: PublicTransactionController.queuedTotalCount
+    saveAs: PublicTransaction_QueuedTotalCount
+    request:
+      body:
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicReport_ValidateWalletBalance]
+
+  PublicTransaction_ValidateQueuedTotalCount:
+    title: Проверяем ответ Transaction.QueuedTotalCount
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicTransaction_ValidateQueuedTotalCount
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicTransaction_QueuedTotalCount?.Status }}"
+        Matched: "{{ PublicTransaction_QueuedTotalCount?.Status === 'Success' && PublicTransaction_QueuedTotalCount?.ErrorCode === null && PublicTransaction_QueuedTotalCount?.ErrorMessage === null && PublicTransaction_QueuedTotalCount?.Error === null && typeof PublicTransaction_QueuedTotalCount?.QueuedTotalCount === 'number' }}"
+    dependencies: [PublicTransaction_QueuedTotalCount]
+
+  PublicTransaction_List:
+    title: PublicApi Transaction.List
+    type: endpoint
+    use: PublicTransactionController.list
+    saveAs: PublicTransaction_List
+    request:
+      body:
+        Page: 1
+        Count: 10
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicTransaction_ValidateQueuedTotalCount]
+
+  PublicTransaction_ValidateList:
+    title: Проверяем ответ Transaction.List
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicTransaction_ValidateList
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicTransaction_List?.Status }}"
+        Matched: "{{ PublicTransaction_List?.Status === 'Success' && PublicTransaction_List?.ErrorCode === null && PublicTransaction_List?.ErrorMessage === null && PublicTransaction_List?.Error === null && PublicTransaction_List?.Page === 1 && PublicTransaction_List?.Count === 10 && typeof PublicTransaction_List?.Total === 'number' && Array.isArray(PublicTransaction_List?.List) }}"
+    dependencies: [PublicTransaction_List]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - PublicCurrency_List
+  - PublicCurrency_ValidateList
+  - PublicReport_WalletBalance
+  - PublicReport_ValidateWalletBalance
+  - PublicTransaction_QueuedTotalCount
+  - PublicTransaction_ValidateQueuedTotalCount
+  - PublicTransaction_List
+  - PublicTransaction_ValidateList
+

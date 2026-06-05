@@ -82,12 +82,16 @@ steps:
     saveAs: Db_SelectCallbackMerchant
     expect:
       matched: true
-      matchedErrorMessage: "Не найден активный не-proxy merchant с CallBackLink = firstMockUrl."
+      matchedErrorMessage: "Не найден активный не-proxy merchant с CallBackLink = firstMockUrl или failMockUrl."
     request:
       body:
-        sql: "SELECT Id, Name, Label, CallBackLink, CallBackToken, IsArchive, IsProxy FROM merchants WHERE CallBackLink = ? AND IsArchive = 0 AND IsProxy = 0 ORDER BY Id ASC LIMIT 1"
+        # Комментарий: если предыдущий запуск упал до restore, merchant может остаться на failMockUrl; берём его и позже возвращаем firstMockUrl.
+        sql: "SELECT Id, Name, Label, CallBackLink, CallBackToken, IsArchive, IsProxy FROM merchants WHERE CallBackLink IN (?, ?) AND IsArchive = 0 AND IsProxy = 0 ORDER BY CASE WHEN CallBackLink = ? THEN 0 WHEN CallBackLink = ? THEN 1 ELSE 2 END, Id ASC LIMIT 1"
         params:
           - "{{ firstMockUrl }}"
+          - "{{ failMockUrl }}"
+          - "{{ firstMockUrl }}"
+          - "{{ failMockUrl }}"
         single: true
     dependencies: [Callback_Settings]
 

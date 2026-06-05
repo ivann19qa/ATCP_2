@@ -71,6 +71,108 @@ Available only for root users during the registration process before it is compl
         this.saveArtifact('mSAConfirmFirstLoginProcess', result, 'auto');
         return result;
     }
+
+    /**
+     * Retrieves the PrivacyNotice document and status. (POST /License/GetPrivacyNotice)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async getPrivacyNotice(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('GetPrivacyNotice', payload);
+        this.saveArtifact('getPrivacyNotice', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Retrieves the PrivacyNotice document and status. (POST /License/GetFirstLoginPrivacyNotice)
+     * @param {object} payload - Request payload (optional or bodyless)
+     * @returns {object} API response
+     */
+    async getFirstLoginPrivacyNotice(payload) {
+        const result = await this.post('GetFirstLoginPrivacyNotice', payload);
+        this.saveArtifact('getFirstLoginPrivacyNotice', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Save the PrivacyNotice document acceptance. (POST /License/CreatePrivacyNoticeAcceptance)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async createPrivacyNoticeAcceptance(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('CreatePrivacyNoticeAcceptance', payload);
+        this.saveArtifact('createPrivacyNoticeAcceptance', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Save the PrivacyNotice document acceptance. (POST /License/CreateFirstLoginPNAcceptance)
+     * @param {object} payload - Request payload (optional or bodyless)
+     * @returns {object} API response
+     */
+    async createFirstLoginPNAcceptance(payload) {
+        const result = await this.post('CreateFirstLoginPNAcceptance', payload);
+        this.saveArtifact('createFirstLoginPNAcceptance', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Send to the root email the MSA (Master Service Agreement) in PDF document attachment. (POST /License/SendMSAPdf)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async sendMSAPdf(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('SendMSAPdf', payload);
+        this.saveArtifact('sendMSAPdf', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Retrieves the MSA (Master Service Agreement) in PDF document. (POST /License/GetMSAPdf)
+     * @param {object} payload - Object with required fields: Token
+     * @returns {object} API response
+     */
+    async getMSAPdf(payload) {
+		if (!payload?.Token) {
+			throw new Error('Token is required.');
+		}
+        const result = await this.post('GetMSAPdf', payload);
+        this.saveArtifact('getMSAPdf', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Send to the root email the MSA (Master Service Agreement) in PDF document attachment for the first login flow.
+Available only for root users during the registration process before it is completed. (POST /License/SendFirstLoginMSAPdf)
+     * @param {object} payload - Request payload (optional or bodyless)
+     * @returns {object} API response
+     */
+    async sendFirstLoginMSAPdf(payload) {
+        const result = await this.post('SendFirstLoginMSAPdf', payload);
+        this.saveArtifact('sendFirstLoginMSAPdf', result, 'auto');
+        return result;
+    }
+
+    /**
+     * Retrieves the MSA (Master Service Agreement) in PDF document for the first login flow.
+Available only for root users during the registration process before it is completed. (POST /License/GetFirstLoginMSAPdf)
+     * @param {object} payload - Request payload (optional or bodyless)
+     * @returns {object} API response
+     */
+    async getFirstLoginMSAPdf(payload) {
+        const result = await this.post('GetFirstLoginMSAPdf', payload);
+        this.saveArtifact('getFirstLoginMSAPdf', result, 'auto');
+        return result;
+    }
 }
 
 export default new LicenseController();

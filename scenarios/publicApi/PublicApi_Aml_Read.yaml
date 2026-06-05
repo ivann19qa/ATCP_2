@@ -1,0 +1,103 @@
+﻿scenario: Public API AML Read
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicAmlMerchant:
+    title: "DB: выбираем PublicApi merchant с AmlAllow"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicAmlMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey, m.AmlAllow
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+            AND m.AmlAllow = 1
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  Db_SelectPublicAmlAddress:
+    title: "DB: выбираем адрес для AML"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicAmlAddress
+    request:
+      body:
+        sql: |
+          SELECT v.Id, v.Address, v.CurrencySymbol
+          FROM addressesview AS v
+          WHERE v.MerchantId = ?
+            AND v.Address IS NOT NULL
+            AND v.Address <> ''
+          ORDER BY v.Id ASC
+        params:
+          - "{{ Db_SelectPublicAmlMerchant?.Single?.Id }}"
+        single: true
+        limit: 1
+    dependencies: [Db_SelectPublicAmlMerchant]
+
+  PublicAml_Check:
+    title: PublicApi Aml.Check
+    type: endpoint
+    use: PublicAmlController.check
+    saveAs: PublicAml_Check
+    request:
+      body:
+        Address: "{{ Db_SelectPublicAmlAddress?.Single?.Address }}"
+        # Маппинг нужен, чтобы TRX/TRC20/BEP20/ERC20 не уходили как неверный Blockchain.
+        Blockchain: "{{ (function(){ var symbol = String(Db_SelectPublicAmlAddress?.Single?.CurrencySymbol || ''); if (symbol === 'TRX' || symbol.indexOf('TRC20') !== -1) return 'Tron'; if (symbol === 'BNB' || symbol.indexOf('BEP20') !== -1) return 'BSC'; if (symbol === 'ETH' || symbol.indexOf('ERC20') !== -1) return 'Ethereum'; if (symbol === 'BTC') return 'Bitcoin'; return symbol; })() }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [Db_SelectPublicAmlAddress]
+
+  PublicAml_ValidateCheck:
+    title: Проверяем ответ Aml.Check
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAml_ValidateCheck
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAml_Check?.Status }}"
+        RequestUid: "{{ PublicAml_Check?.RequestUid }}"
+        Matched: "{{ PublicAml_Check?.Status === 'Success' && PublicAml_Check?.ErrorCode === null && PublicAml_Check?.ErrorMessage === null && PublicAml_Check?.Error === null && typeof PublicAml_Check?.RequestUid === 'string' && PublicAml_Check.RequestUid.length > 0 }}"
+    dependencies: [PublicAml_Check]
+
+  PublicAml_CheckStatus:
+    title: PublicApi Aml.CheckStatus
+    type: endpoint
+    use: PublicAmlController.checkStatus
+    saveAs: PublicAml_CheckStatus
+    request:
+      body:
+        RequestUID: "{{ PublicAml_Check?.RequestUid }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicAml_ValidateCheck]
+
+  PublicAml_ValidateStatus:
+    title: Проверяем ответ Aml.CheckStatus
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAml_ValidateStatus
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAml_CheckStatus?.Status }}"
+        Matched: "{{ PublicAml_CheckStatus?.Status === 'Success' && PublicAml_CheckStatus?.ErrorCode === null && PublicAml_CheckStatus?.ErrorMessage === null && PublicAml_CheckStatus?.Error === null && Object.prototype.hasOwnProperty.call(PublicAml_CheckStatus || {}, 'CheckStatus') }}"
+    dependencies: [PublicAml_CheckStatus]
+
+execution_order:
+  - Db_SelectPublicAmlMerchant
+  - Db_SelectPublicAmlAddress
+  - PublicAml_Check
+  - PublicAml_ValidateCheck
+  - PublicAml_CheckStatus
+  - PublicAml_ValidateStatus
+

@@ -329,31 +329,12 @@ class WithdrawalController extends BaseController {
     }
 
     /**
-     * Method to withdrawal review details by request id.
-     */
-    async withdrawalReviewRequestDetails(payload = {}, token = null) {
-        const result = await this.post('WithdrawalReviewRequestDetails', payload, token);
-        this.saveArtifact('withdrawalReviewRequestDetails', result, 'auto');
-        return result;
-    }
-
-    /**
      * Method to withdrawal review details for many orders by requestids
 Limited to 200 items
      */
     async bulkWithdrawalReviewRequestDetails(payload = {}, token = null) {
         const result = await this.post('BulkWithdrawalReviewRequestDetails', payload, token);
         this.saveArtifact('bulkWithdrawalReviewRequestDetails', result, 'auto');
-        return result;
-    }
-
-    /**
-     * Method to withdrawal review details for many orders
-Limited to 200 items
-     */
-    async bulkWithdrawalReviewDetails(payload = {}, token = null) {
-        const result = await this.post('BulkWithdrawalReviewDetails', payload, token);
-        this.saveArtifact('bulkWithdrawalReviewDetails', result, 'auto');
         return result;
     }
 
@@ -443,17 +424,6 @@ Limited to 200 items
     async withdrawalCancelOrder(payload) {
         const result = await this.post('WithdrawalCancelOrder', payload);
         this.saveArtifact('withdrawalCancelOrder', result, 'auto');
-        return result;
-    }
-
-    /**
-     * Method of sending order to payment after aproval. (POST /Withdrawal/WithdrawalSendPayment)
-     * @param {object} payload - Request payload (optional or bodyless)
-     * @returns {object} API response
-     */
-    async withdrawalSendPayment(payload) {
-        const result = await this.post('WithdrawalSendPayment', payload);
-        this.saveArtifact('withdrawalSendPayment', result, 'auto');
         return result;
     }
 

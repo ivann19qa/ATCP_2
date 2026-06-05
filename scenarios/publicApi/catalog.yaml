@@ -1,2 +1,16 @@
 # Отдельный каталог PublicApi не подключается в общий FrontApi catalog.
-scenarios/publicApi/PublicApi_ContractSmoke.yaml | true
+# Read/safe HappyPath сценарии включены по умолчанию.
+scenarios/publicApi/PublicApi_Merchant_Read.yaml | true
+scenarios/publicApi/PublicApi_Address_Read.yaml | true
+scenarios/publicApi/PublicApi_Aml_Read.yaml | true
+scenarios/publicApi/PublicApi_Currency_Report_Transaction_Read.yaml | true
+scenarios/publicApi/PublicApi_Exchanger_Read.yaml | true
+scenarios/publicApi/PublicApi_PaymentPage_Read.yaml | true
+
+# Stateful E2E сценарии выключены по умолчанию: нужны PUBLIC_API_E2E_ENABLED=true и подготовленные данные.
+scenarios/publicApi/PublicApi_Address_Write_E2E.yaml | false
+scenarios/publicApi/PublicApi_BlockchainSync_E2E.yaml | false
+scenarios/publicApi/PublicApi_Merchant_Write_E2E.yaml | false
+scenarios/publicApi/PublicApi_PaymentPage_Invoice_E2E.yaml | false
+scenarios/publicApi/PublicApi_Exchanger_Write_E2E.yaml | false
+scenarios/publicApi/PublicApi_Transaction_Withdraw_E2E.yaml | false

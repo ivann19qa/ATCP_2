@@ -1,0 +1,111 @@
+﻿scenario: Public API Exchanger Write E2E
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  PublicApi_ValidateExchangerWriteInputs:
+    title: Проверяем вводные Exchanger write
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_ValidateExchangerWriteInputs
+    expect:
+      matched: true
+      matchedErrorMessage: "Для /Exchanger/Calc и /Exchanger/Exchange нужны PUBLIC_API_E2E_ENABLED=true, положительный PUBLIC_API_E2E_AMOUNT и TRX source/destination параметры."
+    request:
+      body:
+        E2EEnabled: "${env:PUBLIC_API_E2E_ENABLED}"
+        Amount: "${env:PUBLIC_API_E2E_AMOUNT}"
+        SourceAddress: "${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}"
+        DestinationAddress: "${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}"
+        SourceCurrency: "${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}"
+        DestinationCurrency: "${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}"
+        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && Number('${env:PUBLIC_API_E2E_AMOUNT}') > 0 && '${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}'.trim().length > 0 && '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'.trim().length > 0 && '${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}'.trim() !== '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'.trim() && '${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}'.trim() === 'TRX' && '${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}'.trim() === 'TRX' && Number(Db_SelectPublicMerchant?.Single?.Id) > 0 }}"
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicExchanger_Calc:
+    title: PublicApi Exchanger.Calc
+    type: endpoint
+    use: PublicExchangerController.calc
+    saveAs: PublicExchanger_Calc
+    request:
+      body:
+        SourceAddress: "${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}"
+        DestinationAddress: "${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}"
+        SourceCurrency: "${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}"
+        DestinationCurrency: "${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}"
+        Amount: "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
+        IgnoreBalanceCheck: true
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicApi_ValidateExchangerWriteInputs]
+
+  PublicExchanger_ValidateCalc:
+    title: Проверяем ответ Exchanger.Calc
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicExchanger_ValidateCalc
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicExchanger_Calc?.Status }}"
+        Matched: "{{ PublicExchanger_Calc?.Status === 'Success' && PublicExchanger_Calc?.ErrorCode === null && PublicExchanger_Calc?.ErrorMessage === null && PublicExchanger_Calc?.Error === null && Array.isArray(PublicExchanger_Calc?.Rates) }}"
+    dependencies: [PublicExchanger_Calc]
+
+  PublicExchanger_Exchange:
+    title: PublicApi Exchanger.Exchange
+    type: endpoint
+    use: PublicExchangerController.exchange
+    saveAs: PublicExchanger_Exchange
+    request:
+      body:
+        ExternalId: "{{ 'public-api-e2e-exchange-' + Date.now() }}"
+        SourceAddress: "${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}"
+        DestinationAddress: "${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}"
+        SourceCurrency: "${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}"
+        DestinationCurrency: "${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}"
+        Amount: "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
+        CommissionType: "Blockchain"
+        SendMode: 0
+        IgnoreBalanceCheck: true
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicExchanger_ValidateCalc]
+
+  PublicExchanger_ValidateExchange:
+    title: Проверяем ответ Exchanger.Exchange
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicExchanger_ValidateExchange
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicExchanger_Exchange?.Status }}"
+        Matched: "{{ PublicExchanger_Exchange?.Status === 'Success' && PublicExchanger_Exchange?.ErrorCode === null && PublicExchanger_Exchange?.ErrorMessage === null && PublicExchanger_Exchange?.Error === null }}"
+    dependencies: [PublicExchanger_Exchange]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - PublicApi_ValidateExchangerWriteInputs
+  - PublicExchanger_Calc
+  - PublicExchanger_ValidateCalc
+  - PublicExchanger_Exchange
+  - PublicExchanger_ValidateExchange
+

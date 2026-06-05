@@ -54,6 +54,8 @@ variables:
   manualAllParamAllowReuseSources: true
   # Комбинации, которые реально идут дальше (пропускаем без доступного отправителя).
   manualAllParamActiveCombos: null
+  manualAllParamRestrictedDestinationAddresses: null
+  manualAllParamPendingDestinationPicks: null
   manualAllParamBaseWaitTargets: null
   # Список пропущенных комбинаций для отладки.
   manualAllParamSkippedCombos: null
@@ -68,8 +70,8 @@ variables:
   manualAllParamFinalDepositRetryAttempts: 48
   # Задержка между попытками в мс.
   manualAllParamCompletionRetryDelayMs: 5000
-  # Ожидание Energy-транзакций: дольше стандартных ретраев, т.к. TxId может появляться поздно.
-  manualAllParamEnergyWaitRetryAttempts: 180
+  # Ожидание Energy-транзакций: TRC20 Energy на стенде может завершаться больше 30 минут.
+  manualAllParamEnergyWaitRetryAttempts: 480
   manualAllParamEnergyWaitRetryDelayMs: 5000
   # Быстрый аудит, чтобы не растягивать сценарий.
   manualAllParamAuditRetryAttempts: 3
@@ -99,8 +101,8 @@ variables:
   manualAllParamCoverShortfall: true
   # Дополнительный запас для ToDate в ретраях (мс), чтобы не терять поздние транзакции.
   manualAllParamToDateBufferMs: 120000
-  # Глобальный лимит на весь сценарий (20 минут), чтобы успевать дождаться Energy.
-  manualAllParamScenarioMaxMs: 1200000
+  # Глобальный лимит на весь сценарий: оставляем запас для медленного TRC20 Energy.
+  manualAllParamScenarioMaxMs: 3600000
   manualAllParamScenarioStartMs: null
   # Базовый интервал опроса для длительных шагов.
   manualAllParamPollDelayMs: 6000
@@ -154,11 +156,19 @@ steps:
   Currency_GetPaymentCurrencies:
     title: Получаем список валют
     type: endpoint
-    use: CurrencyController.getPaymentCurrencies
+    use: ScenarioHelperController.callWithRetry
     saveAs: Currency_GetPaymentCurrencies
     request:
       
       body:
+        controller: "CurrencyController"
+        method: "getPaymentCurrencies"
+        # Стартовый справочник иногда возвращает BackOffice timeout; повторяем без изменения формата результата.
+        baseBody:
+          __meta:
+            timeoutMs: 120000
+        retryAttempts: 3
+        retryDelayMs: 10000
   Merchant_ListWallets:
     title: Получаем список активных мерчантов
     type: endpoint
@@ -312,11 +322,33 @@ steps:
         stopWhenFound: true
     dependencies: [Address_ListGasStations]
 
+  Aml_CheckRestrictedDestinationCandidates:
+    title: Проверяем restricted-статус кандидатов получателя
+    type: endpoint
+    use: AmlController.checkAddressesRestricted
+    saveAs: Aml_CheckRestrictedDestinationCandidates
+    continueOnError: true
+    foreach:
+      # Проверяем кандидатов только для комбинаций, где уже найден source.
+      items: "{{ (manualAllParamActiveCombos = manualAllParamActiveCombos || (function(){ var list = manualAllParamCombos || []; var active = []; var skipped = []; var i = 0; for (; i < list.length; i += 1) { var combo = list[i] || {}; var commLower = String(combo.commissionType).toLowerCase(); var unsupported = combo.currencySymbol === 'USDT-TRC20' && Number(combo.safetyLevel ?? 0) === 1 && (commLower === 'energy' || Number(combo.commissionType) === 5); if (unsupported) { skipped.push({ combo: combo, reason: 'USDT-TRC20 SafetyLevel 1 не поддерживает Energy в текущем API.' }); continue; } var entry = Address_SelectSource?.[i]; if (entry && entry.Matched) { active.push({ combo: combo, comboIndex: i }); } else { skipped.push({ combo: combo, reason: entry ? 'Нет подходящего адреса отправителя (баланс/AML/газ/карантин).' : 'Нет ответа Address_SelectSource.' }); } } manualAllParamSkippedCombos = skipped; ensure(active.length, 'Нет комбинаций с доступными адресами отправителя.'); return active; })(), manualAllParamActiveCombos) }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Restricted destination candidates [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ']' }}"
+      allowEmpty: true
+    request:
+      body:
+        Token: "{{sessionToken}}"
+        Addresses: "{{ (function(){ var currency = comboItem.combo.currencySymbol; var symbols = manualAllParamCurrencySymbols || []; var symIndex = symbols.indexOf(currency); var listEntry = (Address_ListSources || [])[symIndex]; var items = listEntry?.Items || []; var sourceMid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); var sourceAddr = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); var seen = {}; var pairs = []; for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it || !it.Address) continue; if (it.CurrencySymbol && it.CurrencySymbol !== currency) continue; if (it.IsGasStation === true || it.IsOnQuarantine === true || it.isActivated !== true) continue; if (sourceMid !== undefined && sourceMid !== null && it.MerchantId === sourceMid) continue; if (sourceAddr && it.Address === sourceAddr) continue; var key = String(it.Address).toLowerCase(); if (seen[key]) continue; seen[key] = true; pairs.push({ Address: it.Address, Blockchain: it.BlockchainName || it.CurrencySymbol || currency }); } ensure(pairs.length > 0, 'Нет кандидатов получателя для restricted-проверки.'); return pairs; })() }}"
+    dependencies: [Address_SelectSource]
+
   Address_SelectDestination:
     title: Выбираем адрес получателя
     type: endpoint
-    use: ScenarioHelperController.paginatedList
+    use: ScenarioHelperController.echo
     saveAs: Address_SelectDestination
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден нерестриктед адрес получателя."
     foreach:
       # Формируем список комбинаций, у которых есть найденный адрес отправителя.
       items: "{{ (manualAllParamActiveCombos = manualAllParamActiveCombos || (function(){ var list = manualAllParamCombos || []; var active = []; var skipped = []; var i = 0; for (; i < list.length; i += 1) { var combo = list[i] || {}; var commLower = String(combo.commissionType).toLowerCase(); var unsupported = combo.currencySymbol === 'USDT-TRC20' && Number(combo.safetyLevel ?? 0) === 1 && (commLower === 'energy' || Number(combo.commissionType) === 5); if (unsupported) { /* S1 Energy для USDT-TRC20 API отклоняет как Address.Restricted.INVALID_COMMISSION_TYPE. */ skipped.push({ combo: combo, reason: 'USDT-TRC20 SafetyLevel 1 не поддерживает Energy в текущем API.' }); continue; } var entry = Address_SelectSource?.[i]; if (entry && entry.Matched) { active.push({ combo: combo, comboIndex: i }); } else { skipped.push({ combo: combo, reason: entry ? 'Нет подходящего адреса отправителя (баланс/AML/газ/карантин).' : 'Нет ответа Address_SelectSource.' }); } } manualAllParamSkippedCombos = skipped; ensure(active.length, 'Нет комбинаций с доступными адресами отправителя.'); return active; })(), manualAllParamActiveCombos) }}"
@@ -325,36 +357,17 @@ steps:
       labelTemplate: "{{ 'Выбираем адрес получателя [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
     request:
       body:
-        controller: "AddressController"
-        method: "addressesView"
-        listPath: "Addresses"
-        baseBody:
-          
-          Token: "{{sessionToken}}"
-          MerchantIds: "{{ manualAllParamMerchantIds }}"
-          CurrencyIds:
-            - "{{ comboItem.combo.currencyId }}"
-          IsArchiveMerchant: false
-          Page: 1
-          Count: 50
-          SortField: "Created"
-          SortDirection: "DESC"
-        match:
-          # Подбираем уникальный адрес получателя для каждой комбинации, чтобы финальные TxId не совпадали.
-          # Берем самый "свежий" адрес (Created), чтобы он точно попал в первые страницы выборки.
-          Id: "{{ (function(){ var currency = comboItem.combo.currencySymbol; var symbols = manualAllParamCurrencySymbols || []; var symIndex = symbols.indexOf(currency); var listEntry = (Address_ListSources || [])[symIndex]; var items = (listEntry?.Items || []); var sourceMid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); var sourceAddr = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); var usedMap = manualAllParamUsedDestinationIds = manualAllParamUsedDestinationIds || {}; var used = usedMap[currency] || []; var getCreated = function(item){ var raw = item?.Created || item?.CreateDate || item?.CreatedAt || item?.CreatedDate || item?.LastTransactionDate; var ts = raw ? new Date(raw).getTime() : NaN; return isFinite(ts) ? ts : 0; }; var collect = function(ignoreUsed){ var out = []; for (var i = 0; i < items.length; i += 1) { var it = items[i]; if (!it) continue; if (it.CurrencySymbol && it.CurrencySymbol !== currency) continue; if (it.IsGasStation === true) continue; if (it.IsOnQuarantine === true) continue; if (it.isActivated !== true) continue; if (sourceMid !== undefined && sourceMid !== null && it.MerchantId === sourceMid) continue; if (sourceAddr && it.Address === sourceAddr) continue; if (!ignoreUsed && used.indexOf(it.Id) !== -1) continue; out.push(it); } return out; }; var pool = collect(false); if (!pool.length) pool = collect(true); if (!pool.length) return null; var picked = pool[0]; var bestTs = getCreated(picked); for (var j = 1; j < pool.length; j += 1) { var cand = pool[j]; var ts = getCreated(cand); if (ts > bestTs) { bestTs = ts; picked = cand; } } if (picked?.Id !== undefined && picked?.Id !== null) { if (used.indexOf(picked.Id) === -1) used.push(picked.Id); usedMap[currency] = used; manualAllParamUsedDestinationIds = usedMap; return picked.Id; } return null; })() }}"
-          MerchantId:
-            $ne: "{{ getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId') }}"
-          IsGasStation: false
-          IsOnQuarantine: false
-          isActivated: true
-        startPage: 1
-        pageSize: 50
-        maxPages: 30
-        stopWhenFound: true
-    expect:
-      matched: true
-    dependencies: [Address_SelectSource]
+        # Handoff pick: filter source/restricted addresses explicitly before prepare.
+        Matched: "{{ (function(){ var currency = comboItem.combo.currencySymbol; var symbols = manualAllParamCurrencySymbols || []; var symIndex = symbols.indexOf(currency); var listEntry = (Address_ListSources || [])[symIndex]; var items = listEntry?.Items || []; var sourceMidList = (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; if (Array.isArray(sel?.merchantIds) && sel.merchantIds.length) return sel.merchantIds.map(String); var mid = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.MerchantId'); return mid !== undefined && mid !== null ? [String(mid)] : []; })(); var sourceAddressMap = {}; var sourceSelection = manualAllParamSourceSelection?.[comboItem.comboIndex]?.addresses || []; for (var s = 0; s < sourceSelection.length; s += 1) { if (sourceSelection[s]) sourceAddressMap[String(sourceSelection[s]).toLowerCase()] = true; } var fallbackSource = getByPath(Address_SelectSource[comboItem.comboIndex], 'MatchedItem.Address'); if (fallbackSource) sourceAddressMap[String(fallbackSource).toLowerCase()] = true; var restrictedItems = Aml_CheckRestrictedDestinationCandidates?.[activeIndex]?.Addresses || []; var restrictedMap = {}; for (var r = 0; r < restrictedItems.length; r += 1) { var restrictedAddress = restrictedItems[r]?.Address; if (restrictedAddress) restrictedMap[String(restrictedAddress).toLowerCase()] = true; } manualAllParamRestrictedDestinationAddresses = manualAllParamRestrictedDestinationAddresses || []; manualAllParamRestrictedDestinationAddresses[activeIndex] = restrictedItems; var usedStore = manualAllParamUsedDestinationIds = manualAllParamUsedDestinationIds || {}; var used = Array.isArray(usedStore[currency]) ? usedStore[currency].slice() : []; var usedIdMap = {}; for (var u = 0; u < used.length; u += 1) usedIdMap[String(used[u])] = true; var getCreated = function(item){ var raw = item?.Created || item?.CreateDate || item?.CreatedAt || item?.CreatedDate || item?.LastTransactionDate; var ts = raw ? new Date(raw).getTime() : NaN; return isFinite(ts) ? ts : 0; }; var pickNewest = function(pool){ var picked = null; var pickedTs = -1; for (var i = 0; i < pool.length; i += 1) { var cand = pool[i]; var ts = getCreated(cand); if (!picked || ts > pickedTs) { picked = cand; pickedTs = ts; } } return picked; }; var uniqueOtherMerchant = []; var uniqueSameMerchant = []; var reusedOtherMerchant = []; var reusedSameMerchant = []; for (var i = 0; i < items.length; i += 1) { var item = items[i]; if (!item || item.Id === undefined || item.Id === null || !item.Address) continue; if (item.CurrencySymbol !== currency) continue; if (item.IsGasStation === true || item.IsOnQuarantine === true || item.isActivated !== true) continue; var addrKey = String(item.Address).toLowerCase(); if (sourceAddressMap[addrKey]) continue; if (restrictedMap[addrKey]) continue; var isUsed = Boolean(usedIdMap[String(item.Id)]); var isOtherMerchant = sourceMidList.length ? sourceMidList.indexOf(String(item.MerchantId)) === -1 : true; if (!isUsed && isOtherMerchant) uniqueOtherMerchant.push(item); else if (!isUsed) uniqueSameMerchant.push(item); else if (isOtherMerchant) reusedOtherMerchant.push(item); else reusedSameMerchant.push(item); } var picked = pickNewest(uniqueOtherMerchant) || pickNewest(uniqueSameMerchant) || pickNewest(reusedOtherMerchant) || pickNewest(reusedSameMerchant) || null; var reused = Boolean(picked && usedIdMap[String(picked.Id)]); if (picked && !reused) { used.push(picked.Id); usedStore[currency] = used; manualAllParamUsedDestinationIds = usedStore; } var pending = manualAllParamPendingDestinationPicks = manualAllParamPendingDestinationPicks || []; pending[activeIndex] = { Matched: Boolean(picked), MatchedItem: picked, ReusedDestination: reused, RestrictedCount: restrictedItems.length, UniqueOtherMerchantCount: uniqueOtherMerchant.length, UniqueSameMerchantCount: uniqueSameMerchant.length, ReusedOtherMerchantCount: reusedOtherMerchant.length, ReusedSameMerchantCount: reusedSameMerchant.length, ReservedDestinationIds: usedStore[currency] || [] }; manualAllParamPendingDestinationPicks = pending; return Boolean(picked); })() }}"
+        MatchedItem: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'MatchedItem') }}"
+        ReusedDestination: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'ReusedDestination') }}"
+        RestrictedDestinationCount: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'RestrictedCount') }}"
+        UniqueOtherMerchantCount: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'UniqueOtherMerchantCount') }}"
+        UniqueSameMerchantCount: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'UniqueSameMerchantCount') }}"
+        ReusedOtherMerchantCount: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'ReusedOtherMerchantCount') }}"
+        ReusedSameMerchantCount: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'ReusedSameMerchantCount') }}"
+        ReservedDestinationIds: "{{ getByPath(manualAllParamPendingDestinationPicks[activeIndex], 'ReservedDestinationIds') }}"
+    dependencies: [Aml_CheckRestrictedDestinationCandidates]
 
   Scenario_Debug_Combos:
     title: Итоги отбора комбинаций (активные/пропущенные)
@@ -427,6 +440,26 @@ steps:
         Amount: "{{ (function(){ var sel = manualAllParamSourceSelection?.[comboItem.comboIndex]; var src = Address_SelectSource[comboItem.comboIndex]?.MatchedItem; var bal = Number(sel?.totalBalance ?? 0); if (!(bal > 0)) bal = Number(src?.Balance ?? 0); var price = 0; var list = Currency_GetQuotes?.Quotes || Currency_GetQuotes?.Data?.Quotes || []; var i = 0; for (; i < list.length; i += 1) { var q = list[i]; if (q && q.Cryptocurrency === comboItem.combo.currencySymbol) { price = Number(q.Price ?? q.Rate ?? 0); break; } } if (!(price > 0)) { var rate = Number(src?.Rate ?? 0); if (rate > 0) price = rate; } if (!(price > 0)) { var balUsd = Number(src?.BalanceUSD ?? 0); if (bal > 0 && balUsd > 0) price = balUsd / bal; } ensure(price > 0, 'Не удалось определить курс для ' + comboItem.combo.currencySymbol); var raw = Number(comboItem.combo.amountUsd) / price; var amount = raw; var minAmount = 0; var levels = Withdrawal_Calculate[activeIndex]?.SafetyLevels || []; var li = 0; for (; li < levels.length; li += 1) { var levelItem = levels[li]; if (levelItem && levelItem.SafetyLevel === comboItem.combo.safetyLevel) { minAmount = Number(levelItem.MinWithdrawalAmount ?? 0); break; } } if (isFinite(minAmount) && minAmount > 0) amount = Math.max(amount, minAmount); amount = Math.min(amount, bal); ensure(amount > 0, 'Некорректная сумма для ' + comboItem.combo.currencySymbol); return Number(amount.toFixed(8)); })() }}"
     dependencies: [Withdrawal_Calculate]
 
+  Withdrawal_VerifyNotRestricted:
+    title: Проверяем, что prepare не вернул restricted адреса
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: Withdrawal_VerifyNotRestricted
+    expect:
+      matched: true
+      matchedErrorMessage: "Withdrawal_Prepare вернул restricted source/destination адреса. Подтверждение вывода заблокировано."
+    foreach:
+      items: "{{ manualAllParamActiveCombos }}"
+      itemVar: comboItem
+      indexVar: activeIndex
+      labelTemplate: "{{ 'Restricted assert [Валюта ' + comboItem.combo.currencySymbol + ' | Уровень безопасности ' + comboItem.combo.safetyLevel + ' | Комиссия ' + comboItem.combo.commissionType + ' | Стратегия ' + comboItem.combo.strategyId + ']' }}"
+    request:
+      body:
+        # Prepare возвращает авторитетные restricted-списки; при их наличии confirm не выполняем.
+        Matched: "{{ (function(){ var prep = Withdrawal_Prepare?.[activeIndex] || {}; var src = Array.isArray(prep.RestrictedSourceAddresses) ? prep.RestrictedSourceAddresses : []; var dst = Array.isArray(prep.RestrictedDestinationAddresses) ? prep.RestrictedDestinationAddresses : []; return String(prep.Status || '').toLowerCase() === 'success' && Number(prep.WithdrawalId || 0) > 0 && src.length === 0 && dst.length === 0; })() }}"
+        MatchedItem: "{{ (function(){ var prep = Withdrawal_Prepare?.[activeIndex] || {}; return { WithdrawalId: prep.WithdrawalId || null, Status: prep.Status || null, ErrorCode: prep.ErrorCode || null, RestrictedSourceAddresses: prep.RestrictedSourceAddresses || [], RestrictedDestinationAddresses: prep.RestrictedDestinationAddresses || [] }; })() }}"
+    dependencies: [Withdrawal_Prepare]
+
   Withdrawal_Confirm:
     title: Подтверждаем вывод
     type: endpoint
@@ -447,7 +480,7 @@ steps:
         SafetyLevel: "{{ comboItem.combo.safetyLevel }}"
         # Запоминаем момент подтверждения, чтобы исключить старые транзакции из поиска.
         SendMode: "{{ (function(){ manualAllParamConfirmTimes = manualAllParamConfirmTimes || []; manualAllParamConfirmTimes[activeIndex] = new Date().toISOString(); return 0; })() }}"
-    dependencies: [Withdrawal_Prepare]
+    dependencies: [Withdrawal_VerifyNotRestricted]
 
   Transaction_InProcess:
     title: Проверяем транзакцию в обработке
@@ -846,8 +879,8 @@ steps:
       allowEmpty: true
     request:
       body:
-        # Ждём появления ProxyTransactionId по UID-комментарию в proxywithdrawals.
-        sql: "SELECT p.Id AS ProxyWithdrawalId, p.ProxyTransactionId, p.Status, p.Comment, p.Created FROM proxywithdrawals p WHERE p.Comment LIKE ? AND p.CommissionType = 5 ORDER BY p.Created DESC LIMIT 1"
+        # ProxyTransactionId может заполняться поздно; до этого мониторим точную child transaction по OrderId = proxywithdrawals.Id.
+        sql: "SELECT p.Id AS ProxyWithdrawalId, COALESCE(p.ProxyTransactionId, (SELECT t.Id FROM transactions t WHERE t.OrderId = p.Id AND t.OrderType = 8 AND t.Type IN (2, 9, 10) AND t.Created >= p.Created ORDER BY CASE WHEN t.Type = 2 THEN 0 WHEN t.Type = 9 THEN 1 ELSE 2 END, t.Id DESC LIMIT 1)) AS ProxyTransactionId, p.ProxyTransactionId AS DbProxyTransactionId, p.Status, p.Comment, p.Created FROM proxywithdrawals p WHERE p.Comment LIKE ? AND p.CommissionType = 5 ORDER BY p.Created DESC LIMIT 1"
         params:
           - "{{ (function(){ var uid = (manualAllParamUidTags || [])[chainItem.activeIndex]; if (!uid) return '%__no_uid__%'; return '%' + uid + '%'; })() }}"
         match:
@@ -1048,7 +1081,7 @@ steps:
           SortField: "Date"
           SortDirection: "DESC"
           # Сужаем выборку по Id/TxId найденной записи.
-          Search: "{{ (function(){ var lookup = Transaction_Chain_FinalDeposit_Lookup?.[chainIndex]?.MatchedItem; if (lookup?.TxId) return lookup.TxId; if (lookup?.Id !== undefined && lookup?.Id !== null) return String(lookup.Id); var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); return dest || ''; })() }}"
+          Search: "{{ (function(){ var lookup = Transaction_Chain_FinalDeposit_Lookup?.[chainIndex]?.MatchedItem; if (lookup?.TxId) return lookup.TxId; if (lookup?.Comment !== undefined && lookup?.Comment !== null && String(lookup.Comment).trim() !== '') return String(lookup.Comment).trim(); var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); if (dest) return dest; var uid = (manualAllParamUidTags || [])[chainItem.activeIndex]; return uid || ''; })() }}"
         # Второй этап: ждём финальный статус по найденной записи.
         match: "{{ (function(){ var combo = chainItem.comboItem.combo || {}; var lookup = Transaction_Chain_FinalDeposit_Lookup?.[chainIndex]?.MatchedItem; var match = { Cryptocurrency: combo.currencySymbol, Status: 2 }; if (lookup?.TxId) { match.TxId = lookup.TxId; return match; } if (lookup?.Id !== undefined && lookup?.Id !== null) { match.Id = { $in: [lookup.Id, String(lookup.Id)] }; return match; } var dest = getByPath(Address_SelectDestination[chainItem.activeIndex], 'MatchedItem.Address'); if (dest) { match.DestinationAddress = dest; match.Type = 1; return match; } return { Id: -1 }; })() }}"
         startPage: 1
@@ -1498,10 +1531,12 @@ execution_order:
   - Address_ListSources
   - Address_ListGasStations
   - Address_SelectSource
+  - Aml_CheckRestrictedDestinationCandidates
   - Address_SelectDestination
   - Scenario_Debug_Combos
   - Withdrawal_Calculate
   - Withdrawal_Prepare
+  - Withdrawal_VerifyNotRestricted
   - Withdrawal_Confirm
   - Transaction_InProcess
   - Transaction_TrxAudit

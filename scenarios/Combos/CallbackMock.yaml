@@ -1,0 +1,60 @@
+scenario: CallbackMock
+
+auth:
+  mode: public
+
+variables:
+  firstMockUrl: "https://065e8d22-4630-4b1f-960e-d08c867d926b.mock.pstmn.io"
+
+steps:
+  CallbackMock_Send:
+    title: "CallbackMock: отправляем WithdrawalOrder callback"
+    type: endpoint
+    use: ScenarioHelperController.rawHttpRequest
+    saveAs: CallbackMock_Send
+    request:
+      body:
+        url: "{{ firstMockUrl }}"
+        method: POST
+        headers:
+          Content-Type: "application/json; charset=utf-8"
+          callbacktype: "WithdrawalOrder"
+        failOnHttpError: false
+        timeoutMs: 20000
+        body:
+          # Комментарий: payload повторяет формат реального WithdrawalOrder callback для проверки входящего Request body на mock server.
+          ExternalRequestId: null
+          WithdrawalOrderStatus: 7
+          InitialAmount: 0.005941604874255
+          SentAmount: 0.005795440672827
+          CurrencySymbol: "ETH"
+          SafetyLevel: 2
+          TxIds: []
+          DestinationAddress: "0x695aee5179db83382dbfc952e64ebeee69b70dc2"
+          SourceAddresses:
+            - "0xb2de72d1cb54fbe2b8d9bd90da7b2538a27581a0"
+            - "0xf0f63866550d893b29a68aec639042f0faecaf43"
+          NotificationType: "WithdrawalOrder"
+          WithdrawalOrderId: 1672
+          Checksum: "c2bb2ca4e932529df2c3ba9398a152c4bd93f4b3e208205122db3314398249df"
+
+  CallbackMock_Check:
+    title: "CallbackMock: проверяем ответ mock server"
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: CallbackMock_Check
+    expect:
+      matched: true
+      matchedErrorMessage: "Mock server не вернул ожидаемый HTTP 200 и тело ответа."
+    request:
+      body:
+        Matched: "{{ CallbackMock_Send?.HttpStatus === 200 && CallbackMock_Send?.Comment === 'mock-callback' && CallbackMock_Send?.AddressComment === 'AddressComment from mock-callback' }}"
+        RequestUrl: "{{ CallbackMock_Send?.RequestUrl || null }}"
+        HttpStatus: "{{ CallbackMock_Send?.HttpStatus ?? null }}"
+        Comment: "{{ CallbackMock_Send?.Comment ?? null }}"
+        AddressComment: "{{ CallbackMock_Send?.AddressComment ?? null }}"
+    dependencies: [CallbackMock_Send]
+
+execution_order:
+  - CallbackMock_Send
+  - CallbackMock_Check

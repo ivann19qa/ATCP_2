@@ -8,64 +8,6 @@ export class ReviewController extends BaseController {
     }
 
     /**
-     * Validate review settings for user (POST /Review/ValidateUserSettings)
-     * @param {object} payload - Object with required fields: Token, ReviewSettings, UserId
-     * @returns {object} API response
-     */
-    async validateUserSettings(payload) {
-        // Комментарий: фактический backend и swagger-контракт для ValidateUserSettings работают без PinCode.
-		if (!payload?.Token || !payload?.ReviewSettings || !payload?.UserId) {
-			throw new Error('Token, ReviewSettings, UserId are required.');
-		}
-        const result = await this.post('ValidateUserSettings', payload);
-        this.saveArtifact('validateUserSettings', result, 'auto');
-        return result;
-    }
-
-    /**
-     * Set review settings for user (POST /Review/SetUserSettings)
-     * @param {object} payload - Object with required fields: Token, ReviewSettings, UserId
-     * @returns {object} API response
-     */
-    async setUserSettings(payload) {
-        // Комментарий: PinCode для SetUserSettings добавляет BaseController по swagger-контракту.
-		if (!payload?.Token || !payload?.ReviewSettings || !payload?.UserId) {
-			throw new Error('Token, ReviewSettings, UserId are required.');
-		}
-        const result = await this.post('SetUserSettings', payload);
-        this.saveArtifact('setUserSettings', result, 'auto');
-        return result;
-    }
-
-    /**
-     * Delete review settings for user (POST /Review/DeleteUserSettings)
-     * @param {object} payload - Object with required fields: Token, UserId
-     * @returns {object} API response
-     */
-    async deleteUserSettings(payload) {
-		if (!payload?.Token || !payload?.UserId) {
-			throw new Error('Token, UserId are required.');
-		}
-        const result = await this.post('DeleteUserSettings', payload);
-        this.saveArtifact('deleteUserSettings', result, 'auto');
-        return result;
-    }
-
-    /**
-     * Return user review settings (POST /Review/GetUserSettings)
-     * @param {object} payload - Object with required fields: Token, UserId
-     * @returns {object} API response
-     */
-    async getUserSettings(payload) {
-		if (!payload?.Token || !payload?.UserId) {
-			throw new Error('Token, UserId are required.');
-		}
-        const result = await this.post('GetUserSettings', payload);
-        this.saveArtifact('getUserSettings', result, 'auto');
-        return result;
-    }
-
-    /**
      * Return list of all approvers (POST /Review/GetAllApprovers)
      * @param {object} payload - Object with required fields: Token
      * @returns {object} API response

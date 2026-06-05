@@ -1,0 +1,130 @@
+﻿scenario: Public API Address Read
+
+auth:
+  mode: public
+
+steps:
+  Db_SelectPublicMerchant:
+    title: "DB: выбираем активного PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicMerchant
+    request:
+      body:
+        sql: |
+          SELECT m.Id, m.PublicKey
+          FROM wallet.merchants AS m
+          WHERE m.PublicKey = '${env:PUBLIC_API_API_KEY}'
+            AND m.IsDeleted = 0
+            AND m.IsArchive = 0
+          ORDER BY m.Id ASC
+        single: true
+        limit: 1
+
+  Db_SelectPublicAddress:
+    title: "DB: выбираем адрес PublicApi merchant"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicAddress
+    request:
+      body:
+        # addressesview используется как подтвержденный источник адресов для API-сценариев.
+        sql: |
+          SELECT v.Id, v.Address, v.MerchantId, v.CurrencyId, v.CurrencySymbol
+          FROM addressesview AS v
+          WHERE v.MerchantId = ?
+            AND v.Address IS NOT NULL
+            AND v.Address <> ''
+          ORDER BY v.Id ASC
+        params:
+          - "{{ Db_SelectPublicMerchant?.Single?.Id }}"
+        single: true
+        limit: 1
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicAddress_Get:
+    title: PublicApi Address.Get
+    type: endpoint
+    use: PublicAddressController.get
+    saveAs: PublicAddress_Get
+    request:
+      body:
+        Address: "{{ Db_SelectPublicAddress?.Single?.Address }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [Db_SelectPublicAddress]
+
+  PublicAddress_ValidateGet:
+    title: Проверяем ответ Address.Get
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAddress_ValidateGet
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAddress_Get?.Status }}"
+        Matched: "{{ PublicAddress_Get?.Status === 'Success' && PublicAddress_Get?.ErrorCode === null && PublicAddress_Get?.ErrorMessage === null && PublicAddress_Get?.Error === null && Array.isArray(PublicAddress_Get?.AddressesResponce) && PublicAddress_Get.AddressesResponce.some(function(item){ return item && item.Address === Db_SelectPublicAddress?.Single?.Address; }) }}"
+    dependencies: [PublicAddress_Get]
+
+  PublicAddress_GetAddresses:
+    title: PublicApi Address.GetAddresses
+    type: endpoint
+    use: PublicAddressController.getAddresses
+    saveAs: PublicAddress_GetAddresses
+    request:
+      body:
+        Addresses:
+          - "{{ Db_SelectPublicAddress?.Single?.Address }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicAddress_ValidateGet]
+
+  PublicAddress_ValidateGetAddresses:
+    title: Проверяем ответ Address.GetAddresses
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAddress_ValidateGetAddresses
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAddress_GetAddresses?.Status }}"
+        Matched: "{{ PublicAddress_GetAddresses?.Status === 'Success' && PublicAddress_GetAddresses?.ErrorCode === null && PublicAddress_GetAddresses?.ErrorMessage === null && PublicAddress_GetAddresses?.Error === null && Array.isArray(PublicAddress_GetAddresses?.AddressesResponce) && PublicAddress_GetAddresses.AddressesResponce.some(function(item){ return item && item.Address === Db_SelectPublicAddress?.Single?.Address; }) }}"
+    dependencies: [PublicAddress_GetAddresses]
+
+  PublicAddress_CheckAddressesRestricted:
+    title: PublicApi Address.CheckAddressesRestricted
+    type: endpoint
+    use: PublicAddressController.checkAddressesRestricted
+    saveAs: PublicAddress_CheckAddressesRestricted
+    request:
+      body:
+        Addresses:
+          - Address: "{{ Db_SelectPublicAddress?.Single?.Address }}"
+            # API ожидает имя blockchain, а не всегда symbol currency.
+            Blockchain: "{{ (function(){ var symbol = String(Db_SelectPublicAddress?.Single?.CurrencySymbol || ''); if (symbol === 'TRX' || symbol.indexOf('TRC20') !== -1) return 'Tron'; if (symbol === 'BNB' || symbol.indexOf('BEP20') !== -1) return 'BSC'; if (symbol === 'ETH' || symbol.indexOf('ERC20') !== -1) return 'Ethereum'; if (symbol === 'BTC') return 'Bitcoin'; return symbol; })() }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [PublicAddress_ValidateGetAddresses]
+
+  PublicAddress_ValidateRestricted:
+    title: Проверяем ответ Address.CheckAddressesRestricted
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicAddress_ValidateRestricted
+    expect:
+      matched: true
+    request:
+      body:
+        Status: "{{ PublicAddress_CheckAddressesRestricted?.Status }}"
+        Matched: "{{ PublicAddress_CheckAddressesRestricted?.Status === 'Success' && PublicAddress_CheckAddressesRestricted?.ErrorCode === null && PublicAddress_CheckAddressesRestricted?.ErrorMessage === null && PublicAddress_CheckAddressesRestricted?.Error === null && Array.isArray(PublicAddress_CheckAddressesRestricted?.Addresses) }}"
+    dependencies: [PublicAddress_CheckAddressesRestricted]
+
+execution_order:
+  - Db_SelectPublicMerchant
+  - Db_SelectPublicAddress
+  - PublicAddress_Get
+  - PublicAddress_ValidateGet
+  - PublicAddress_GetAddresses
+  - PublicAddress_ValidateGetAddresses
+  - PublicAddress_CheckAddressesRestricted
+  - PublicAddress_ValidateRestricted
+
