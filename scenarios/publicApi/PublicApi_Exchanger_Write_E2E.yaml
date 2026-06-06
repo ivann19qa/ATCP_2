@@ -1,7 +1,13 @@
-﻿scenario: Public API Exchanger Write E2E
+scenario: Public API Exchanger Write E2E
 
 auth:
   mode: public
+
+variables:
+  publicExchangeSourceAddress: null
+  publicExchangeSourceBalance: null
+  publicExchangeSourceCandidate: null
+  publicExchangeRestrictedSourceAddresses: []
 
 steps:
   Db_SelectPublicMerchant:
@@ -21,6 +27,67 @@ steps:
         single: true
         limit: 1
 
+  Db_SelectPublicExchangeSourceCandidates:
+    title: "DB: выбираем source-кандидатов для Exchanger.Exchange"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_SelectPublicExchangeSourceCandidates
+    request:
+      body:
+        # Берем несколько кандидатов: env source имеет приоритет, но restricted-адрес будет исключен после AML-проверки.
+        sql: |
+          SELECT v.Id, v.Address, v.MerchantId, v.CurrencyId, v.CurrencySymbol, v.Balance
+          FROM addressesview AS v
+          WHERE v.MerchantId = ?
+            AND v.CurrencySymbol = '${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}'
+            AND v.Address IS NOT NULL
+            AND v.Address <> ''
+            AND v.Address <> '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'
+            AND v.IsGasStation = 0
+            AND v.IsOnQuarantine = 0
+            AND v.isActivated = 1
+            AND v.IsHidden = 0
+            AND IFNULL(v.Balance, 0) > ?
+          ORDER BY
+            CASE WHEN v.Address = '${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}' THEN 0 ELSE 1 END,
+            IFNULL(v.Balance, 0) DESC,
+            v.Id ASC
+        params:
+          - "{{ Db_SelectPublicMerchant?.Single?.Id }}"
+          - "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
+        single: false
+        limit: 20
+    dependencies: [Db_SelectPublicMerchant]
+
+  PublicAddress_CheckExchangeSourceRestricted:
+    title: PublicApi Address.CheckAddressesRestricted для source-кандидатов Exchange
+    type: endpoint
+    use: PublicAddressController.checkAddressesRestricted
+    saveAs: PublicAddress_CheckExchangeSourceRestricted
+    request:
+      body:
+        Addresses: "{{ (function(){ var rows = Db_SelectPublicExchangeSourceCandidates?.Rows || []; var seen = {}; var blockchainOf = function(symbol){ var s = String(symbol || ''); if (s === 'TRX' || s.indexOf('TRC20') !== -1) return 'Tron'; if (s === 'BNB' || s.indexOf('BEP20') !== -1) return 'BSC'; if (s === 'ETH' || s.indexOf('ERC20') !== -1) return 'Ethereum'; if (s === 'BTC') return 'Bitcoin'; return s; }; var pairs = []; for (var i = 0; i < rows.length; i += 1) { var row = rows[i]; if (!row || !row.Address) continue; var key = String(row.Address).toLowerCase(); if (seen[key]) continue; seen[key] = true; pairs.push({ Address: row.Address, Blockchain: blockchainOf(row.CurrencySymbol || '${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}') }); } ensure(pairs.length > 0, 'Нет source-кандидатов для AML restricted-проверки Exchanger.Exchange.'); return pairs; })() }}"
+        ApiKey: "${env:PUBLIC_API_API_KEY}"
+    dependencies: [Db_SelectPublicExchangeSourceCandidates]
+
+  PublicApi_SelectExchangeSource:
+    title: Выбираем non-restricted source для Exchanger.Exchange
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: PublicApi_SelectExchangeSource
+    expect:
+      matched: true
+      matchedErrorMessage: "Не найден source-адрес с положительным балансом, который проходит AML restricted-проверку."
+    request:
+      body:
+        Matched: "{{ (function(){ ensure(String(PublicAddress_CheckExchangeSourceRestricted?.Status || '').toLowerCase() === 'success', 'Restricted-проверка source-кандидатов не вернула Success.'); var rows = Db_SelectPublicExchangeSourceCandidates?.Rows || []; var restrictedItems = PublicAddress_CheckExchangeSourceRestricted?.Addresses || []; var restrictedMap = {}; for (var r = 0; r < restrictedItems.length; r += 1) { var restrictedAddress = restrictedItems[r]?.Address; if (restrictedAddress) restrictedMap[String(restrictedAddress).toLowerCase()] = true; } publicExchangeRestrictedSourceAddresses = restrictedItems; var amount = Number('${env:PUBLIC_API_E2E_AMOUNT}'); var picked = null; for (var i = 0; i < rows.length; i += 1) { var row = rows[i]; if (!row || !row.Address) continue; if (restrictedMap[String(row.Address).toLowerCase()]) continue; var balance = Number(row.Balance ?? 0); if (!isFinite(balance) || balance <= amount) continue; picked = row; break; } publicExchangeSourceCandidate = picked; publicExchangeSourceAddress = picked?.Address || null; publicExchangeSourceBalance = picked ? Number(picked.Balance ?? 0) : null; return Boolean(picked); })() }}"
+        SourceAddress: "{{ publicExchangeSourceAddress }}"
+        SourceBalance: "{{ publicExchangeSourceBalance }}"
+        RestrictedSourceCount: "{{ publicExchangeRestrictedSourceAddresses?.length || 0 }}"
+        CandidateCount: "{{ Db_SelectPublicExchangeSourceCandidates?.RowsCount || 0 }}"
+        MatchedItem: "{{ publicExchangeSourceCandidate }}"
+    dependencies: [PublicAddress_CheckExchangeSourceRestricted]
+
   PublicApi_ValidateExchangerWriteInputs:
     title: Проверяем вводные Exchanger write
     type: endpoint
@@ -28,17 +95,19 @@ steps:
     saveAs: PublicApi_ValidateExchangerWriteInputs
     expect:
       matched: true
-      matchedErrorMessage: "Для /Exchanger/Calc и /Exchanger/Exchange нужны PUBLIC_API_E2E_ENABLED=true, положительный PUBLIC_API_E2E_AMOUNT и TRX source/destination параметры."
+      matchedErrorMessage: "Для /Exchanger/Calc и /Exchanger/Exchange нужны PUBLIC_API_E2E_ENABLED=true, положительный PUBLIC_API_E2E_AMOUNT, выбранный non-restricted source и TRX destination параметры."
     request:
       body:
         E2EEnabled: "${env:PUBLIC_API_E2E_ENABLED}"
         Amount: "${env:PUBLIC_API_E2E_AMOUNT}"
-        SourceAddress: "${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}"
+        SourceAddress: "{{ publicExchangeSourceAddress }}"
         DestinationAddress: "${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}"
         SourceCurrency: "${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}"
         DestinationCurrency: "${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}"
-        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && Number('${env:PUBLIC_API_E2E_AMOUNT}') > 0 && '${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}'.trim().length > 0 && '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'.trim().length > 0 && '${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}'.trim() !== '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'.trim() && '${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}'.trim() === 'TRX' && '${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}'.trim() === 'TRX' && Number(Db_SelectPublicMerchant?.Single?.Id) > 0 }}"
-    dependencies: [Db_SelectPublicMerchant]
+        SourceBalance: "{{ publicExchangeSourceBalance }}"
+        RestrictedSourceCount: "{{ publicExchangeRestrictedSourceAddresses?.length || 0 }}"
+        Matched: "{{ '${env:PUBLIC_API_E2E_ENABLED}'.trim().toLowerCase() === 'true' && Number('${env:PUBLIC_API_E2E_AMOUNT}') > 0 && String(publicExchangeSourceAddress || '').length > 0 && '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'.trim().length > 0 && String(publicExchangeSourceAddress || '').trim() !== '${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}'.trim() && '${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}'.trim() === 'TRX' && '${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}'.trim() === 'TRX' && Number(Db_SelectPublicMerchant?.Single?.Id) > 0 }}"
+    dependencies: [PublicApi_SelectExchangeSource]
 
   PublicExchanger_Calc:
     title: PublicApi Exchanger.Calc
@@ -47,12 +116,12 @@ steps:
     saveAs: PublicExchanger_Calc
     request:
       body:
-        SourceAddress: "${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}"
+        SourceAddress: "{{ publicExchangeSourceAddress }}"
         DestinationAddress: "${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}"
         SourceCurrency: "${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}"
         DestinationCurrency: "${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}"
         Amount: "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
-        IgnoreBalanceCheck: true
+        IgnoreBalanceCheck: false
         ApiKey: "${env:PUBLIC_API_API_KEY}"
     dependencies: [PublicApi_ValidateExchangerWriteInputs]
 
@@ -63,10 +132,13 @@ steps:
     saveAs: PublicExchanger_ValidateCalc
     expect:
       matched: true
+      matchedErrorMessage: "Exchanger.Calc не вернул доступный rate без ошибки."
     request:
       body:
         Status: "{{ PublicExchanger_Calc?.Status }}"
-        Matched: "{{ PublicExchanger_Calc?.Status === 'Success' && PublicExchanger_Calc?.ErrorCode === null && PublicExchanger_Calc?.ErrorMessage === null && PublicExchanger_Calc?.Error === null && Array.isArray(PublicExchanger_Calc?.Rates) }}"
+        FirstRateError: "{{ PublicExchanger_Calc?.Rates?.[0]?.Error }}"
+        TotalAvailableAmount: "{{ PublicExchanger_Calc?.TotalAvailableAmount }}"
+        Matched: "{{ PublicExchanger_Calc?.Status === 'Success' && PublicExchanger_Calc?.ErrorCode === null && PublicExchanger_Calc?.ErrorMessage === null && PublicExchanger_Calc?.Error === null && Array.isArray(PublicExchanger_Calc?.Rates) && PublicExchanger_Calc.Rates.some(function(rate){ return rate && rate.Error === null && Number(rate.DestinationAmount || 0) > 0 && Number(PublicExchanger_Calc?.TotalAvailableAmount || 0) > 0; }) }}"
     dependencies: [PublicExchanger_Calc]
 
   PublicExchanger_Exchange:
@@ -77,14 +149,14 @@ steps:
     request:
       body:
         ExternalId: "{{ 'public-api-e2e-exchange-' + Date.now() }}"
-        SourceAddress: "${env:PUBLIC_API_EXCHANGE_SOURCE_ADDRESS}"
+        SourceAddress: "{{ publicExchangeSourceAddress }}"
         DestinationAddress: "${env:PUBLIC_API_EXCHANGE_DESTINATION_ADDRESS}"
         SourceCurrency: "${env:PUBLIC_API_EXCHANGE_SOURCE_CURRENCY}"
         DestinationCurrency: "${env:PUBLIC_API_EXCHANGE_DESTINATION_CURRENCY}"
         Amount: "{{ Number('${env:PUBLIC_API_E2E_AMOUNT}') }}"
         CommissionType: "Blockchain"
         SendMode: 0
-        IgnoreBalanceCheck: true
+        IgnoreBalanceCheck: false
         ApiKey: "${env:PUBLIC_API_API_KEY}"
     dependencies: [PublicExchanger_ValidateCalc]
 
@@ -103,9 +175,11 @@ steps:
 
 execution_order:
   - Db_SelectPublicMerchant
+  - Db_SelectPublicExchangeSourceCandidates
+  - PublicAddress_CheckExchangeSourceRestricted
+  - PublicApi_SelectExchangeSource
   - PublicApi_ValidateExchangerWriteInputs
   - PublicExchanger_Calc
   - PublicExchanger_ValidateCalc
   - PublicExchanger_Exchange
   - PublicExchanger_ValidateExchange
-

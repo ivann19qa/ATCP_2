@@ -16,6 +16,7 @@ variables:
   autoExchangeLabel: ""
   autoExchangeMerchantId: null
   autoExchangeDestinationAddress: ""
+  autoExchangeDestinationMerchantId: null
 
 steps:
   # Предусловие: чистим тестовые авто-обмены по label-префиксу.
@@ -252,7 +253,8 @@ steps:
     saveAs: AutoExchange_SelectDestinationAddress
     request:
       body:
-        SelectedAddress: "{{ (function(){ /* Комментарий: если задан фиксированный адрес, используем его. */ var fixed = autoExchangeFixedDestinationAddress; var items = Address_SelectDestination?.Items || []; if (fixed) { var found = items.find(function(it){ return it && it.Address === fixed; }); ensure(found, 'Фиксированный адрес назначения не найден среди адресов мерчанта.'); autoExchangeDestinationAddress = fixed; return fixed; } var matched = getByPath(Address_SelectDestination, 'MatchedItem.Address'); ensure(matched, 'Не найден адрес назначения для автообмена.'); autoExchangeDestinationAddress = matched; return matched; })() }}"
+        SelectedAddress: "{{ (function(){ /* Комментарий: фиксируем адрес и его merchant id, чтобы Create/EditAutoExchange создавали корректную связку назначения. */ var fixed = autoExchangeFixedDestinationAddress; var items = Address_SelectDestination?.Items || []; var picked = null; if (fixed) { picked = items.find(function(it){ return it && it.Address === fixed; }); ensure(picked, 'Фиксированный адрес назначения не найден среди адресов мерчанта.'); } else { picked = getByPath(Address_SelectDestination, 'MatchedItem'); ensure(picked && picked.Address, 'Не найден адрес назначения для автообмена.'); } autoExchangeDestinationAddress = picked.Address; autoExchangeDestinationMerchantId = picked.MerchantId; ensure(autoExchangeDestinationMerchantId !== undefined && autoExchangeDestinationMerchantId !== null && autoExchangeDestinationMerchantId !== '', 'Не найден DestinationMerchantId для адреса назначения автообмена.'); return autoExchangeDestinationAddress; })() }}"
+        DestinationMerchantId: "{{ autoExchangeDestinationMerchantId }}"
     dependencies: [Address_SelectDestination]
 
   Exchanger_CreateAutoExchange:
@@ -272,9 +274,33 @@ steps:
           - "{{ autoExchangeMerchantId }}"
         ProviderName: "{{ getByPath(Exchanger_SelectProvider, 'MatchedItem.ProviderName') }}"
         DestinationAddress: "{{ autoExchangeDestinationAddress }}"
+        DestinationMerchantId: "{{ autoExchangeDestinationMerchantId }}"
         MinimalAddressBalance: "{{ autoExchangeMinimalBalanceFixed }}"
         TriggerAmount: "{{ autoExchangeTriggerAmountFixed }}"
     dependencies: [AutoExchange_SelectDestinationAddress, Exchanger_DeleteAutoExchange_PreCreate]
+
+  Db_AutoExchange_AfterCreate:
+    title: "DB: фиксируем созданное правило авто-обмена"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_AutoExchange_AfterCreate
+    request:
+      body:
+        sql: "SELECT a.Id, a.SourceMerchantIdsRaw, a.SourceCurrencyId, a.ReceiveCurrencyId, a.SendMode, a.UserId, a.TriggerAmount, a.MinimalAddressBalance, a.SwapCount, a.LastSwapDate, a.Label, a.CommissionType, a.IsEnable, a.IsDeleted, a.DestinationMerchantId, a.DestinationAddress, a.ProviderName, a.Created, a.Modified FROM wallet.autoexchanges AS a WHERE a.Id = ? LIMIT 1"
+        params:
+          - "{{ getByPath(Exchanger_CreateAutoExchange, 'Id') }}"
+        limit: 1
+    dependencies: [Exchanger_CreateAutoExchange]
+
+  AutoExchange_AssertCreatedDb:
+    title: Проверяем созданное правило авто-обмена в БД
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: AutoExchange_AssertCreatedDb
+    request:
+      body:
+        Created: "{{ (function(){ /* Комментарий: DB-снимок делает падение GetAutoExchanges диагностируемым и проверяет связку destination merchant/address. */ var row = getByPath(Db_AutoExchange_AfterCreate, 'Single') || (getByPath(Db_AutoExchange_AfterCreate, 'Rows') || [])[0]; ensure(row && row.Id, 'Созданное правило автообмена не найдено в БД.'); ensure(String(row.DestinationMerchantId) === String(autoExchangeDestinationMerchantId), 'DestinationMerchantId в БД не совпал с выбранным адресом назначения.'); ensure(String(row.DestinationAddress).toLowerCase() === String(autoExchangeDestinationAddress).toLowerCase(), 'DestinationAddress в БД не совпал с выбранным адресом назначения.'); return { Id: row.Id, Label: row.Label, SourceMerchantIdsRaw: row.SourceMerchantIdsRaw, DestinationMerchantId: row.DestinationMerchantId, DestinationAddress: row.DestinationAddress, IsDeleted: row.IsDeleted }; })() }}"
+    dependencies: [Db_AutoExchange_AfterCreate]
 
   Exchanger_GetAutoExchanges:
     title: Авто получаем список правил GetAutoExchanges
@@ -286,7 +312,34 @@ steps:
         Token: "{{sessionToken}}"
         Page: 1
         Count: 50
-    dependencies: [Exchanger_CreateAutoExchange]
+    dependencies: [AutoExchange_AssertCreatedDb]
+
+  Db_AutoExchange_AfterGetAutoExchanges:
+    title: "DB: проверяем запись авто-обмена после GetAutoExchanges"
+    type: endpoint
+    use: ScenarioHelperController.dbQuery
+    saveAs: Db_AutoExchange_AfterGetAutoExchanges
+    alwaysRun: true
+    request:
+      body:
+        sql: "SELECT a.Id, a.SourceMerchantIdsRaw, a.SourceCurrencyId, a.ReceiveCurrencyId, a.SendMode, a.UserId, a.TriggerAmount, a.MinimalAddressBalance, a.SwapCount, a.LastSwapDate, a.Label, a.CommissionType, a.IsEnable, a.IsDeleted, a.DestinationMerchantId, a.DestinationAddress, a.ProviderName, a.Created, a.Modified FROM wallet.autoexchanges AS a WHERE a.Id = ? OR (a.Label = ? AND ? <> '') ORDER BY a.Id DESC LIMIT 1"
+        params:
+          - "{{ getByPath(Exchanger_CreateAutoExchange, 'Id') }}"
+          - "{{ autoExchangeLabel }}"
+          - "{{ autoExchangeLabel }}"
+        limit: 1
+    dependencies: [Exchanger_GetAutoExchanges]
+
+  AutoExchange_AssertDbRecordAfterGetAutoExchanges:
+    title: Проверяем наличие созданного авто-обмена в БД после GetAutoExchanges
+    type: endpoint
+    use: ScenarioHelperController.echo
+    saveAs: AutoExchange_AssertDbRecordAfterGetAutoExchanges
+    alwaysRun: true
+    request:
+      body:
+        DbRecordAfterGetAutoExchanges: "{{ (function(){ /* Комментарий: проверка показывает, что ошибка GetAutoExchanges не связана с отсутствием созданной записи в БД. */ var createdId = getByPath(Exchanger_CreateAutoExchange, 'Id'); if (!createdId) return { Skipped: true, Reason: 'CreateAutoExchange не вернул Id.' }; var row = getByPath(Db_AutoExchange_AfterGetAutoExchanges, 'Single') || (getByPath(Db_AutoExchange_AfterGetAutoExchanges, 'Rows') || [])[0]; ensure(row && row.Id, 'После GetAutoExchanges созданная запись автообмена не найдена в БД.'); ensure(String(row.Id) === String(createdId), 'После GetAutoExchanges найдена не та запись автообмена в БД. ExpectedId=' + createdId + ', ActualId=' + row.Id + '.'); return { Id: row.Id, Label: row.Label, IsDeleted: row.IsDeleted, SourceMerchantIdsRaw: row.SourceMerchantIdsRaw, DestinationMerchantId: row.DestinationMerchantId, GetAutoExchangesStatus: getByPath(Exchanger_GetAutoExchanges, 'Status') || null, GetAutoExchangesErrorCode: getByPath(Exchanger_GetAutoExchanges, 'ErrorCode') || null, GetAutoExchangesErrorMessage: getByPath(Exchanger_GetAutoExchanges, 'ErrorMessage') || null }; })() }}"
+    dependencies: [Db_AutoExchange_AfterGetAutoExchanges]
 
   # Выбираем созданное правило по Label.
   Exchanger_SelectAutoExchange:
@@ -343,6 +396,7 @@ steps:
           - "{{ autoExchangeMerchantId }}"
         ProviderName: "{{ getByPath(Exchanger_SelectProvider, 'MatchedItem.ProviderName') }}"
         DestinationAddress: "{{ autoExchangeDestinationAddress }}"
+        DestinationMerchantId: "{{ autoExchangeDestinationMerchantId }}"
         MinimalAddressBalance: "{{ autoExchangeMinimalBalanceFixed }}"
         TriggerAmount: "{{ autoExchangeTriggerAmountFixed }}"
     dependencies: [Exchanger_GetAutoExchange]
@@ -404,11 +458,13 @@ steps:
     type: endpoint
     use: ExchangerController.deleteAutoExchange
     saveAs: Exchanger_DeleteAutoExchange
+    alwaysRun: true
+    continueOnError: true
     request:
       body:
         Token: "{{sessionToken}}"
         PinCode: "${env:PINCODE}"
-        Id: "{{ getByPath(Exchanger_SelectAutoExchange, 'MatchedItem.Id') }}"
+        Id: "{{ getByPath(Exchanger_SelectAutoExchange, 'MatchedItem.Id') || getByPath(Exchanger_CreateAutoExchange, 'Id') || getByPath(Db_AutoExchange_AfterCreate, 'Single.Id') }}"
     dependencies: [Exchanger_GetAutoSwapReport]
 
   # Контроль: проверяем удаление правила в БД.
@@ -417,10 +473,12 @@ steps:
     type: endpoint
     use: ScenarioHelperController.dbQuery
     saveAs: Db_AutoExchange_CheckDeleted
+    alwaysRun: true
     request:
       body:
-        sql: "SELECT a.Id, a.SourceMerchantIdsRaw, a.SourceCurrencyId, a.ReceiveCurrencyId, a.SendMode, a.UserId, a.TriggerAmount, a.MinimalAddressBalance, a.SwapCount, a.LastSwapDate, a.Label, a.CommissionType, a.IsEnable, a.IsDeleted, a.DestinationMerchantId, a.DestinationAddress, a.ProviderName, a.Created, a.Modified FROM wallet.autoexchanges AS a WHERE a.Label = ?"
+        sql: "SELECT a.Id, a.SourceMerchantIdsRaw, a.SourceCurrencyId, a.ReceiveCurrencyId, a.SendMode, a.UserId, a.TriggerAmount, a.MinimalAddressBalance, a.SwapCount, a.LastSwapDate, a.Label, a.CommissionType, a.IsEnable, a.IsDeleted, a.DestinationMerchantId, a.DestinationAddress, a.ProviderName, a.Created, a.Modified FROM wallet.autoexchanges AS a WHERE a.Label = ? AND ? <> ''"
         params:
+          - "{{ autoExchangeLabel }}"
           - "{{ autoExchangeLabel }}"
         limit: 1
     dependencies: [Exchanger_DeleteAutoExchange]
@@ -430,6 +488,7 @@ steps:
     type: endpoint
     use: ScenarioHelperController.echo
     saveAs: AutoExchange_AssertDeleted
+    alwaysRun: true
     request:
       body:
         Deleted: "{{ (function(){ /* Комментарий: допускаем hard-delete (0 строк) или soft-delete (IsDeleted=1). */ var rows = getByPath(Db_AutoExchange_CheckDeleted, 'Rows') || []; if (!rows.length) { return { RowsCount: 0, IsDeleted: null }; } var row = rows[0] || {}; var isDeleted = row.IsDeleted; var isDeletedFlag = isDeleted === true || String(isDeleted) === '1'; ensure(isDeletedFlag, 'Автообмен не помечен как удаленный в БД (IsDeleted=' + isDeleted + ').'); return { RowsCount: rows.length, IsDeleted: isDeleted }; })() }}"
@@ -450,7 +509,11 @@ execution_order:
   - Address_SelectDestination
   - AutoExchange_SelectDestinationAddress
   - Exchanger_CreateAutoExchange
+  - Db_AutoExchange_AfterCreate
+  - AutoExchange_AssertCreatedDb
   - Exchanger_GetAutoExchanges
+  - Db_AutoExchange_AfterGetAutoExchanges
+  - AutoExchange_AssertDbRecordAfterGetAutoExchanges
   - Exchanger_SelectAutoExchange
   - Exchanger_GetAutoExchange
   - Exchanger_EditAutoExchange
