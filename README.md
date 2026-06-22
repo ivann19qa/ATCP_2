@@ -56,7 +56,7 @@ npm install
 
 ```ini
 # Адрес BHFront API
-AUTH_SERVER=https://10.20.5.135:8646
+AUTH_SERVER=https://<server-ip>:8646
 
 # ── Основной пользователь (root) ──────────────────────────────────────
 LOGIN_EMAIL=your_email@example.com
@@ -73,7 +73,7 @@ USER_USER2_KEY_PATH=C:/path/to/keys/BitHide_auditor.key
 USER_USER2_PINCODE=1234
 
 # ── Public API ────────────────────────────────────────────────────────
-PUBLIC_API_SERVER=https://10.20.5.135:8645
+PUBLIC_API_SERVER=https://<server-ip>:8645
 PUBLIC_API_API_KEY=<api-key>
 PUBLIC_API_TEST_ADDRESS=<tron-address>
 

@@ -27,7 +27,7 @@ variables:
   notificationComment: "pu-pu-pu"
   createdNotificationId: null
   adminNotificationEvent: "Deposit"
-  adminNotificationChatId: "-1002763178196"
+  adminNotificationChatId: null
   adminNotificationParameters:
     MerchantIds: [1]
     TriggerAmountUsd: 1000000

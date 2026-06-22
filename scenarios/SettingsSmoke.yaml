@@ -19,7 +19,7 @@ variables:
   runBillingWrite: true
   # Значения, которые можно задать заранее.
   # Код 2FA генерируется локально из ManualEntrySetupCode (см. Settings_Validate2FA).
-  settingsTelegramChatId: "-1002763178196"
+  settingsTelegramChatId: null
   # Параметр для чтения WalletBackupSettings через /Settings/Get.
   settingsSampleSettingName: "WalletBackupSettings"
   # Резерв на случай ручного задания payload для /Settings/Get.
