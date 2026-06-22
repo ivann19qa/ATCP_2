@@ -221,7 +221,7 @@ function readSettings() {
   }
 }
 
-const DEFAULT_TELEGRAM_CHAT_ID = '-1002763178196';
+const DEFAULT_TELEGRAM_CHAT_ID = '';
 
 function resolveTelegramConfig(settings) {
   const cfg = settings?.catalog?.telegram || settings?.telegram || {};

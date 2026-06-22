@@ -34,6 +34,7 @@ steps:
         CallBackToken: "payment-project-token"
         Logo: null
         AmlAllow: true
+        KeyType: 0
 
   PaymentProject_GetMerchantList:
     title: Получаем список мерчантов для привязки проекта

@@ -29,6 +29,7 @@ steps:
         CallBackToken: "address-aml-token"
         Logo: null
         AmlAllow: true
+        KeyType: 0
 
   Merchant_GetAmlOwner:
     title: Проверяем созданного мерчанта

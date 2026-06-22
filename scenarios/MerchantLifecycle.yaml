@@ -25,6 +25,7 @@ steps:
         CallBackToken: "auto-callback-token"
         Logo: null
         AmlAllow: true
+        KeyType: 0
 
   Merchant_GetDetails:
     title: Читаем мерчанта по Id

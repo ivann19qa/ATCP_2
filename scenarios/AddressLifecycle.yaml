@@ -38,6 +38,7 @@ steps:
         CallBackToken: "address-auto-token"
         Logo: null
         AmlAllow: true
+        KeyType: 0
 
   Merchant_GetAddressOwner:
     title: Получаем данные созданного мерчанта

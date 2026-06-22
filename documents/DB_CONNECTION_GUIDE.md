@@ -21,7 +21,7 @@ puttygen.exe D:\Soft\acc_to_BD\USER.ppk -O private-openssh -o D:\Soft\acc_to_BD\
 ## 2) Создать env.db.txt в корне проекта
 Файл уже добавлен в `.gitignore`. Пример (значения берём из `env.txt`):
 ```txt
-DB_SSH_host=10.20.12.2
+DB_SSH_host=<YOUR_SERVER_IP>
 DB_SSH_port=22
 DB_SSH_user=root
 DB_SSH_user_SecretKey=D:\Soft\acc_to_BD\USER.pem

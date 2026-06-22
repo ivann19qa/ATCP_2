@@ -43,6 +43,7 @@ steps:
         CallBackToken: "auto-gs-token"
         Logo: null
         AmlAllow: true
+        KeyType: 0
     dependencies: [Currency_GetPaymentCurrencies]
 
   # Выбираем первую доступную газовую валюту и создаём станцию для нового мерчанта.

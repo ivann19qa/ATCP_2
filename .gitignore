@@ -1,15 +1,37 @@
+# Логи и временные файлы
 *.log
 *.tmp
 *.bak
+temp.js
+temp.mjs
+
+# Рабочие папки (генерируются при запуске)
 logs/
 artifacts/
 reports/
-.vscode/
-auth_token.txt
-env.txt
-env.db.txt
-node_modules/
 allure-report/
 allure-results/
+
+# Переменные окружения (содержат учётные данные!)
+env.txt
+env.db.txt
+env*.local.txt
+
+# Ключи авторизации
+*.key
+auth_token.txt
+
+# Пользовательские настройки (не переопределяют project-level settings.json)
+settings.local.json
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Node.js
+node_modules/
+
+# Прочее
 cmd/
-settings.json
